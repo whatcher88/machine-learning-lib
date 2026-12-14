@@ -63,18 +63,27 @@ class BasePipeline(ABC):
         """Compose stage instances, or accept a resolved recipe from the factory."""
         preprocessors = tuple(preprocessors)
         postprocessors = tuple(postprocessors)
+        self._direct = spec is None
         if spec is None:
             from .composition import describe
 
             if not all(isinstance(group, ColumnGroup) for group in preprocessors):
                 raise TypeError("Expected ColumnGroup instances")
             spec = describe(
-                self.problem, estimator, preprocessors, calibrator, postprocessors,
-                classes=classes, positive_class=positive_class, units=units, scale=scale,
+                self.problem,
+                estimator,
+                preprocessors,
+                calibrator,
+                postprocessors,
+                classes=classes,
+                positive_class=positive_class,
+                units=units,
+                scale=scale,
                 inference_context=inference_context,
             )
             self.check_estimator(
-                estimator.capabilities, calibration=type(calibrator) if calibrator is not None else False
+                estimator.capabilities,
+                calibration=type(calibrator) if calibrator is not None else False,
             )
             # Snapshot each occurrence separately, including a step reused in two groups.
             preprocessors = tuple(
@@ -160,6 +169,22 @@ class BasePipeline(ABC):
     ) -> None:
         if self.output_schema is not None:
             raise RuntimeError("Expected a fresh pipeline for each fit")
+        if self._direct:
+            # A notebook may tune parameters between construction and fitting.
+            from .composition import describe
+
+            self.spec = describe(
+                self.problem,
+                self.estimator,
+                self.preprocessors,
+                self.calibrator,
+                self.postprocessors,
+                classes=self.spec.classes,
+                positive_class=self.spec.positive_class,
+                units=self.spec.units,
+                scale=self.spec.scale,
+                inference_context=self.spec.inference_context,
+            )
         if context.problem != self.problem:
             raise ValueError(f"Expected a {self.problem} fit context")
         learned = any(isinstance(step, LearnedPostprocessor) for step in self.postprocessors)

@@ -16,6 +16,7 @@ from ..types import (
 )
 from .base import PIPELINE_VERSION, BasePipeline
 from .compatibility import estimator_path
+from .composition import archive_recipe
 from .factory import components
 
 
@@ -105,7 +106,7 @@ def save_pipeline(model: BasePipeline, writer: ModelWriter) -> None:
         "version": PIPELINE_VERSION,
         "problem": model.problem,
         "schema": model.schema,
-        "recipe": asdict(model.spec),
+        "recipe": asdict(archive_recipe(model.spec, model.postprocessors)),
         "components": _identities(model.spec, {k: type(v) for k, v in stages.items()}),
     }
     fitted = writer

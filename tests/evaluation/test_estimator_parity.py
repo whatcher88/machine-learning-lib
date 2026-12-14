@@ -33,7 +33,7 @@ def test_fitted_multiclass_metrics_on_reordered_axis(example_request, example_ba
     test = replace(
         test, y=pd.Series(["mid", "high", "low", "low"], index=test.keys), sample_weight=weights
     )
-    Trainer(example_request.trainer).fit(model, train)
+    Trainer(example_request.trainer).fit_in_place(model, train)
     predicted = model.predict(test.X)
     assert tuple(predicted.probabilities) == classes
     observed = predicted.probabilities.idxmax(axis=1)
@@ -58,7 +58,7 @@ def test_regression_metrics_survive_reload_and_diagnostic_changes(
     train = replace(train, y=pd.Series([-1.5, 0, 2.25, 7.5, 4.1], index=train.keys))
     weights = pd.Series([2, 1, 0, 3], index=test.keys)
     test = replace(test, y=test.context.units + 0.25, sample_weight=weights)
-    Trainer(example_request.trainer).fit(model, train)
+    Trainer(example_request.trainer).fit_in_place(model, train)
     predicted = model.predict(test.X)
     scorers = {
         "mae": metrics.mean_absolute_error,

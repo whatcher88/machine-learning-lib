@@ -5,7 +5,9 @@ from functools import cached_property
 import pandas as pd
 
 from ..evaluation.pipeline import score_predictions
-from ..training import Trainer
+from ..pipeline import BasePipeline
+from ..training import FitResult, Trainer
+from ..types import Diagnostics, TrainingData
 
 
 class LocalTaskContext:
@@ -42,6 +44,25 @@ class LocalTaskContext:
             raise RuntimeError("Frozen evaluation cannot fit another model")
         self._pipeline = self.project.build_pipeline(self.request)
         return self._pipeline
+
+    def fit(self, data: TrainingData) -> tuple[BasePipeline, Diagnostics]:
+        """Fit a new task-owned pipeline and bind that exact predictor for scoring."""
+        model = self.new_pipeline()
+        # Project trainers may implement the original fit -> diagnostics protocol.
+        # The built-in trainer owns a fresh model, so it needs no second copy.
+        fit = self.trainer.fit if self.request.trainer.name else self.trainer.fit_in_place
+        result = fit(
+            model,
+            data.train,
+            stopping=data.stopping,
+            calibration=data.calibration,
+            correction=data.correction,
+        )
+        fitted = result.pipeline if isinstance(result, FitResult) else model
+        if fitted.output_schema is None:
+            raise ValueError("A trainer must return a fitted pipeline or fit the supplied pipeline")
+        self._pipeline = fitted
+        return fitted, result
 
     def scoring_data(self, split):
         if split != self.options.score_on:

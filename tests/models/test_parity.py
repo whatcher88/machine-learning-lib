@@ -139,7 +139,7 @@ def test_cpu_round_trip(name, problem):
     assert type(build_pipeline(explicit, problem=problem).estimator) is type(model.estimator)
     train = sample(problem)
     stopping = sample(problem, 200, 36) if name in BOOSTERS else None
-    fit = Trainer(POLICY, diagnostics=DIAGNOSTICS).fit(model, train, stopping=stopping)
+    fit = Trainer(POLICY, diagnostics=DIAGNOSTICS).fit_in_place(model, train, stopping=stopping)
     check_native_objective(model, name, problem)
     assert model.input_schema.vocabularies["region"] == ("east", "west")
     X = sample(problem, 301, 9).X.iloc[::-1].copy()
@@ -207,7 +207,7 @@ def test_weighted_binary_and_unknown_categories(name):
     probabilities = []
     for w in (None, weights):
         model = build_pipeline(recipe(name, "binary"), problem="binary")
-        Trainer(POLICY).fit(model, replace(train, y=flipped, sample_weight=w))
+        Trainer(POLICY).fit_in_place(model, replace(train, y=flipped, sample_weight=w))
         probabilities.append(model.predict_proba(X))
         if name in BOOSTERS:
             missing = X.assign(brand=pd.Series(None, index=X.index, dtype="string"))
@@ -221,7 +221,7 @@ def test_catboost_matches_weighted_native_model(tmp_path, monkeypatch):
     train = sample("binary")
     spec = recipe("catboost", "binary")
     model = build_pipeline(spec, problem="binary")
-    Trainer(POLICY).fit(model, train)
+    Trainer(POLICY).fit_in_place(model, train)
     transformed = model.transform(train.X)
     transformed["brand"] = transformed.brand.cat.codes
     transformed["region"] = transformed.region.cat.codes
@@ -257,14 +257,14 @@ def test_inner_stopping_retains_best_iteration(name):
     stopping = replace(stopping, y=stopping.y.map({"accept": "reject", "reject": "accept"}))
     spec = recipe(name, "binary")
     model = build_pipeline(spec, problem="binary")
-    Trainer(replace(POLICY, patience=2)).fit(model, train, stopping=stopping)
+    Trainer(replace(POLICY, patience=2)).fit_in_place(model, train, stopping=stopping)
     history = model.estimator.training_history()
     assert history[history.split == "stopping"].step.tolist() == [1, 2, 3]
     one = replace(
         spec, estimator=ComponentSpec(name, {**spec.estimator.parameters, "iterations": 1})
     )
     best = build_pipeline(one, problem="binary")
-    Trainer(POLICY).fit(best, train)
+    Trainer(POLICY).fit_in_place(best, train)
     np.testing.assert_allclose(model.predict_proba(train.X), best.predict_proba(train.X))
 
 
@@ -294,7 +294,7 @@ def test_explicit_variant_stops_on_weighted_metric(name, problem, metric, native
         flipped = stopping.y.iloc[::4].map({"accept": "reject", "reject": "accept"})
         stopping.y.iloc[::4] = flipped
         stopping.sample_weight.iloc[::4] = 11.0
-    Trainer(replace(POLICY, patience=2)).fit(model, train, stopping=stopping)
+    Trainer(replace(POLICY, patience=2)).fit_in_place(model, train, stopping=stopping)
     check_native_objective(model, name, problem)
     restored = restore(model)
     assert restored.estimator.eval_metric == metric
@@ -347,7 +347,7 @@ def test_auc_requires_positive_weight_for_both_classes(name):
     stopping = sample("binary", 200, 48)
     stopping.sample_weight.loc[stopping.y.eq("accept")] = 0.0
     with pytest.raises(ValueError, match="both classes"):
-        Trainer(POLICY).fit(model, sample("binary"), stopping=stopping)
+        Trainer(POLICY).fit_in_place(model, sample("binary"), stopping=stopping)
 
 
 @pytest.mark.parametrize("name", BOOSTERS)
@@ -358,9 +358,9 @@ def test_undeclared_stopping_class_and_inconsistent_saved_layout(name, memory_fi
     stopping = sample("binary", start=200, count=6)
     invalid = replace(stopping, y=pd.Series("unknown", index=stopping.keys))
     with pytest.raises(ValueError, match="Unknown class"):
-        Trainer(POLICY).fit(build_pipeline(spec, problem="binary"), train, stopping=invalid)
+        Trainer(POLICY).fit_in_place(build_pipeline(spec, problem="binary"), train, stopping=invalid)
     model = build_pipeline(spec, problem="binary")
-    Trainer(POLICY).fit(model, train)
+    Trainer(POLICY).fit_in_place(model, train)
     model.save(memory_files)
     _, regressor = MODELS[name]
     with pytest.raises(ValueError, match="problem"):

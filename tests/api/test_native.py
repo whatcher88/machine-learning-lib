@@ -18,7 +18,21 @@ from machine_learning_lib.evaluation.metrics import (
     mean_absolute_error,
     recall_at_1pct_fpr,
 )
+from machine_learning_lib.pipeline.calibrators import Platt
+from machine_learning_lib.pipeline.estimators.catboost import CatBoostClassifier
+from machine_learning_lib.pipeline.estimators.lightgbm import LightGBMClassifier
+from machine_learning_lib.pipeline.estimators.sklearn import (
+    LinearRegression,
+    LogisticRegression,
+    RandomForestClassifier,
+)
+from machine_learning_lib.pipeline.estimators.torch import FTTransformer, TabularMLP
+from machine_learning_lib.pipeline.estimators.xgboost import XGBoostClassifier
+from machine_learning_lib.pipeline.postprocessors import Threshold, UnitBias
+from machine_learning_lib.pipeline.preprocessors import ConstantImputer, Imputer, OrdinalEncoder
 from machine_learning_lib.registry import Registry
+from machine_learning_lib.training import RandomUnderSampler
+from machine_learning_lib.types import TrainerSpec
 
 
 def mixed(start=0, n=60):
@@ -34,20 +48,57 @@ def mixed(start=0, n=60):
 
 def groups():
     return [
-        ml.ColumnGroup(columns=["x"], steps=[ml.Imputer()]),
-        ml.ColumnGroup(["group"], [ml.ConstantImputer("missing"), ml.OrdinalEncoder()]),
+        ml.ColumnGroup(columns=["x"], steps=[Imputer()]),
+        ml.ColumnGroup(["group"], [ConstantImputer("missing"), OrdinalEncoder()]),
     ]
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_copy_and_in_place_are_explicit_for_both_trainer_constructors(configured):
+    recipe = ml.BinaryPipeline(estimator=LogisticRegression(), preprocessors=groups())
+    policy = TrainerSpec(seed=42, optimize="binary_log_loss", direction="min")
+    trainer = ml.Trainer(policy) if configured else ml.Trainer(seed=42)
+    first = trainer.fit(recipe, mixed())
+    assert recipe.output_schema is None
+    assert first.pipeline is not recipe
+    second = trainer.fit_in_place(recipe, mixed())
+    assert second.pipeline is recipe
+    X = mixed(100).X
+    pd.testing.assert_frame_equal(first.pipeline.predict(X).fields, recipe.predict(X).fields)
+
+
+@pytest.mark.parametrize("when", ["before_fit", "after_fit", "after_reload"])
+def test_edited_cutoff_survives_save_and_reload(tmp_path, when):
+    X = pd.DataFrame({"x": [0.0] * 10})
+    batch = ml.Batch(X, pd.Series([1] * 4 + [0] * 6))
+    recipe = ml.BinaryPipeline(estimator=LogisticRegression(), postprocessors=[Threshold(0.30)])
+    path = tmp_path / "model.tar.gz"
+    if when == "before_fit":
+        recipe.postprocessors[0].cutoff = 0.50
+    model = ml.Trainer().fit(recipe, batch).pipeline
+    if when == "after_reload":
+        model = ml.load_pipeline(path, trusted_sha256=model.save(path))
+    if when != "before_fit":
+        assert model.predict(X).fields.label.eq(1).all()
+        model.postprocessors[0].cutoff = 0.50
+    with pytest.raises(ValueError, match="cutoff"):
+        model.postprocessors[0].cutoff = -0.1
+    expected = model.predict(X).fields
+    assert expected.label.eq(0).all()
+    loaded = ml.load_pipeline(path, trusted_sha256=model.save(path))
+    assert loaded.postprocessors[0].cutoff == 0.50
+    pd.testing.assert_frame_equal(loaded.predict(X).fields, expected, check_exact=True)
 
 
 def test_repeated_fits_snapshot_each_stage_and_keep_keyed_diagnostics():
     data = mixed()
-    prep = ml.Imputer()
+    prep = Imputer()
     frame = data.X[["x"]].assign(z=data.X.x + 10)
     recipe = ml.BinaryPipeline(
-        estimator=ml.LogisticRegression(),
+        estimator=LogisticRegression(),
         preprocessors=[ml.ColumnGroup([name], [prep]) for name in ("x", "z")],
     )
-    trainer = ml.Trainer(seed=2, sampler=ml.RandomUnderSampler(0.5))
+    trainer = ml.Trainer(seed=2, sampler=RandomUnderSampler(0.5))
     first = trainer.fit(recipe, train=replace(data, X=frame))
     predictions = first.pipeline.predict(frame)
     second = trainer.fit(recipe, train=replace(data, X=frame + 9))
@@ -69,7 +120,7 @@ def test_repeated_fits_snapshot_each_stage_and_keep_keyed_diagnostics():
 def test_local_components_need_no_catalog_and_cannot_be_saved_as_builtins(tmp_path, monkeypatch):
     assert ml.Evaluator is Evaluator
 
-    class LocalEstimator(ml.LogisticRegression):
+    class LocalEstimator(LogisticRegression):
         pass
 
     class LocalStep(ml.Preprocessor):
@@ -138,12 +189,12 @@ def test_binary_custom_classes_weights_and_replay(tmp_path):
         return replace(batch, y=batch.y.map({1: "yes", 0: "no"}))
 
     recipe = ml.BinaryPipeline(
-        estimator=ml.LogisticRegression(),
+        estimator=LogisticRegression(),
         preprocessors=groups(),
         classes=["yes", "no"],
         positive_class="yes",
-        calibrator=ml.Platt(),
-        postprocessors=[ml.Threshold(0.3)],
+        calibrator=Platt(),
+        postprocessors=[Threshold(0.3)],
     )
     train, calibration, test = [labels(mixed(i)) for i in (0, 60, 120)]
     with pytest.raises(ValueError, match="disjoint"):
@@ -184,7 +235,7 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
     classes = ["z", "a", "m"]
     target = pd.Series(classes * 20, index=train.keys)
     classifier = ml.MulticlassPipeline(
-        estimator=ml.RandomForestClassifier(n_estimators=4),
+        estimator=RandomForestClassifier(n_estimators=4),
         preprocessors=groups(),
         classes=classes,
     )
@@ -202,10 +253,10 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
     )
 
     recipe = ml.RegressionPipeline(
-        estimator=ml.LinearRegression(),
+        estimator=LinearRegression(),
         preprocessors=groups(),
         units="items",
-        postprocessors=[ml.UnitBias(input_field="value", output_field="adjusted")],
+        postprocessors=[UnitBias(input_field="value", output_field="adjusted")],
     )
     train = replace(train, y=train.X.x.fillna(3.0) + 2)
     correction = mixed(120)
@@ -227,34 +278,34 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
 
 def test_native_validation():
     with pytest.raises(ValueError, match="problem"):
-        ml.BinaryPipeline(estimator=ml.LinearRegression())
+        ml.BinaryPipeline(estimator=LinearRegression())
     with pytest.raises(ValueError, match="eval_metric"):
-        ml.MulticlassPipeline(estimator=ml.CatBoostClassifier(eval_metric="auc"))
+        ml.MulticlassPipeline(estimator=CatBoostClassifier(eval_metric="auc"))
     with pytest.raises(ValueError, match="strategy"):
         ml.BinaryPipeline(
-            estimator=ml.LogisticRegression(),
-            preprocessors=[ml.ColumnGroup(["x"], [ml.Imputer("wrong")])],
+            estimator=LogisticRegression(),
+            preprocessors=[ml.ColumnGroup(["x"], [Imputer("wrong")])],
         )
     with pytest.raises(ValueError, match="cutoff"):
-        ml.Threshold(float("nan"))
+        Threshold(float("nan"))
     with pytest.raises(ValueError, match="minority"):
-        ml.RandomUnderSampler(0)
+        RandomUnderSampler(0)
     with pytest.raises(ValueError, match="patience"):
         ml.Trainer(patience=0)
     with pytest.raises(TypeError, match="Preprocessor"):
         ml.ColumnGroup(["x"], ["imputer"])
     with pytest.raises(ValueError, match="Missing postprocessor"):
-        ml.RegressionPipeline(estimator=ml.LinearRegression(), postprocessors=[ml.Threshold()])
+        ml.RegressionPipeline(estimator=LinearRegression(), postprocessors=[Threshold()])
 
 
 @pytest.mark.parametrize(
     "dependency,estimator",
     [
-        ("catboost", ml.CatBoostClassifier(iterations=8)),
-        ("lightgbm", ml.LightGBMClassifier(iterations=8)),
-        ("xgboost", ml.XGBoostClassifier(iterations=8)),
-        ("torch", ml.TabularMLP(hidden=[8])),
-        ("torch", ml.FTTransformer(embedding_dim=4, num_heads=2, depth=1)),
+        ("catboost", CatBoostClassifier(iterations=8)),
+        ("lightgbm", LightGBMClassifier(iterations=8)),
+        ("xgboost", XGBoostClassifier(iterations=8)),
+        ("torch", TabularMLP(hidden=[8])),
+        ("torch", FTTransformer(embedding_dim=4, num_heads=2, depth=1)),
     ],
 )
 def test_optional_checkpoint_and_extra_lock(tmp_path, dependency, estimator):
@@ -265,7 +316,7 @@ def test_optional_checkpoint_and_extra_lock(tmp_path, dependency, estimator):
 
     recipe = ml.BinaryPipeline(
         estimator=estimator,
-        preprocessors=[ml.ColumnGroup(["x"], [ml.Imputer()])],
+        preprocessors=[ml.ColumnGroup(["x"], [Imputer()])],
     )
     result = ml.Trainer(seed=42, patience=2, max_epochs=4, batch_size=19).fit(
         recipe, mixed(), stopping=mixed(60)

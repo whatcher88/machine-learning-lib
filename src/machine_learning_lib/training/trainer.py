@@ -51,7 +51,7 @@ class Trainer:
         diagnostics: frozenset[str] | None = None,
         registry: Registry | None = None,
     ):
-        """Fit fresh copies by default. Trainer(spec) retains the in-place task protocol."""
+        """Use either a resolved policy or direct options to configure fitting."""
         self.spec = spec
         self.positive_class = positive_class
         self.registry = registry or Registry()
@@ -162,9 +162,26 @@ class Trainer:
         correction: Batch | None = None,
         stopping: Batch | None = None,
     ) -> FitResult[P]:
+        """Fit an independent copy. The input remains an unfitted recipe."""
+        return self.fit_in_place(
+            pipeline.fresh(),
+            train,
+            calibration=calibration,
+            correction=correction,
+            stopping=stopping,
+        )
+
+    def fit_in_place(
+        self,
+        pipeline: P,
+        train: Batch,
+        *,
+        calibration: Batch | None = None,
+        correction: Batch | None = None,
+        stopping: Batch | None = None,
+    ) -> FitResult[P]:
+        """Fit the supplied new pipeline once, returning it as result.pipeline."""
         start = perf_counter()
-        if self.spec is None:
-            pipeline = pipeline.fresh()
         names = tuple(train.X.columns)
         schema = FeatureSchema(
             names=names,

@@ -87,7 +87,7 @@ def test_promote_failed_candidates_then_rollback(
                     postprocessors=(ComponentSpec("expected_units", {"units_per_sale": factor}),),
                 )
                 model = build_pipeline(recipe, postprocessors={"expected_units": ExpectedUnits})
-                Trainer(example_request.trainer).fit(model, train)
+                Trainer(example_request.trainer).fit_in_place(model, train)
                 writer = ArchiveWriter()
                 model.save(writer)
                 data = writer.finish(

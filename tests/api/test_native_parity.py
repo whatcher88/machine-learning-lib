@@ -17,6 +17,17 @@ from machine_learning_lib.evaluation.metrics import (
     brier_score,
     roc_auc,
 )
+from machine_learning_lib.pipeline.calibrators import Platt
+from machine_learning_lib.pipeline.estimators.catboost import CatBoostClassifier
+from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
+from machine_learning_lib.pipeline.postprocessors import Threshold
+from machine_learning_lib.pipeline.preprocessors import (
+    ConstantImputer,
+    Imputer,
+    OrdinalEncoder,
+    RareCategories,
+)
+from machine_learning_lib.training import RandomUnderSampler
 
 
 def cli(root, *args):
@@ -52,20 +63,18 @@ def test_visits_cli_and_native_round_trip(tmp_path, monkeypatch):
     validation = batch(2600, 3000)
     pipeline = ml.BinaryPipeline(
         preprocessors=[
-            ml.ColumnGroup(["visits"], [ml.Imputer(strategy="median")]),
+            ml.ColumnGroup(["visits"], [Imputer(strategy="median")]),
             ml.ColumnGroup(
-                ["channel"], [ml.ConstantImputer(value="unknown"), ml.RareCategories(min_count=6)]
+                ["channel"], [ConstantImputer(value="unknown"), RareCategories(min_count=6)]
             ),
         ],
-        estimator=ml.CatBoostClassifier(
+        estimator=CatBoostClassifier(
             iterations=150, depth=4, learning_rate=0.08, eval_metric="log_loss"
         ),
-        calibrator=ml.Platt(),
-        postprocessors=[ml.Threshold(cutoff=0.30)],
+        calibrator=Platt(),
+        postprocessors=[Threshold(cutoff=0.30)],
     )
-    trainer = ml.Trainer(
-        seed=42, patience=12, sampler=ml.RandomUnderSampler(minority_to_majority=0.5)
-    )
+    trainer = ml.Trainer(seed=42, patience=12, sampler=RandomUnderSampler(minority_to_majority=0.5))
     fit = trainer.fit(
         pipeline, train=batch(0, 1800), stopping=batch(1800, 2200), calibration=batch(2200, 2600)
     )
@@ -109,6 +118,19 @@ def test_visits_cli_and_native_round_trip(tmp_path, monkeypatch):
             pd.testing.assert_frame_equal(replay.predictions.fields, expected, check_exact=True)
             assert replay.metrics == report.metrics
 
+    # Reusing the recipe at a different cutoff must preserve the decision after reload.
+    pipeline.postprocessors[0].cutoff = 0.50
+    tuned = trainer.fit(
+        pipeline, train=batch(0, 1800), stopping=batch(1800, 2200), calibration=batch(2200, 2600)
+    ).pipeline
+    decisions = tuned.predict(validation.X).fields
+    assert decisions.label.ne(expected.label).any()
+    assert decisions.probability.equals(expected.probability)
+    assert fit.pipeline.postprocessors[0].cutoff == 0.30
+    tuned_path = tmp_path / "tuned.tar.gz"
+    loaded = ml.load_pipeline(tuned_path, trusted_sha256=tuned.save(tuned_path))
+    pd.testing.assert_frame_equal(loaded.predict(validation.X).fields, decisions, check_exact=True)
+
     # An agent can change the estimator without Python or changing the recorded run.
     template = root / "templates/visits.yaml"
     template.write_text(template.read_text().replace("catboost_classifier", "lightgbm_classifier"))
@@ -140,18 +162,18 @@ def test_core_visits_parity_without_optional_models(tmp_path, monkeypatch):
     X = rows[["visits", "channel"]]
     y = rows.converted
     pipeline = ml.BinaryPipeline(
-        estimator=ml.LogisticRegression(),
+        estimator=LogisticRegression(),
         preprocessors=[
-            ml.ColumnGroup(["visits"], [ml.Imputer()]),
+            ml.ColumnGroup(["visits"], [Imputer()]),
             ml.ColumnGroup(
                 ["channel"],
-                [ml.ConstantImputer("unknown"), ml.RareCategories(6), ml.OrdinalEncoder()],
+                [ConstantImputer("unknown"), RareCategories(6), OrdinalEncoder()],
             ),
         ],
-        calibrator=ml.Platt(),
-        postprocessors=[ml.Threshold(0.30)],
+        calibrator=Platt(),
+        postprocessors=[Threshold(0.30)],
     )
-    fit = ml.Trainer(seed=42, sampler=ml.RandomUnderSampler(0.5)).fit(
+    fit = ml.Trainer(seed=42, sampler=RandomUnderSampler(0.5)).fit(
         pipeline,
         train=ml.Batch(X.iloc[:2200], y.iloc[:2200]),
         calibration=ml.Batch(X.iloc[2200:2600], y.iloc[2200:2600]),

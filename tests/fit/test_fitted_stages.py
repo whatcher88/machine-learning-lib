@@ -110,9 +110,9 @@ def test_fitted_stages_disjoint_and_reloaded(example_request, memory_files):
     args = {"stopping": stopping, "calibration": calibration, "correction": correction}
     for key in args:
         with pytest.raises(ValueError, match="disjoint"):
-            trainer.fit(build_pipeline(spec, registry=registry), train, **(args | {key: train}))
+            trainer.fit_in_place(build_pipeline(spec, registry=registry), train, **(args | {key: train}))
     model = build_pipeline(spec, registry=registry)
-    trainer.fit(model, train, **args)
+    trainer.fit_in_place(model, train, **args)
     model.save(memory_files)
     restored = load_pipeline(memory_files, registry=registry)
     assert restored.output_schema.calibrated
@@ -138,7 +138,7 @@ def test_sampling_only_affects_estimator(example_request, monkeypatch):
     )
     model = build_pipeline(spec)
     with pytest.raises(ValueError, match="weights"):
-        trainer.fit(build_pipeline(spec), replace(train, sample_weight=train.y + 1))
+        trainer.fit_in_place(build_pipeline(spec), replace(train, sample_weight=train.y + 1))
     fit = model.estimator.fit
 
     def inspect(batch, *, context):
@@ -149,4 +149,4 @@ def test_sampling_only_affects_estimator(example_request, monkeypatch):
         return fit(batch, context=context)
 
     monkeypatch.setattr(model.estimator, "fit", inspect)
-    trainer.fit(model, train)
+    trainer.fit_in_place(model, train)

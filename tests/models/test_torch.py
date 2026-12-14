@@ -41,7 +41,7 @@ def test_mixed_network_checkpoint(name, problem, torch):
     model = network(name, problem)
     rng = torch.get_rng_state()
     threads = torch.get_num_threads()
-    fit = Trainer(TRAINING, diagnostics=DIAGNOSTICS).fit(
+    fit = Trainer(TRAINING, diagnostics=DIAGNOSTICS).fit_in_place(
         model, train, stopping=sample(problem, 500, 18)
     )
     assert torch.equal(torch.get_rng_state(), rng)
@@ -81,7 +81,7 @@ def test_weighted_checkpoint_restores_minimum_held_out_loss(name):
     model = network(name, "binary")
     stopping = sample("binary", 500, 32)
     stopping = replace(stopping, y=stopping.y.map({"accept": "reject", "reject": "accept"}))
-    Trainer(TRAINING).fit(model, sample("binary"), stopping=stopping)
+    Trainer(TRAINING).fit_in_place(model, sample("binary"), stopping=stopping)
     history = model.estimator.training_history()
     losses = history.loc[history.split == "stopping", "value"]
     assert len(losses) < TRAINING.max_epochs
@@ -100,7 +100,7 @@ def test_zero_weight_targets_do_not_change_training(name):
     predictions = []
     for target in (train.y, altered):
         model = network(name, "regression")
-        Trainer(replace(TRAINING, max_epochs=1)).fit(model, replace(train, y=target))
+        Trainer(replace(TRAINING, max_epochs=1)).fit_in_place(model, replace(train, y=target))
         predictions.append(model.predict(train.X).value)
     pd.testing.assert_series_equal(*predictions, check_exact=True)
 
@@ -112,7 +112,7 @@ def test_single_row_single_feature_residual_fit(name, column):
     train = replace(train, X=train.X[[column]])
     params = {"hidden": [8, 8], "activation": "mish", "residual": True}
     model = build_pipeline(PipelineSpec(ComponentSpec(name, params)), problem="regression")
-    Trainer(replace(TRAINING, max_epochs=1)).fit(model, train)
+    Trainer(replace(TRAINING, max_epochs=1)).fit_in_place(model, train)
     X = sample("regression", start=1, count=4).X[[column]]
     values = model.predict(X).value
     assert np.isfinite(values).all()
@@ -127,7 +127,7 @@ def test_project_network_link_once_and_reload(name, monkeypatch, memory_files, t
     model = build_pipeline(spec, registry=registry)
     train = sample("binary")
     train = replace(train, X=train.X[["price"]])
-    Trainer(TRAINING).fit(model, train)
+    Trainer(TRAINING).fit_in_place(model, train)
     with torch.inference_mode():
         values = model.estimator._model(torch.tensor(train.X.values, dtype=torch.float32))
         if name == "sales_net":
@@ -141,7 +141,7 @@ def test_project_network_link_once_and_reload(name, monkeypatch, memory_files, t
     )
     if name == "probability_net":
         with pytest.raises(ValueError, match="loss"):
-            Trainer(replace(TRAINING, loss="bce_with_logits")).fit(
+            Trainer(replace(TRAINING, loss="bce_with_logits")).fit_in_place(
                 build_pipeline(spec, registry=registry), train
             )
 
@@ -150,9 +150,9 @@ def test_device_and_checkpoint_metadata(monkeypatch, memory_files, torch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     train = sample("binary")
     with pytest.raises(ValueError, match="cuda"):
-        Trainer(replace(TRAINING, device="cuda")).fit(network("tabular_mlp", "binary"), train)
+        Trainer(replace(TRAINING, device="cuda")).fit_in_place(network("tabular_mlp", "binary"), train)
     model = network("tabular_mlp", "binary")
-    Trainer(TRAINING).fit(model, train)
+    Trainer(TRAINING).fit_in_place(model, train)
     model.save(memory_files)
     state = json.loads(memory_files.read_bytes("estimator.json"))
     state["factory_version"] += 1
@@ -165,7 +165,7 @@ def test_version_one_mlp_checkpoint_and_initialization(memory_files, torch):
     """A v1 factory created embedding tables first, then a flat stack of dense layers."""
     model = network("tabular_mlp", "binary")
     train = sample("binary")
-    Trainer(replace(TRAINING, max_epochs=1)).fit(model, train)
+    Trainer(replace(TRAINING, max_epochs=1)).fit_in_place(model, train)
     model.save(memory_files)
     state = json.loads(memory_files.read_bytes("estimator.json"))
     assert state["factory_version"] == 1
@@ -199,7 +199,7 @@ def test_version_one_mlp_checkpoint_and_initialization(memory_files, torch):
 def test_new_process_restores_cpu_checkpoint(name, tmp_path, memory_files):
     model = network(name, "binary")
     train = sample("binary")
-    Trainer(TRAINING).fit(model, train)
+    Trainer(TRAINING).fit_in_place(model, train)
     model.save(memory_files)
     for member, data in memory_files.members.items():
         path = tmp_path / member

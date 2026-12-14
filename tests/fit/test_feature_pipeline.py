@@ -55,7 +55,7 @@ def test_fold_only_mixed_features_and_reload(
         return fit(batch, context=context)
 
     monkeypatch.setattr(model.estimator, "fit", inspect_fit)
-    Trainer(replace(example_request.trainer, train_filters=("count < 9",))).fit(model, train)
+    Trainer(replace(example_request.trainer, train_filters=("count < 9",))).fit_in_place(model, train)
     pd.testing.assert_frame_equal(train.X, original)
     test = train.X.iloc[:2].copy()
     test["price"] = [1e9, None]
@@ -82,7 +82,7 @@ def test_fold_only_mixed_features_and_reload(
 def test_unprocessed_categories_rejected_early(mixed, example_request):
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
     with pytest.raises(ValueError, match="categorical.*city"):
-        Trainer(example_request.trainer).fit(model, mixed)
+        Trainer(example_request.trainer).fit_in_place(model, mixed)
 
 
 def test_native_categories_freeze_observed_levels(mixed):
@@ -101,4 +101,4 @@ def test_preprocessor_row_order_checked(mixed, recipe, example_request, monkeypa
     model = build_pipeline(recipe)
     monkeypatch.setattr(model.preprocessors[0].steps[0], "transform", lambda X: X.iloc[::-1])
     with pytest.raises(ValueError, match="keys"):
-        Trainer(example_request.trainer).fit(model, mixed)
+        Trainer(example_request.trainer).fit_in_place(model, mixed)

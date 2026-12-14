@@ -1,10 +1,11 @@
 """Describe direct objects for the existing recipe codec, without resolving a catalog."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 from inspect import signature
 
 from .. import register
-from ..contracts import Calibrator, Estimator, Postprocessor
+from ..contracts import Calibrator, Estimator, FittedStage, Postprocessor
 from ..registry._validation import parameters
 from ..types import ComponentSpec, PipelineSpec, PreprocessorSpec
 from .columns import ColumnGroup
@@ -23,6 +24,22 @@ def _describe(stage) -> ComponentSpec:
     if values is None:
         values = {name: getattr(stage, name) for name in signature(cls).parameters}
     return ComponentSpec(declaration.name, parameters(cls, values))
+
+
+def archive_recipe(spec: PipelineSpec, steps: tuple[Postprocessor, ...]) -> PipelineSpec:
+    """Stateless built-ins are reconstructed entirely from their current parameters.
+
+    Learned stages retain the fitting policy bound to their stored state. Project
+    classes keep their registered name and the project's explicit configuration.
+    """
+    postprocessors = tuple(
+        _describe(step)
+        if not isinstance(step, FittedStage)
+        and type(step).__module__.startswith("machine_learning_lib.")
+        else recorded
+        for recorded, step in zip(spec.postprocessors, steps, strict=True)
+    )
+    return replace(spec, postprocessors=postprocessors)
 
 
 def describe(

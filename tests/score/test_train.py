@@ -98,11 +98,12 @@ def test_binary_metric_respects_a_named_positive_class(example_batches, example_
     assert scores.scalars["brier_score"] == pytest.approx((1 + 0.25**2 + 0.5**2 + 0.75**2) / 4)
 
 
-def test_project_trainer_selected_only_for_fit(project):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_project_trainer_selected_only_for_fit(project, legacy):
     trainers = project.root / "src/example_ml/trainers"
     trainers.mkdir()
     (trainers / "__init__.py").write_text("from .custom import CustomTrainer\n")
-    (trainers / "custom.py").write_text("""
+    source = """
 from machine_learning_lib import register
 from machine_learning_lib.training import Trainer
 
@@ -118,7 +119,13 @@ class CustomTrainer(Trainer):
     def fit(self, pipeline, train, **kwargs):
         type(self).fits += 1
         return super().fit(pipeline, train, **kwargs)
-""")
+"""
+    if legacy:
+        source = source.replace(
+            "super().fit(pipeline, train, **kwargs)",
+            "dict(super().fit_in_place(pipeline, train, **kwargs))",
+        )
+    (trainers / "custom.py").write_text(source)
     with (project.templates / "example.baseline.yaml").open("a") as stream:
         stream.write("trainer: {name: custom}\n")
     plan = project.plan("example.baseline")

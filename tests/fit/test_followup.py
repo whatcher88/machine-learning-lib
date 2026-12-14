@@ -35,7 +35,7 @@ def test_random_over_is_reproducible_with_source_keys(example_request, training,
             return delegate(batch, context=context)
 
         monkeypatch.setattr(model.estimator, "fit", capture)
-        diagnostics = Trainer(spec).fit(model, training)
+        diagnostics = Trainer(spec).fit_in_place(model, training)
         assert diagnostics["sampling"]["seed"] == 42
         assert diagnostics["sampling"]["output"]["rows"] == 12
     batch, repeated = seen
@@ -82,7 +82,7 @@ def test_weighted_custom_sampler_checks_alignment(mode, training, example_reques
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
     if mode != "aligned":
         with pytest.raises(ValueError, match="weight|source|lineage"):
-            trainer.fit(model, weighted)
+            trainer.fit_in_place(model, weighted)
         return
     fit = model.estimator.fit
 
@@ -92,7 +92,7 @@ def test_weighted_custom_sampler_checks_alignment(mode, training, example_reques
         return fit(batch, context=context)
 
     monkeypatch.setattr(model.estimator, "fit", check_fit)
-    trainer.fit(model, weighted)
+    trainer.fit_in_place(model, weighted)
 
 
 def test_native_transform_reload_with_clipping(example_request, training, memory_files):
@@ -105,7 +105,7 @@ def test_native_transform_reload_with_clipping(example_request, training, memory
         ),
     )
     model = build_pipeline(spec)
-    Trainer(example_request.trainer).fit(model, training)
+    Trainer(example_request.trainer).fit_in_place(model, training)
     test = pd.DataFrame({"price": [1.0, 7.0, 11.0, 20.0]}, index=list("abcd"))
     native = MinMaxScaler(clip=True).fit(training.X)
     np.testing.assert_array_equal(model.transform(test).to_numpy(), native.transform(test))
@@ -134,7 +134,7 @@ def test_native_importance_generated_to_source_features(training, example_reques
         preprocessors=(PreprocessorSpec(("region",), (ComponentSpec("one_hot_encoder"),)),),
     )
     model = build_pipeline(spec, estimators={"forest": Forest})
-    fit = Trainer(example_request.trainer, diagnostics=frozenset({"feature_importance"})).fit(
+    fit = Trainer(example_request.trainer, diagnostics=frozenset({"feature_importance"})).fit_in_place(
         model,
         replace(training, X=X),
     )
@@ -160,7 +160,7 @@ def test_wrong_native_importance_length_warns_without_invalidating_fit(training,
             return BadForest()
 
     model = build_pipeline(PipelineSpec(ComponentSpec("bad")), estimators={"bad": Incomplete})
-    fit = Trainer(example_request.trainer, diagnostics=frozenset({"feature_importance"})).fit(
+    fit = Trainer(example_request.trainer, diagnostics=frozenset({"feature_importance"})).fit_in_place(
         model,
         training,
     )
@@ -192,7 +192,7 @@ def test_train_rule_inputs_reach_only_selector(example_request, monkeypatch):
         return fit(batch, context=context)
 
     monkeypatch.setattr(model.estimator, "fit", check_rows)
-    trainer.fit(model, train)
+    trainer.fit_in_place(model, train)
     partial = frame.drop(columns="segment").iloc[-4:]
     scored = load_dataset(spec, frame=partial, score_only="test", train_filters=filters)
     pd.testing.assert_frame_equal(scored.scoring_data("test").X, dataset.scoring_data("test").X)

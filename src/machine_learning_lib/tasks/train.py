@@ -43,15 +43,7 @@ def _score(ctx: TaskContext, predictor, *, fit=None) -> TaskResult:
 
 class TrainTask(Task):
     def run(self, ctx: TaskContext) -> TaskResult:
-        data = ctx.training_data()
-        model = ctx.new_pipeline()
-        fit = ctx.trainer.fit(
-            model,
-            data.train,
-            stopping=data.stopping,
-            calibration=data.calibration,
-            correction=data.correction,
-        )
+        model, fit = ctx.fit(ctx.training_data())
         return _score(ctx, model, fit=fit)
 
 

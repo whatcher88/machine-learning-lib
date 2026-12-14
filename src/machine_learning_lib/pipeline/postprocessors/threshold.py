@@ -17,9 +17,17 @@ class Threshold(Postprocessor):
     produces = frozenset({"label"})
 
     def __init__(self, cutoff: Annotated[float, Field(ge=0, le=1)] = 0.5):
+        self.cutoff = cutoff
+
+    @property
+    def cutoff(self) -> float:
+        return self._cutoff
+
+    @cutoff.setter
+    def cutoff(self, cutoff: float) -> None:
         if type(cutoff) not in (int, float) or not 0 <= cutoff <= 1:
             raise ValueError("Expected cutoff in [0, 1]")
-        self.cutoff = cutoff
+        self._cutoff = cutoff
 
     def bind_output(self, schema: PredictionSchema) -> None:
         if schema.problem != "binary" or schema.positive_class not in schema.classes:
