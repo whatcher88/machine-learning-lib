@@ -31,9 +31,12 @@ class ColumnGroup:
 
 
 class ColumnTransformer:
-    def __init__(self, groups: tuple[ColumnGroup, ...], *, categorical: bool):
+    def __init__(
+        self, groups: tuple[ColumnGroup, ...], *, categorical: bool, separate_unknown: bool = False
+    ):
         self.groups = groups
         self.categorical = categorical
+        self.separate_unknown = separate_unknown
         self.schema: FeatureSchema | None = None
 
     def fit_transform(self, X: DataFrame, y: Series) -> DataFrame:
@@ -105,6 +108,9 @@ class ColumnTransformer:
                 else self.schema.vocabularies[name]
             )
             vocabularies[name] = levels
+            if self.separate_unknown:
+                # Embedding adapters distinguish a novel value from a missing one.
+                continue
             values = transformed[name].astype(object)
             transformed[name] = pd.Categorical(values.where(values.isin(levels)), categories=levels)
 

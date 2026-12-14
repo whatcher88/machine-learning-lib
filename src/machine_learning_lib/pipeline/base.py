@@ -56,7 +56,9 @@ class BasePipeline(ABC):
         self.spec = spec
         self.preprocessors = preprocessors
         self._columns = ColumnTransformer(
-            preprocessors, categorical=estimator.capabilities.categorical
+            preprocessors,
+            categorical=estimator.capabilities.categorical,
+            separate_unknown=estimator.capabilities.separate_unknown,
         )
         self.estimator = estimator
         self.calibrator = calibrator
@@ -225,7 +227,9 @@ class BasePipeline(ABC):
             )
             if not isinstance(probability, Series) or not probability.index.equals(batch.keys):
                 raise ValueError("Calibrator must preserve prediction keys")
-            result = Predictions(result.fields.assign(probability=probability), result.probabilities)
+            result = Predictions(
+                result.fields.assign(probability=probability), result.probabilities
+            )
             _validate_predictions(result, output)
 
         for step in self.postprocessors:

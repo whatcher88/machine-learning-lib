@@ -233,6 +233,13 @@ class FeatureSchema:
     vocabularies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     generated_types: Mapping[str, str] = field(default_factory=dict)
 
+    @property
+    def numeric_width(self) -> int:
+        return sum(
+            self.generated_types.get(name, self.logical_types.get(name)) in ("numeric", "boolean")
+            for name in self.generated_names
+        )
+
 
 @dataclass(frozen=True)
 class PredictionSchema:
@@ -274,6 +281,7 @@ class Capabilities:
     stopping: bool = False
     training_history: bool = False
     feature_importance: bool = False
+    separate_unknown: bool = False
 
     def fields_for(self, problem: str) -> frozenset[str]:
         """A multi-problem adapter advertises the union of its possible outputs."""
