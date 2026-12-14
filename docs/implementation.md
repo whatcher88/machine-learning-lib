@@ -42,7 +42,9 @@ Use the run ID returned by `ml run` in place of `example-001`. See the [quicksta
 | `backends` and `tracking` | Local execution, SageMaker submission, S3 and W&B adapters | Backend, artifact store and tracker interfaces |
 | `api` and `cli` | Public functions, argument binding, errors and JSON rendering | The same application functions |
 
-Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Keep package initialization free of project discovery, SDK connections, environment mutation and dataset reads.
+Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Every `__init__.py` contains only a package docstring, imports and an optional list of public names. Put implementations in named files. The [package checks](../tests/contracts/test_package_layout.py) enforce this convention in both the library and its sample projects.
+
+Use the [shared component review](component-review.md) when planning work from Fortify or PC Factory. Each assignment should identify related source modules in both projects, explain what can be shared, and include a test of the behavior being carried over. Record a reason and scope for any differences. Consumer installation and production parity have separate acceptance tests.
 
 **Python 3.11** is the minimum version. The offline runtime uses POSIX file locks, a compatible interpreter, `venv` and `ensurepip`.
 
@@ -57,16 +59,32 @@ src/machine_learning_lib/pipeline/
   multiclass.py                 # Ordered class axis
   regression.py                 # Finite numeric target
   columns.py                    # Fit groups, validate schemas, preserve lineage
-  preprocessors/                # Imputation, standardization and one-hot encoding
-  estimators/sklearn/
-    base.py                     # Native fit, prediction normalization and default codec
-    logistic_regression.py
-    linear_regression.py
+  preprocessors/                # Imputation, scaling, rare levels and encoding
+  estimators/
+    sklearn/
+      base.py
+      logistic_regression.py
+      linear_regression.py
+      random_forest_classifier.py
+      random_forest_regressor.py
+    catboost/                   # lightgbm/ and xgboost/ use the same layout
+      base.py                   # Native fitting, datasets and serialization
+      classifier.py             # Binary and multiclass objectives
+      regressor.py              # Continuous targets
+    torch/
+      base.py                   # Schema, tensors, checkpoints and prediction
+      _training.py              # Batches, losses, optimizer and stopping
+      mlp.py                    # Registered tabular_mlp adapter
+      ft_transformer.py         # Registered ft_transformer adapter
+      modules/                  # Reusable layers
+      networks/                 # Composed torch.nn.Module classes
+  calibrators/platt.py
+  postprocessors/unit_bias.py
   factory.py                    # Problem selection and project catalog binding
   state.py                      # Stage state, identities, schemas and legacy reload
 ```
 
-Project calibrators and postprocessors already run through the common pipeline. Add built-in `calibrators/` and `postprocessors/` when their first production implementations land. Each estimator family owns its category exports. The registry collects the decorated exports and enforces name uniqueness. Keep adapter-specific imports outside shared code. Preserve migration tests when changing recorded paths.
+The [registry](../src/machine_learning_lib/registry/catalog.py) collects decorated exports and enforces unique names. For a family shortcut, exactly one concrete adapter must support the selected problem. A resolved recipe records its concrete name and implementation path. The [path compatibility checks](../tests/models/test_previous_paths.py) cover the original booster and forest identities.
 
 ### Execution sequence
 

@@ -156,9 +156,9 @@ from .forest import SalesForest
 from .sales_net import SalesNet
 ```
 
-The library registers its own `tabular_mlp` in the built-in estimator catalog with exactly the same parameter validation and class checks. Both the built-in MLP and [SalesNet](design.md#neural-networks) specialize `TorchEstimator`.
+The built-in `tabular_mlp`, `ft_transformer` and project [SalesNet](design.md#neural-networks) specialize `TorchEstimator`. The adapters declare their parameters and build a network. The networks compose layers from [torch/modules](../src/machine_learning_lib/pipeline/estimators/torch/modules/__init__.py). Import the network or its layers inside `build_network` to keep discovery independent of Torch.
 
-Built-in estimator packages live under [pipeline/estimators](../src/machine_learning_lib/pipeline/estimators/__init__.py). Each family exports its registered classes. A project extending Torch declares `machine-learning-lib[torch]` in the consumer wheel dependencies and uses `@register.estimator("sales_net", dependency="torch")`. See the [packaged example](../tests/models/network_ml/estimators/__init__.py) and [model guide](models.md).
+Built-in estimator packages live under [pipeline/estimators](../src/machine_learning_lib/pipeline/estimators/__init__.py). Each family exports its registered classes. A project extending Torch declares `machine-learning-lib[torch]` in the consumer wheel dependencies and uses `@register.estimator("sales_net", dependency="torch")`. See the [packaged example](../tests/models/network_ml/estimators/sales_net.py) and [model guide](models.md).
 
 | Owner | Contract |
 |---|---|
@@ -168,6 +168,12 @@ Built-in estimator packages live under [pipeline/estimators](../src/machine_lear
 | Prediction and serialization | Apply the output link once, persist architecture and weights, restore using the registered class and frozen schema |
 
 A hidden width sweep creates new instances of one registered class. A different forward pass gets its own decorated class and category import. Native importance is optional for neural networks. Test the MLP on a CPU with a batch of one, an unknown category and a saved checkpoint reloaded in a fresh process.
+
+### Classifier and regressor selection
+
+Use the estimator name for an explicit implementation. An optional `family` in `@register.estimator` adds a shortcut. For example, the [CatBoost classifier](../src/machine_learning_lib/pipeline/estimators/catboost/classifier.py) supports binary and multiclass targets. Its [regressor](../src/machine_learning_lib/pipeline/estimators/catboost/regressor.py) supports regression. Both declare `family="catboost"`. The catalog rejects overlapping problem sets and collisions with a concrete name.
+
+The resolved plan records the selected class and name. For problem-specific parameter checks, implement the class method `validate_parameters(problem, parameters)`. It runs during recipe resolution, before training or native model creation. The model codec checks the saved layout during reload.
 
 ## Other extension points
 
@@ -184,6 +190,8 @@ A hidden width sweep creates new instances of one registered class. A different 
 | `Evaluator` | `evaluate(batch, predictions) -> Report` plus required fields and named scores | Unique output names, units, segment coverage and missing values |
 | `Trainer` | `fit(pipeline, train, *, calibration=None, correction=None, stopping=None)` | One fitted pipeline plus diagnostics, no evaluation side effects |
 | `Task` | `run(ctx) -> TaskResult` plus declared options and output schema | Split access, result validation, one publication and artifact policy |
+
+To customize fitting, export a `@register.trainer("weighted_fit")` class from the project's `trainers` package. Select it with `trainer.name: weighted_fit` in addition to the usual seed and strategy. It receives the resolved `TrainerSpec` plus `registry` and `diagnostics` keyword arguments. Subclass [Trainer](../src/machine_learning_lib/training/trainer.py) to retain the shared fitting order. Omitting the name selects the built-in trainer. [Task tests](../tests/score/test_train.py) check that frozen evaluation never constructs a trainer.
 
 Custom stateful components follow the same reader/writer contract as the estimator, either directly or through an adapter. Store fitted parameters, class identity, format version and required runtime dependencies. Do not serialize an open connection, tracker, training dataset or temporary path. On reload, resolve project functions and classes from the [bundled consumer wheel](design.md#serving-a-model-with-custom-components) installed in the prepared runtime. Record the Python import path separately from the wheel distribution name, version and SHA-256. Require both the recorded implementation and the matching fitted state. A short name or version alone cannot identify the training code.
 

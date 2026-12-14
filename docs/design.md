@@ -190,7 +190,7 @@ leaderboard:
   enabled: true
 pipeline:
   estimator:
-    name: catboost
+    name: catboost_classifier
     parameters:
       iterations: 500
       depth: 8
@@ -700,7 +700,7 @@ The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipelin
 | Stage | Input and output | Current checkpoint |
 |---|---|---|
 | Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
-| Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP and project adapters. See [local models](models.md) |
+| Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP, FT-Transformer and project adapters. See [local models](models.md) |
 | Calibration | Held-out scores and targets to a fitted probability mapping | Global and grouped Platt mappings with group support counts, fallback and retained raw predictions |
 | Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered transforms, frozen downstream assets and held-out unit correction. Preserve upstream fields |
 
@@ -1010,7 +1010,7 @@ trainer:
 
 Lightning puts the loss computation in `LightningModule.training_step` and the optimizer setup in `configure_optimizers`. Its `Trainer` accepts `max_epochs`, and a `LightningDataModule` can build loaders with their batch sizes. Our YAML groups training options together. A Lightning adapter would pass them to the appropriate hooks. [LightningModule](https://lightning.ai/docs/pytorch/stable/core-api/lightning_module), [Trainer](https://lightning.ai/docs/pytorch/stable/core-api/trainer), [LightningDataModule](https://lightning.ai/docs/pytorch/stable/reference/data/datamodule)
 
-The built-in `tabular_mlp` and project networks use the same `TorchEstimator` adapter. The built-in registry supplies `tabular_mlp`. The [estimator category](#how-a-name-becomes-a-class) exports the following class as `sales_net`.
+The built-in `tabular_mlp`, `ft_transformer` and project networks use the same `TorchEstimator` adapter. Each network composes reusable layers in Python. The [estimator category](#how-a-name-becomes-a-class) exports the following class as `sales_net`.
 
 ```python
 # src/pcfactory_ml/estimators/sales_net.py
@@ -1048,7 +1048,7 @@ pipeline:
 
 The adapter calls `build_network` with the fitted feature schema. The adapter handles batching, seeding, best-checkpoint restoration and conversion of logits to probabilities exactly once. Save the weights, schema, class ordering, architecture parameters and factory version. Mixed data also needs fitted category vocabularies, unknown tokens, embedding sizes and tensor order.
 
-Both repositories contain PyTorch MLP, embedding, transformer and Lightning code. Their `simple_mlp.py` imports an older `src.machine_learning.models` path and uses sigmoid output. Port and test that behavior explicitly before reusing it with a logits loss. A layer-by-layer YAML language can wait until a real model needs it.
+The [component review](component-review.md) records how both projects' embedding, residual, MLP and transformer designs map to reusable layers. The original `simple_mlp.py` uses sigmoid output. An adapter for an existing probability network declares `output = "probability"` and uses binary cross entropy. A logits network leaves the link function to the adapter. [Network tests](../tests/models/test_torch.py) exercise both paths.
 
 ## Segment evaluation
 

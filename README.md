@@ -60,7 +60,9 @@ The same pipeline owns preprocessing, estimation, optional calibration and order
 python -m pip install --no-build-isolation '.[catboost]'
 ```
 
-The other extras are `lightgbm`, `xgboost` and `torch`. See the [model guide](docs/models.md) for feature handling, stopping, held-out correction and project-defined networks.
+The other extras are `lightgbm`, `xgboost` and `torch`. Use an explicit adapter such as `catboost_classifier` or `catboost_regressor`. The short name `catboost` selects the matching adapter from the recipe's `problem`. Use `ml components --kind estimator --json` to see the class paths and supported problems.
+
+The [model guide](docs/models.md) covers feature handling, stopping metrics, held-out correction, the tabular MLP, FT-Transformer and project-defined networks.
 
 ## Add a report to a saved run
 
@@ -86,4 +88,5 @@ Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linke
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)
 - [Component contracts](docs/components.md)
+- [Shared component review for Fortify and PC Factory](docs/component-review.md)
 - [Implementation plan](docs/implementation.md)

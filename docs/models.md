@@ -15,9 +15,13 @@ The prediction index preserves the input keys. `predictions.fields` also exposes
 | Recipe name | Install extra | Feature handling | Fit diagnostics |
 |---|---|---|---|
 | `logistic_regression`, `linear_regression` | Core | Numeric, encode categories in the pipeline | See the result for availability |
-| `random_forest` | Core | Numeric or encoded, all three problems | Native importance |
-| `catboost`, `lightgbm`, `xgboost` | Same name as estimator | Mixed numeric and categorical, all three problems | History and native importance |
-| `tabular_mlp` | `torch` | Finite numeric inputs and categorical embeddings, all three problems | History and retained weights |
+| `random_forest_classifier`, `random_forest_regressor` | Core | Numeric or encoded | Native importance |
+| `catboost_classifier`, `catboost_regressor` | `catboost` | Native categorical columns | History and native importance |
+| `lightgbm_classifier`, `lightgbm_regressor` | `lightgbm` | Mixed numeric and categorical | History and native importance |
+| `xgboost_classifier`, `xgboost_regressor` | `xgboost` | Mixed numeric and categorical | History and native importance |
+| `tabular_mlp`, `ft_transformer` | `torch` | Finite numeric inputs and categorical embeddings, all three problems | History and retained weights |
+
+Choose a classifier for `binary` or `multiclass` and a regressor for `regression`. You can also supply the family name, such as `catboost`. Validation resolves it using `problem`. A conflicting choice or an unsupported problem fails before fitting. Run `ml components --kind estimator --json` for the supported problems and `ml validate MODEL --show-resolved --json` for the concrete class path.
 
 For a forest, put `one_hot_encoder` in the categorical column group. For a native booster, leave categorical columns available to the adapter. Each fit learns the vocabulary from its training rows. Numeric columns can have a separate sequence of imputation and scaling steps. See the [mixed input tests](../tests/models/test_parity.py).
 
@@ -30,8 +34,8 @@ dataset:
   label: {column: outcome, classes: [red, blue, green], horizon_days: 1}
 pipeline:
   estimator:
-    name: catboost
-    parameters: {iterations: 5, depth: 3}
+    name: catboost_classifier
+    parameters: {iterations: 5, depth: 3, eval_metric: log_loss}
 trainer:
   seed: 101
   strategy: {optimize: log_loss}
@@ -46,6 +50,28 @@ tasks:
 ```
 
 `dataset.weight_column` controls fitting. `evaluation.weight_by` controls scoring. A requested diagnostic that the estimator cannot produce has an `unavailable` status. Read saved tables with `result.table("training_history")`, `result.table("feature_importance")` or `result.table("segments", dimension="region")`.
+
+For boosters, `eval_metric` controls the native training history and stopping criterion. Binary classifiers accept `log_loss` or `auc`, multiclass classifiers accept `log_loss`, and regressors accept `mae` or `rmse`. Omit it for the framework default. The native training loss, stopping criterion and final evaluation metric have separate roles. For example, a CatBoost regressor can minimize squared error during training, stop on MAE and report a project-defined forecast cost.
+
+## Prepare mixed features
+
+The following column groups give a forest numeric inputs. For native categorical models, omit the ordinal encoder to keep the grouped strings available for categorical splits or embeddings.
+
+```yaml
+pipeline:
+  preprocessors:
+    - columns: [price]
+      steps: [{name: constant_imputer, parameters: {value: -1}}]
+    - columns: [flag]
+      steps: [{name: constant_imputer, parameters: {value: false}}]
+    - columns: [branch]
+      steps:
+        - {name: constant_imputer, parameters: {value: unknown}}
+        - {name: rare_categories, parameters: {min_count: 6}}
+        - {name: ordinal_encoder}
+```
+
+`rare_categories` pools strings seen fewer than `min_count` times in the training fold. The default label `__rare__` is reserved. A new string passes through to the next stage. `ordinal_encoder` assigns 0 to missing values, 1 to unseen values and 2 onward to sorted training levels. Imputation runs first in this example, so a missing branch becomes the string `unknown` before grouping. See [fitted transform tests](../tests/fit/test_shared_transforms.py).
 
 ## Use a neural network
 
@@ -68,7 +94,24 @@ trainer:
     optimizer: {name: adamw, lr: 0.01}
 ```
 
-The adapter sends numeric and boolean columns in fitted order, then a categorical tensor if needed. Missing and unseen values have separate codes. The trainer restores the best stopping checkpoint. For a project network, export a registered `TorchEstimator` from the project estimators package and declare `machine-learning-lib[torch]` in its wheel dependencies. The [example networks](../tests/models/network_ml/estimators/__init__.py) show binary logits and probability outputs. The adapter applies the probability link once.
+The adapter sends numeric and boolean columns in fitted order, then a categorical tensor if needed. Missing and unseen values have separate codes. The trainer restores the best stopping checkpoint. For a project network, export a registered `TorchEstimator` from the project estimators package and declare `machine-learning-lib[torch]` in its wheel dependencies. The [example networks](../tests/models/network_ml/estimators/sales_net.py) show binary logits and probability outputs. The adapter applies the probability link once.
+
+For attention across the features of each row, replace the MLP with the following estimator. The embedding dimension must be divisible by the number of heads.
+
+```yaml
+pipeline:
+  estimator:
+    name: ft_transformer
+    parameters:
+      embedding_dim: 8
+      num_heads: 2
+      depth: 1
+      hidden: [8]
+      residual: true
+      dropout: 0.0
+```
+
+Both [networks](../src/machine_learning_lib/pipeline/estimators/torch/networks/__init__.py) use the same [embedding and dense blocks](../src/machine_learning_lib/pipeline/estimators/torch/modules/__init__.py). The transformer tokenizes numeric columns as well, then combines the encoded features with the raw numeric inputs. `residual: true` adds skip connections to the hidden layers of either network.
 
 ## Calibrate scores and correct forecasts
 
