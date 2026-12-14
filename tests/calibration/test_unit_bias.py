@@ -64,3 +64,11 @@ def test_correction_enforces_key_alignment_and_input_availability():
         UnitBias(input_field="units")
     with pytest.raises(ValueError, match="support"):
         UnitBias(min_rows=0)
+
+
+def test_correction_policy_must_match_saved_state(memory_files):
+    stage = UnitBias(group_by="group", min_rows=2)
+    stage.fit(forecast([1, 2]), pd.Series([4, 5]), pd.DataFrame({"group": ["a", "a"]}))
+    stage.save(memory_files)
+    with pytest.raises(ValueError, match="correction policy"):
+        UnitBias(group_by="other", min_rows=2).restore(memory_files)

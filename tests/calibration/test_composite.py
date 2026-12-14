@@ -172,3 +172,15 @@ def test_outcome_not_accepted_at_inference_or_omitted_at_fit(data, synthetic_reg
             calibration=parts.calibration,
             correction=replace(parts.correction, context=None),
         )
+
+
+@pytest.mark.parametrize(
+    "member",
+    ["signal", "calibration/state.json", "postprocessors/0/b.json", "postprocessors/1/state.json"],
+)
+def test_correction_rejects_swapped_fitted_state(member, data, synthetic_registry, memory_files):
+    model = fit("grouped", data, synthetic_registry)
+    model.save(memory_files)
+    memory_files.members[member] += b" "
+    with pytest.raises(ValueError, match="Correction state digest mismatch"):
+        load_pipeline(memory_files, registry=synthetic_registry)

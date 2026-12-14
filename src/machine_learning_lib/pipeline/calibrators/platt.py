@@ -85,6 +85,13 @@ class Platt(Calibrator):
             raise ValueError("Specify a dimension exactly for by_dimension calibration")
         if any(type(n) is not int or n < 1 for n in (min_positives, min_negatives)):
             raise ValueError("Expected positive calibration support limits")
+        self.policy = {
+            "scope": scope,
+            "dimension": dimension,
+            "min_positives": min_positives,
+            "min_negatives": min_negatives,
+            "fallback": fallback,
+        }
         self.context_fields = (dimension,) if dimension else ()
         self.min_positives = min_positives
         self.min_negatives = min_negatives
@@ -99,6 +106,7 @@ class Platt(Calibrator):
         labels = y.to_numpy(dtype=int)
         groups = group_rows(scores.index, self.context_fields, context)
         self.state = {
+            "policy": self.policy.copy(),
             "global": _fit(raw, labels),
             "missing_rows": len(groups.pop(None, ())),
             "groups": [
@@ -110,6 +118,11 @@ class Platt(Calibrator):
             ],
         }
         return self
+
+    def restore(self, reader) -> None:
+        super().restore(reader)
+        if self.state.get("policy") != self.policy:
+            raise ValueError("Calibration policy disagrees with fitted state")
 
     def transform(self, scores: Series, *, context: DataFrame | None = None) -> Series:
         if self.state is None:
