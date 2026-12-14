@@ -2,6 +2,7 @@
 
 import numpy as np
 
+SELECT = object()
 POLICY = {
     "version": 1,
     "policy": "nearest",
@@ -29,11 +30,15 @@ def _nearest(y, p, weights):
 def measure(y, p, weights, threshold):
     positive = weights[y].sum()
     negative = weights[~y].sum()
-    if threshold is None and negative:
-        threshold = _nearest(y, p, weights)
+    if threshold is SELECT:
+        threshold = _nearest(y, p, weights) if negative else None
     actions = p >= threshold if threshold is not None else None
     reason = None
-    if actions is None:
+    if not len(y):
+        reason = "empty segment"
+    elif not positive and not negative:
+        reason = "zero total weight"
+    elif actions is None:
         reason = "no negatives"
     elif not positive:
         reason = "no positives"
@@ -46,8 +51,12 @@ def measure(y, p, weights, threshold):
         "positive_weight": float(positive),
         "negative_weight": float(negative),
         "action_rows": int(actions.sum()) if actions is not None else None,
-        "action_share": float(np.average(actions, weights=weights)) if actions is not None else None,
+        "action_share": (
+            float(np.average(actions, weights=weights))
+            if actions is not None and (negative or positive) else None
+        ),
         "missed_value": float(weights[y & ~actions].sum()) if actions is not None else None,
+        "fpr_reason": None if negative else "no negatives",
         "achieved_fpr": float(weights[~y & actions].sum() / negative) if negative else None,
         "recall": float(weights[y & actions].sum() / positive) if reason is None else None,
         "status": "undefined" if reason else "ok",

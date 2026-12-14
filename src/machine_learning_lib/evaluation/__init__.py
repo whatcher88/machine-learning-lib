@@ -8,8 +8,9 @@ import pandas as pd
 
 from ..registry import Registry
 from ..types import Batch, ComponentSpec, Predictions, Report
-from ._operating_point import POLICY
+from ._operating_point import POLICY, SELECT
 from .metrics import UndefinedMetric, operating_point, recall_at_1pct_fpr
+from .segments import Segments, segment_digest, segment_schema, segment_table, validate_segments
 
 
 def metric_definitions(metrics: tuple[ComponentSpec, ...], registry: Registry) -> dict:
@@ -61,11 +62,20 @@ def _scalar(entry, component, batch, predictions, positive_class, threshold) -> 
         return Report({}, undefined={entry.name: str(exc)})
 
 
-def _score(batch, predictions, metrics, registry, positive_class, threshold=None) -> Report:
+def _score(batch, predictions, metrics, registry, positive_class, threshold=SELECT) -> Report:
     scores, tables, undefined = {}, {}, {}
     counts = {"rows": len(batch.keys)}
+    sparse = None
+    if not len(batch.keys):
+        sparse = "empty segment"
+    elif batch.sample_weight is not None and not (batch.sample_weight > 0).any():
+        sparse = "zero total weight"
     for item in metrics:
         entry = registry.lookup("evaluation", item.name)
+        if sparse and entry.symbol is not recall_at_1pct_fpr:
+            outputs = [entry.name] if entry.kind == "metric" else entry.symbol.produces
+            undefined.update(dict.fromkeys(outputs, sparse))
+            continue
         component = entry.create(**item.parameters)
         if entry.kind == "metric":
             report = _scalar(entry, component, batch, predictions, positive_class, threshold)
@@ -107,6 +117,7 @@ def evaluate(
     *,
     registry: Registry | None = None,
     positive_class: int | str | None = None,
+    segments: Segments = None,
 ) -> Report:
     predictions.check_keys(batch)
     if batch.y is None or batch.y.empty or batch.y.isna().any():
@@ -120,7 +131,25 @@ def evaluate(
         or not (weights > 0).any()
     ):
         raise ValueError("Expected finite nonnegative scoring weights with positive total")
-    return _score(batch, predictions, metrics, registry or Registry(), positive_class)
+    registry = registry or Registry()
+    overall = _score(batch, predictions, metrics, registry, positive_class)
+    if segments is None:
+        return overall
+    if "segments" in overall.tables:
+        raise ValueError("Duplicate evaluation output segments")
+    definitions = metric_definitions(metrics, registry)
+    threshold = None
+    if any("policy" in definition for definition in definitions.values()):
+        threshold = overall.tables["operating_points"].at[0, "threshold"]
+
+    def score(subset, selected):
+        return _score(subset, selected, metrics, registry, positive_class, threshold)
+
+    table = segment_table(batch, predictions, segments, definitions, overall, score)
+    tables = {**overall.tables, "segments": table}
+    return Report(overall.scalars, tables, overall.counts, overall.undefined)
 
 
-__all__ = ["evaluate", "metric_definitions"]
+__all__ = [
+    "evaluate", "metric_definitions", "segment_digest", "segment_schema", "validate_segments"
+]

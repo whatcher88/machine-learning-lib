@@ -3,7 +3,7 @@
 import numpy as np
 
 from .. import register
-from ._operating_point import measure
+from ._operating_point import SELECT, measure
 
 
 class UndefinedMetric(ValueError):
@@ -154,7 +154,7 @@ def roc_auc(actual, predicted, *, positive_class=1, sample_weight=None) -> float
     return float(roc_auc_score(y, p, sample_weight=sample_weight))
 
 
-def operating_point(actual, predicted, *, positive_class=1, sample_weight=None, threshold=None):
+def operating_point(actual, predicted, *, positive_class=1, sample_weight=None, threshold=SELECT):
     y, p = _binary(actual, predicted, positive_class)
     weights = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, dtype=float)
     return measure(y, p, weights, threshold)
