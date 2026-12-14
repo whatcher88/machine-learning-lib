@@ -1,0 +1,11 @@
+project_name: example
+templates: templates/
+components:
+  package: example_ml
+profiles:
+  local:
+    backend: local
+    workers: 1
+results:
+  provider: duckdb
+  path: .ml/results.duckdb

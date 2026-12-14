@@ -1,0 +1,9 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "example-ml"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["machine-learning-lib"]
