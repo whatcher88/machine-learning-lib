@@ -14,7 +14,8 @@ from machine_learning_lib.pipeline import archive_metadata, build_pipeline, load
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, PipelineSpec, PreprocessorSpec, TrainerSpec
 
-BOOSTERS = ("catboost",)
+BOOSTERS = ("catboost", "lightgbm", "xgboost")
+MODELS = (*BOOSTERS, "random_forest")
 CLASSES = {"binary": ("accept", "reject"), "multiclass": ("zinc", "amber", "blue")}
 POLICY = TrainerSpec(seed=17, optimize="loss", direction="min")
 DIAGNOSTICS = frozenset({"training_history", "feature_importance"})
@@ -44,9 +45,15 @@ def sample(problem, start=0, count=144):
 
 
 def recipe(name, problem):
+    groups = (PreprocessorSpec(("price",), (ComponentSpec("standard_scaler"),)),)
+    if name == "random_forest":
+        groups += (PreprocessorSpec(("region", "brand"), (ComponentSpec("one_hot_encoder"),)),)
+        parameters = {"n_estimators": 40, "max_depth": 6}
+    else:
+        parameters = {"iterations": 12, "depth": 3, "learning_rate": 0.25}
     return PipelineSpec(
-        ComponentSpec(name, {"iterations": 12, "depth": 3, "learning_rate": 0.25}),
-        preprocessors=(PreprocessorSpec(("price",), (ComponentSpec("standard_scaler"),)),),
+        ComponentSpec(name, parameters),
+        preprocessors=groups,
         classes=CLASSES.get(problem, ()),
         positive_class="accept" if problem == "binary" else None,
         units="items" if problem == "regression" else None,
@@ -69,14 +76,15 @@ def restore(model):
     return load_pipeline(verify_archive(data, trusted_sha256=sha256(data).hexdigest()))
 
 
-@pytest.mark.parametrize("name", BOOSTERS)
+@pytest.mark.parametrize("name", MODELS)
 @pytest.mark.parametrize("problem", ["binary", "multiclass", "regression"])
 def test_cpu_round_trip(name, problem):
-    pytest.importorskip(name)
+    if name in BOOSTERS:
+        pytest.importorskip(name)
     spec = recipe(name, problem)
     model = build_pipeline(spec, problem=problem)
     train = sample(problem)
-    stopping = sample(problem, 200, 36)
+    stopping = sample(problem, 200, 36) if name in BOOSTERS else None
     fit = Trainer(POLICY, diagnostics=DIAGNOSTICS).fit(model, train, stopping=stopping)
     assert model.input_schema.vocabularies["region"] == ("east", "west")
     X = sample(problem, 301, 9).X.iloc[::-1].copy()
@@ -102,10 +110,13 @@ def test_cpu_round_trip(name, problem):
         assert prediction.value.corr(X.price) > 0.95
 
     history = fit["training_history"]
-    assert set(history.split) == {"train", "stopping"}
-    assert history.metric.notna().all() and np.isfinite(history.value).all()
-    for _, group in history.groupby(["split", "metric"]):
-        assert group.step.tolist() == list(range(1, len(group) + 1))
+    if name == "random_forest":
+        assert history["status"] == "unavailable"
+    else:
+        assert set(history.split) == {"train", "stopping"}
+        assert history.metric.notna().all() and np.isfinite(history.value).all()
+        for _, group in history.groupby(["split", "metric"]):
+            assert group.step.tolist() == list(range(1, len(group) + 1))
     importance = fit["feature_importance"]
     assert importance.feature.tolist() == list(model.input_schema.generated_names)
     assert importance.source_feature.tolist() == [
@@ -127,9 +138,10 @@ def test_cpu_round_trip(name, problem):
         restored.predict(X[X.columns[::-1]])
 
 
-@pytest.mark.parametrize("name", BOOSTERS)
+@pytest.mark.parametrize("name", MODELS)
 def test_weighted_binary_and_unknown_categories(name):
-    pytest.importorskip(name)
+    if name in BOOSTERS:
+        pytest.importorskip(name)
     train = sample("binary")
     flipped = train.y.copy()
     flipped.iloc[::6] = "reject"
@@ -142,10 +154,9 @@ def test_weighted_binary_and_unknown_categories(name):
         model = build_pipeline(recipe(name, "binary"), problem="binary")
         Trainer(POLICY).fit(model, replace(train, y=flipped, sample_weight=w))
         probabilities.append(model.predict_proba(X))
-        pd.testing.assert_series_equal(
-            model.predict_proba(X.assign(brand=pd.Series(None, index=X.index, dtype="string"))),
-            probabilities[-1],
-        )
+        if name in BOOSTERS:
+            missing = X.assign(brand=pd.Series(None, index=X.index, dtype="string"))
+            pd.testing.assert_series_equal(model.predict_proba(missing), probabilities[-1])
     assert not np.allclose(*probabilities)
 
 
@@ -196,3 +207,22 @@ def test_inner_stopping_retains_best_iteration(name):
     best = build_pipeline(one, problem="binary")
     Trainer(POLICY).fit(best, train)
     np.testing.assert_allclose(model.predict_proba(train.X), best.predict_proba(train.X))
+
+
+@pytest.mark.parametrize("name", BOOSTERS)
+def test_undeclared_stopping_class_and_inconsistent_saved_layout(name, memory_files):
+    pytest.importorskip(name)
+    spec = recipe(name, "binary")
+    train = sample("binary")
+    stopping = sample("binary", start=200, count=6)
+    invalid = replace(stopping, y=pd.Series("unknown", index=stopping.keys))
+    with pytest.raises(ValueError, match="Unknown class"):
+        Trainer(POLICY).fit(build_pipeline(spec, problem="binary"), train, stopping=invalid)
+    model = build_pipeline(spec, problem="binary")
+    Trainer(POLICY).fit(model, train)
+    model.save(memory_files)
+    state = json.loads(memory_files.read_bytes("estimator.json"))
+    state["layout"]["schema"]["vocabularies"]["region"].reverse()
+    memory_files.write_bytes("estimator.json", json.dumps(state).encode())
+    with pytest.raises(ValueError, match="schema"):
+        load_pipeline(memory_files)
