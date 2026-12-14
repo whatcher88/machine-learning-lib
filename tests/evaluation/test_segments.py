@@ -182,3 +182,40 @@ def test_invalid_segments_rejected_before_scoring(binary, bad):
     batch, _ = binary
     with pytest.raises(ValueError, match="segments"):
         validate_segments(bad, segment_schema(batch))
+
+
+def test_replay_respects_pinned_threshold_on_population_and_new_groups(binary, monkeypatch):
+    import json
+
+    from machine_learning_lib.evaluation import _operating_point
+
+    def unexpected_selection(*args):
+        pytest.fail("Replayed operating point must not be selected again")
+
+    monkeypatch.setattr(_operating_point, "_nearest", unexpected_selection)
+    batch, predictions = binary
+    report = evaluate(
+        batch, predictions, METRICS, positive_class="Y", segments=["branch"], threshold=0.9
+    )
+    point = report.tables["operating_points"].iloc[0].to_dict()
+    json.dumps(point, allow_nan=False)
+    assert point["threshold"] == 0.9
+    assert point["recall"] == report.scalars["recall_at_1pct_fpr"] == 0.2
+    table = report.tables["segments"]
+    recall = table[table.metric == "recall_at_1pct_fpr"].set_index("label")
+    assert recall.threshold.eq(0.9).all()
+    assert recall.loc["S"].value == pytest.approx(2 / 6)
+    assert recall.loc["S"].missed_value == 4
+    assert recall.loc["N"].achieved_fpr == 1
+    unavailable = evaluate(
+        batch, predictions, METRICS, positive_class="Y", segments=["branch"], threshold=None
+    )
+    assert unavailable.undefined["recall_at_1pct_fpr"] == "unavailable threshold"
+    assert unavailable.tables["segments"].threshold.isna().all()
+    json.dumps(unavailable.tables["operating_points"].iloc[0].to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf"), "0.2", True])
+def test_invalid_replay_thresholds(binary, invalid):
+    with pytest.raises(ValueError, match="threshold"):
+        evaluate(*binary, METRICS, positive_class="Y", threshold=invalid)
