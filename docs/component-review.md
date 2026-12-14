@@ -17,6 +17,17 @@ Fortify's `projects/claropay/templates/catboost.baseline.yaml` and `xgboost.base
 
 The project trainer hook was discoverable but the local task always constructed the built-in trainer. [Trainer selection](../tests/score/test_train.py) now resolves a declared project trainer, passes the full policy and constructs it only for a fit. The default trainer continues to use declared row weights without deriving class priors.
 
+## Direct Python composition and managed experiments
+
+For Milestone 2.5 we compared the same two checkouts read-only. The paths below start at `fortify_machine_learning/` and `src/machine_learning/`. The [visits parity checks](../tests/api/test_native_parity.py) cover a CLI experiment and a direct fit. The [object tests](../tests/api/test_native.py) exercise the differences.
+
+| Consumer evidence | Shared behavior | Library choice |
+|---|---|---|
+| Both `model/pipeline.py` constructors accept an estimator and preprocessing groups or a configuration | Ordered column steps precede a concrete estimator | `ColumnGroup` stores step instances. A problem-specific pipeline handles prediction and class semantics. It passes ungrouped declared features through and retains source names. |
+| Both `trainer.py` implementations fit the preprocessor, transform validation, sample estimator data and return a model and metrics | An independent trainer controls one fit and returns diagnostics | Preserve source IDs through sampling. Keep separate stopping, calibration and correction batches. Score validation outside the trainer. Each direct fit copies the recipe, while a task supplies a fresh model to its configured trainer. |
+| Fortify `evaluation/evaluator.py` and `evaluation/segments.py`, PC Factory `task/evaluate.py` | Report probability metrics and thresholded decisions on a split | Bind fields to the fitted schema instead of inspecting estimator name suffixes. A fixed decision cutoff travels with the model. The weighted report operating point is separate and shared by slices. Preserve full precision and sparse-group reasons. |
+| Fortify `tasks/train.py` and PC Factory `task/train.py` | The managed task owns orchestration and model publication | Agents work through project YAML and JSON commands. A direct fit writes nothing automatically. Explicit standalone saves require built-in stages and an external digest to reload. Project code travels in a retained wheel. |
+
 ## Differences to preserve in migration tests
 
 | Topic | Evidence and decision |

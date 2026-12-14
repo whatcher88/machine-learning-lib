@@ -53,6 +53,8 @@ tasks:
 
 For boosters, `eval_metric` controls the native training history and stopping criterion. Binary classifiers accept `log_loss` or `auc`, multiclass classifiers accept `log_loss`, and regressors accept `mae` or `rmse`. Omit it for the framework default. The native training loss, stopping criterion and final evaluation metric have separate roles. For example, a CatBoost regressor can minimize squared error during training, stop on MAE and report a project-defined forecast cost.
 
+The [visits recipe](../tests/fixtures/visits/templates/visits.yaml) uses `eval_metric: log_loss` for native stopping and `binary_log_loss` to evaluate the final calibrated probability. The existing `log_loss` evaluation metric consumes an ordered class matrix. The `threshold` postprocessor adds `label` at an inclusive cutoff, preserving both `raw_probability` and `probability` when calibrated. It uses the fitted positive class even if that class comes first. See the [same fit in Python](python.md#fit-the-same-catboost-model-directly).
+
 ## Prepare mixed features
 
 The following column groups give a forest numeric inputs. For native categorical models, omit the ordinal encoder to keep the grouped strings available for categorical splits or embeddings.

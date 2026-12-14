@@ -12,7 +12,7 @@ Fortify supplies the execution model. Each project supplies its data semantics, 
 
 ## One experiment
 
-**Every call executes one task.** `ml.run("sales14.trees")` means `ml.run("sales14.trees", task="train")`. Python and the CLI default to `train`. To cross-validate the same model, pass `task="cross_validation"`. The YAML stays the same.
+**Every managed run executes one task.** `ml.run("sales14.trees")` means `ml.run("sales14.trees", task="train")`. Python and the CLI default to `train`. To cross-validate the same model, pass `task="cross_validation"`. The YAML stays the same.
 
 | Question | Where to specify it |
 |---|---|
@@ -377,7 +377,7 @@ if "training_history" in result.artifacts:
 
 ### Loading models locally and from S3
 
-**Every model saved locally lives in `.ml/results.duckdb`.** The archive format is always `model.tar.gz` (a gzip-compressed tar). Local training stores the complete archive in DuckDB and returns a `duckdb://` URI. Cloud training writes the archive to S3. Sync copies those exact bytes into DuckDB for offline use. A standalone file is created only on explicit export, for example `ml export train-017 model`. Loading an existing file or S3 URI directly leaves the local database unchanged.
+**Managed local training stores each model in `.ml/results.duckdb`.** The archive format is always `model.tar.gz` (a gzip-compressed tar). Local training stores the complete archive in DuckDB and returns a `duckdb://` URI. Cloud training writes the archive to S3. Sync copies those exact bytes into DuckDB for offline use. A managed run creates a standalone file on explicit export, for example `ml export train-017 model`. Developers can also [save a direct fit](python.md#save-and-reload-a-standalone-file) without creating a run. Loading an existing file or S3 URI directly leaves the local database unchanged.
 
 Only `train` returns a new `model_uri`. A local run resolves from the selected project’s DuckDB database. A cloud run resolves from S3 with the caller’s AWS access. Both [loading modes](#serving-a-model-with-custom-components) accept the same locations. These examples assume a prepared Python environment and trusted records for the archives.
 
@@ -724,6 +724,7 @@ class TrainTask(Task):
         fit = ctx.trainer.fit(
             pipeline,
             data.train,
+            stopping=data.stopping,
             calibration=data.calibration,
             correction=data.correction,
         )
@@ -738,7 +739,7 @@ class TrainTask(Task):
         )
 ```
 
-1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The trainer carves any early-stopping data from the remaining fit rows.
+1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
 2. `new_pipeline()` constructs unfitted components. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. It returns per-fit diagnostics. The fitted pipeline can now serve predictions.
 3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
@@ -807,24 +808,21 @@ Use chronological windows for this example. Enforce the label horizon between fi
 
 ## Using Python directly
 
-This example inspects one fit before committing to a tracked experiment. The resolved plan determines which partitions each stage requires. Only prediction-time inputs reach the pipeline.
+Use [project YAML and the JSON CLI](python.md#run-a-managed-experiment) for agent experiments. Project authors supply reusable Python implementations. Agents choose them by name, validate the effective plan, launch a managed task and inspect or replay it by run ID.
+
+For a notebook, pass instances and keyed batches directly. The [visits example](python.md#fit-the-same-catboost-model-directly) defines the data, column groups, sampler and stopping period. A minimal fit on numeric binary batches looks like this.
 
 ```python
 import machine_learning_lib as ml
+from machine_learning_lib.evaluation.metrics import brier_score
 
-spec = ml.resolve("sales14.trees")
-data = ml.load_dataset(spec, splits=["train", "calibration", "validation"])
-model = ml.build_pipeline(spec.pipeline, problem=spec.problem)
-trainer = ml.Trainer(spec.trainer)
-fit = trainer.fit(model, data.train, calibration=data.calibration)
-
-validation = data.validation
-predictions = model.predict(validation.X, context=validation.inference_context)
-report = ml.evaluate(predictions, validation, spec.evaluation, filters=spec.trainer.filters.eval)
-print(report.scalars["auc_pr"], report.scalars["units_mae"])
+pipeline = ml.BinaryPipeline(estimator=ml.LogisticRegression())
+fit = ml.Trainer(seed=42).fit(pipeline, train=train)
+report = ml.PipelineEvaluator([brier_score]).evaluate(fit.pipeline, validation)
+print(report.metrics, report.predictions.fields)
 ```
 
-Here `calibration=` supplies held-out data. The trainer first fits the raw estimator and then scores those rows to learn the probability mapping. For a learned quantity correction, request the additional `correction` split and pass `correction=data.correction`. Both mappings are applied after their respective prediction at serving time. `ml.run` handles these steps from the template.
+The direct caller owns partition selection and outcome maturity. The pipeline checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. The direct trainer returns a fitted copy. A managed task supplies a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
 
 ## Registering a project and its components
 
@@ -1379,7 +1377,7 @@ The design draws on these local checkouts. Paths are relative to their respectiv
 
 ## Build checklist
 
-The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [Milestone 2 checks](checkpoint.md#milestone-2-local-checks) cover local CPU models, held-out calibration and correction, and report replay. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
+The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [Milestone 2 checks](checkpoint.md#milestone-2-local-checks) cover local CPU models, held-out calibration and correction, and report replay. The [Milestone 2.5 checks](checkpoint.md#milestone-25-native-python-checks) cover the native Python API and parity with managed runs. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
 
 - [ ] **Package and API.** Publishable Python package, typed configuration, marker discovery, template inheritance, task selection and resource overrides, project registries, decorators and explicit category imports, validation, shared CLI/Python entry point and optional dependencies for AWS, W&B, boosting and Torch.
 - [ ] **Data.** Existing snapshots, read-only DuckDB, manifest hashing, split policies, filters, samplers, row weights and leakage tests. Check expression parity between readers, including nulls, nested logic and column comparisons. Verify preprocessing sees the full training fold and sampling affects only estimator rows. Prove local and S3 mirrors produce the same partitions.
@@ -1388,6 +1386,7 @@ The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover
 - [x] **Forecast correction.** Compare identity, global and grouped corrections on later validation dates. Load a two-asset synthetic predictor in both modes and reproduce corrected outputs without labels.
 - [x] **Local serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify approved manifests, prediction parity and rollback with two pinned runtime descriptors in the local rehearsal.
 - [ ] **Deployed serving.** Verify the same release gates against real image digests and the deployment service during cloud integration.
+- [x] **Native Python composition.** Train independent model instances, score with metric objects and segments, and reload verified files. Compare with the managed JSON CLI on the [same rows](python.md).
 - [x] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Test named conditions, overlaps, global thresholds, sparse slices and post-training segment replay.
 - [ ] **Selection across folds.** Verify an independent business metric can select the winner. Test segment aggregation across folds, including undefined values and the shared population size.
 - [ ] **Experiment tasks.** Cross-validation, Optuna tuning, learning and validation curves, feature selection, time-based analysis and drift diagnostics. Test fold isolation and summary aggregation. Verify omitted and explicit `train` calls resolve identically, a child missing `profile` fails, and a one-call override leaves subsequent calls unchanged.

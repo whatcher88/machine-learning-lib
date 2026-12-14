@@ -1,6 +1,6 @@
 # Architecture checkpoint
 
-The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) covers four milestones. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
+The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) includes the native Python checkpoint between models and experiments. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
 
 ## Shared decisions
 
@@ -71,6 +71,25 @@ On the synthetic forecast fixture, the mean signed error was −1 unit per row b
 
 Local verification covers CPU execution. GPU devices, cloud jobs, live tracking and consumer migrations remain separate.
 
+## Milestone 2.5 native Python checks
+
+The [agent workflow and developer examples](python.md) share a synthetic visits recipe. The [consumer comparison](component-review.md#direct-python-composition-and-managed-experiments) records why the two entry points share the same fitting and scoring code.
+
+On December 14, 2026, the code at `835ceda` was tested on macOS arm64, Python 3.11.8, from a regular wheel installed in two separate environments. The wheel SHA-256 was `8e6bcaf9ac3b87d7b3c87de91c364209fd4244d53762c9d536ea8fcc9e9dbc20`. All 141 Python modules and the type marker matched the source, wheel and both installations byte for byte. The package layout check covers 28 documentation-and-export-only initializers.
+
+Run `PIP_NO_INDEX=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -I -W error -m pytest -q tests` on separate copies of the tests outside the checkout. See the [wheel instructions](../tests/README.md#architecture-checkpoint) and [native cases](../tests/README.md#native-python-and-cli-parity).
+
+| Environment | Milestone 2 baseline | Milestone 2.5 |
+|---|---|---|
+| Core test lock | 363 passed, 66 optional skips | **369 passed, 72 optional skips** |
+| Core with CatBoost 1.2.10, LightGBM 4.7.0, XGBoost 3.2.0 and Torch 2.15.0 on CPU | 429 passed | **441 passed, no skips** |
+
+- **Managed experiment.** The [CLI parity test](../tests/api/test_native_parity.py) checks discovery, resolved validation, training, inspection, fitted schemas, raw and calibrated probabilities, labels, history, segments, metrics, keyed replay and a changed template. The same suite checks logistic regression without optional libraries. The [quickstart](../README.md#try-the-local-fixture) and its pinned replay produced MAE 0.46751955 on four test rows.
+- **Model comparison.** Following the [walkthrough](python.md#run-a-managed-experiment) with the installed CLI produced validation binary log loss 0.461475 for CatBoost and 0.467758 after changing the YAML estimator to LightGBM. Replaying the first run ID reproduced all three original scores after the edit. The comparison uses synthetic data and leaves test rows untouched.
+- **Notebooks.** Both notebooks passed format validation and ran from start to finish in fresh Jupyter kernels using the optional wheel. The [CatBoost fit](../examples/train_catboost.ipynb) learned preprocessing on 1,800 rows, sampled 963 estimator rows, selected iteration 76 and reproduced all 400 keyed validation predictions exactly after standalone reload. ROC AUC was 0.724583 and Brier score was 0.146997. The [manual loop](../examples/compare_models.ipynb) reproduced that fit, reported forest log loss 0.466168 and verified that the second fit left the first predictor unchanged.
+- **Boundaries.** The [direct API tests](../tests/api/test_native.py) cover unregistered local components, independent fits, aligned weights, positive-class order, held-out correction, multiclass and regression replay, optional checkpoints and runtime dependencies. Standalone files support built-in prediction stages with an independently trusted digest. Custom inference stages require the managed wheel path for portable reload.
+- **Lint.** Ruff 0.17.7 passed on all changed Python files and notebooks. `ruff check --isolated --select E4,E7,E9,F src tests examples` passed. The broader default rules reported 13 findings in 11 untouched files verified byte-identical to `22c54f3`.
+
 ## Remaining ownership and acceptance criteria
 
 Use the [design checklist](design.md#build-checklist) for work that spans milestones. Start consumer compatibility checks when each project begins migration.
@@ -86,7 +105,7 @@ Use the [design checklist](design.md#build-checklist) for work that spans milest
 
 ## Parallel restart
 
-Start Milestone 3 sessions from the same verified Milestone 2 commit. First agree on a fixture for fold results and selected-point summaries. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
+Start Milestone 3 sessions from the same verified Milestone 2.5 commit. First agree on a fixture for fold results and selected-point summaries. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
 
 | Session | First independent proof | Dependency for combining |
 |---|---|---|
