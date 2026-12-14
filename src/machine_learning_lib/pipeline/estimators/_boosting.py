@@ -79,6 +79,13 @@ class BoostingEstimator(Estimator):
     @abstractmethod
     def _deserialize(self, data: bytes): ...
 
+    def _matrix(self, X: pd.DataFrame) -> np.ndarray:
+        """Dense numeric buffer for native APIs with explicit categorical slots."""
+        frame = self._layout.encode(X)
+        for name in self._layout.categorical:
+            frame[name] = frame[name].where(frame[name] >= 0)
+        return frame.to_numpy(dtype=float)
+
     def _check_fitted(self):
         if self._model is None:
             raise RuntimeError("Estimator is not fitted")
