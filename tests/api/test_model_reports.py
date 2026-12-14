@@ -153,9 +153,13 @@ def test_segment_replay_uses_pinned_recipe_and_same_score(project):
 def test_optional_worker_and_reload(project, family):
     pytest.importorskip(family)
     rows = snapshot(project)
-    doc = recipe(family, {"iterations": 5, "depth": 3})
+    name = f"{family}_classifier"
+    doc = recipe(name, {"iterations": 5, "depth": 3, "eval_metric": "log_loss"})
     write(project, doc)
     trained = project.run("sample")
+    plan = ml.inspect_run(trained.run_id, project=project)["plan"]
+    assert plan["pipeline"]["estimator"]["name"] == name
+    assert f".{family}.classifier." in plan["components"]["pipeline.estimator.name"]["path"]
     expected = trained.table("predictions")
     assert list(expected) == ["probability.red", "probability.blue", "probability.green"]
     assert set(trained.table("training_history").split) == {"train", "stopping"}
@@ -325,9 +329,26 @@ def test_global_threshold_is_frozen_when_segments_change(project):
 
 
 @pytest.mark.skipif(find_spec("torch") is None, reason="Requires the torch extra")
-def test_tabular_mlp_uses_training_policy_and_returns_class_matrix(project):
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [
+        ("tabular_mlp", {"hidden": [10], "dropout": 0.0}),
+        (
+            "ft_transformer",
+            {
+                "embedding_dim": 8,
+                "num_heads": 2,
+                "depth": 1,
+                "hidden": [8],
+                "dropout": 0.0,
+                "residual": True,
+            },
+        ),
+    ],
+)
+def test_torch_uses_training_policy_and_returns_class_matrix(project, name, parameters):
     rows = snapshot(project)
-    doc = recipe("tabular_mlp", {"hidden": [10], "dropout": 0.0})
+    doc = recipe(name, parameters)
     doc["trainer"].update(
         max_epochs=3,
         patience=2,

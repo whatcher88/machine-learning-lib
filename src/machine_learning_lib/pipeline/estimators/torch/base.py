@@ -83,6 +83,16 @@ class TorchEstimator(Estimator):
         """Override when constructor parameters are stored under different names."""
         return {name: getattr(self, name) for name in inspect.signature(type(self)).parameters}
 
+    def _network_dimensions(self, schema: FeatureSchema) -> dict:
+        """Match _inputs column order, reserved category IDs and the loss output shape."""
+        return {
+            "numeric_width": schema.numeric_width,
+            "vocab_sizes": [
+                len(schema.vocabularies[name]) + 2 for name in self._layout.categorical
+            ],
+            "outputs": len(self._layout.classes) if self._layout.problem == "multiclass" else 1,
+        }
+
     def _inputs(self, X):
         import torch
 
