@@ -4,57 +4,74 @@ import inspect
 from math import isfinite
 
 import numpy as np
+import pandas as pd
 
 from ..registry import Registry
 from ..types import Batch, ComponentSpec, Predictions, Report
+from ._operating_point import POLICY
+from .metrics import UndefinedMetric, operating_point, recall_at_1pct_fpr
 
 
-def evaluate(
-    batch: Batch,
-    predictions: Predictions,
-    metrics: tuple[ComponentSpec, ...],
-    *,
-    registry: Registry | None = None,
-    positive_class: int | str | None = None,
-) -> Report:
-    predictions.check_keys(batch)
-    if batch.y is None or batch.y.empty or batch.y.isna().any():
-        raise ValueError("Evaluation requires a target on every scored row")
-    weights = batch.sample_weight
-    if weights is not None and (
-        weights.dtype.kind not in "iuf"
-        or weights.isna().any()
-        or not np.isfinite(weights).all()
-        or (weights < 0).any()
-        or not weights.sum()
-    ):
-        raise ValueError("Expected finite nonnegative scoring weights with positive total")
-    registry = registry or Registry()
+def metric_definitions(metrics: tuple[ComponentSpec, ...], registry: Registry) -> dict:
+    """Describe scoring policy independently of optional diagnostic segment definitions."""
+    definitions = {}
+    for item in metrics:
+        entry = registry.lookup("evaluation", item.name)
+        if entry.kind == "metric":
+            inputs = [entry.options["input"]]
+            outputs = {entry.name: entry.options["direction"]}
+        else:
+            inputs, outputs = sorted(entry.symbol.requires), entry.symbol.produces
+        for name, direction in outputs.items():
+            if name in definitions:
+                raise ValueError(f"Duplicate evaluation output from {item.name}")
+            definitions[name] = {
+                "component": entry.name,
+                "inputs": inputs,
+                "direction": direction,
+                "unit": entry.options.get("unit"),
+                "version": 1,
+            }
+            if entry.symbol is recall_at_1pct_fpr:
+                definitions[name].update(POLICY)
+    return definitions
+
+
+def _scalar(entry, component, batch, predictions, positive_class, threshold) -> Report:
+    name = entry.options["input"]
+    values = predictions.probabilities if name == "probabilities" else predictions.fields.get(name)
+    if values is None:
+        raise ValueError(f"Missing prediction field {name}")
+    kwargs = {}
+    parameters = inspect.signature(component).parameters
+    if positive_class is not None and "positive_class" in parameters:
+        kwargs["positive_class"] = positive_class
+    if batch.sample_weight is not None:
+        if "sample_weight" not in parameters:
+            raise ValueError(f"{entry.name} does not support scoring weights")
+        kwargs["sample_weight"] = batch.sample_weight
+    if component is recall_at_1pct_fpr:
+        point = operating_point(batch.y, values, threshold=threshold, **kwargs)
+        scores = {} if point["reason"] else {entry.name: point["recall"]}
+        undefined = {entry.name: point["reason"]} if point["reason"] else {}
+        return Report(scores, {"operating_points": pd.DataFrame([point])}, undefined=undefined)
+    try:
+        return Report({entry.name: component(batch.y, values, **kwargs)})
+    except UndefinedMetric as exc:
+        return Report({}, undefined={entry.name: str(exc)})
+
+
+def _score(batch, predictions, metrics, registry, positive_class, threshold=None) -> Report:
     scores, tables, undefined = {}, {}, {}
     counts = {"rows": len(batch.keys)}
     for item in metrics:
         entry = registry.lookup("evaluation", item.name)
         component = entry.create(**item.parameters)
         if entry.kind == "metric":
-            name = entry.options["input"]
-            if name == "probabilities":
-                values = predictions.probabilities
-            else:
-                values = predictions.fields.get(name)
-            if values is None:
-                raise ValueError(f"Missing prediction field {name}")
-            kwargs = {}
-            parameters = inspect.signature(component).parameters
-            if positive_class is not None and "positive_class" in parameters:
-                kwargs["positive_class"] = positive_class
-            if weights is not None:
-                if "sample_weight" not in parameters:
-                    raise ValueError(f"{item.name} does not support scoring weights")
-                kwargs["sample_weight"] = weights
-            report = Report({entry.name: component(batch.y, values, **kwargs)})
+            report = _scalar(entry, component, batch, predictions, positive_class, threshold)
             expected = {entry.name}
         else:
-            if weights is not None and not component.supports_sample_weight:
+            if batch.sample_weight is not None and not component.supports_sample_weight:
                 raise ValueError(f"{item.name} does not support scoring weights")
             fields = set(predictions.fields)
             if predictions.probabilities is not None:
@@ -83,4 +100,27 @@ def evaluate(
     return Report(scores, tables, counts, undefined)
 
 
-__all__ = ["evaluate"]
+def evaluate(
+    batch: Batch,
+    predictions: Predictions,
+    metrics: tuple[ComponentSpec, ...],
+    *,
+    registry: Registry | None = None,
+    positive_class: int | str | None = None,
+) -> Report:
+    predictions.check_keys(batch)
+    if batch.y is None or batch.y.empty or batch.y.isna().any():
+        raise ValueError("Evaluation requires a target on every scored row")
+    weights = batch.sample_weight
+    if weights is not None and (
+        weights.dtype.kind not in "iuf"
+        or weights.isna().any()
+        or not np.isfinite(weights).all()
+        or (weights < 0).any()
+        or not (weights > 0).any()
+    ):
+        raise ValueError("Expected finite nonnegative scoring weights with positive total")
+    return _score(batch, predictions, metrics, registry or Registry(), positive_class)
+
+
+__all__ = ["evaluate", "metric_definitions"]
