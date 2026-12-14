@@ -6,10 +6,18 @@ build-backend = "hatchling.build"
 name = "machine-learning-lib"
 version = "0.1.0.dev0"
 requires-python = ">=3.11"
-dependencies = ["pandas>=2.2,<4"]
+dependencies = [
+    "duckdb>=1.4,<2",
+    "numpy>=1.26",
+    "packaging>=24",
+    "pandas>=2.2,<4",
+    "pydantic>=2.10,<3",
+    "PyYAML>=6",
+    "scikit-learn>=1.5,<2",
+]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<10", "pyarrow>=16", "PyYAML>=6"]
+test = ["hatchling>=1.27", "pyarrow>=16", "pytest>=8,<10"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
