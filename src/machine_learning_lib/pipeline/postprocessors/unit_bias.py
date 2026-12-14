@@ -25,8 +25,11 @@ def _units(values: Series) -> np.ndarray:
 
 
 def _totals(raw, observed, min_rows=None):
-    forecast = fsum(raw)
-    actual = fsum(observed)
+    try:
+        forecast = fsum(raw)
+        actual = fsum(observed)
+    except OverflowError as exc:
+        raise ValueError("Expected finite unit totals") from exc
     totals = {"rows": len(raw), "forecast": forecast, "observed": actual}
     if min_rows is not None:
         if len(raw) < min_rows:
@@ -65,6 +68,14 @@ class UnitBias(LearnedPostprocessor):
             raise ValueError("Unit correction must preserve its raw input")
         if observed_field is not None and group_by == observed_field:
             raise ValueError("Cannot group by the observed outcome")
+        self.policy = {
+            "group_by": group_by,
+            "min_rows": min_rows,
+            "fallback": fallback,
+            "observed_field": observed_field,
+            "input_field": input_field,
+            "output_field": output_field,
+        }
         self.min_rows = min_rows
         self.context_fields = (group_by,) if group_by else ()
         self.observed_field = observed_field
@@ -85,6 +96,7 @@ class UnitBias(LearnedPostprocessor):
         actual = _units(observed)
         groups = group_rows(predictions.keys, self.context_fields, context)
         self.state = {
+            "policy": self.policy.copy(),
             "global": _totals(raw, actual),
             "missing_rows": len(groups.pop(None, ())),
             "groups": [
@@ -94,6 +106,11 @@ class UnitBias(LearnedPostprocessor):
         }
         return self
 
+    def restore(self, reader) -> None:
+        super().restore(reader)
+        if self.state.get("policy") != self.policy:
+            raise ValueError("Unit correction policy disagrees with fitted state")
+
     def transform(self, predictions: Predictions, context: DataFrame | None) -> Predictions:
         if self.state is None:
             raise RuntimeError("Unit correction is not fitted")
@@ -102,8 +119,10 @@ class UnitBias(LearnedPostprocessor):
         raw = _units(predictions.fields[self.input_field])
         corrected = np.empty_like(raw)
         counts = Counter()
-        for rows, mapping in routes(predictions.keys, self.context_fields, context, self.state, counts):
-            corrected[rows] = raw[rows] * mapping["factor"]
+        assignments = routes(predictions.keys, self.context_fields, context, self.state, counts)
+        with np.errstate(over="ignore"):
+            for rows, mapping in assignments:
+                corrected[rows] = raw[rows] * mapping["factor"]
         if not np.isfinite(corrected).all():
             raise ValueError("Nonfinite corrected units")
         self.fallback_counts = dict(counts)

@@ -163,3 +163,11 @@ def test_input_alignment_and_typed_group_keys(memory_files):
     restored.restore(memory_files)
     actual = restored.transform(pd.Series([1, 1]), context=pd.DataFrame({"group": [1, "1"]}))
     assert actual.tolist() == pytest.approx([2 / 3, 1 / 3])
+
+
+def test_calibration_policy_must_match_saved_state(memory_files):
+    stage = Platt("by_dimension", "region", min_positives=3)
+    stage.fit(pd.Series([-1, 1]), pd.Series([0, 1]), context=pd.DataFrame({"region": ["a", "a"]}))
+    stage.save(memory_files)
+    with pytest.raises(ValueError, match="Calibration policy"):
+        Platt("by_dimension", "region").restore(memory_files)
