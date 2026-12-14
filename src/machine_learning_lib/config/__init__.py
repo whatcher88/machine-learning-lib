@@ -2,7 +2,7 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -107,6 +107,25 @@ class Project:
 
         return load_pipeline(reader, registry=self.registry)
 
+    def _template(self, model: str) -> tuple[Document, Template]:
+        if not model or Path(model).name != model:
+            raise ConfigError(f"expected a template name, got {model!r}")
+        path = self.templates / f"{model}.yaml"
+        if not path.is_file():
+            choices = sorted(p.stem for p in self.templates.glob("*.yaml"))
+            raise ConfigError(f"{path}: unknown template {model!r}, available: {choices}")
+        doc = load_template(path)
+        return doc, doc.validate(Template)
+
+    def model_extras(self, model: str) -> tuple[str, ...]:
+        """Select optional built-in dependencies before installing the project wheel."""
+        _, template = self._template(model)
+        for entry in Registry().components("estimator"):
+            if entry.name == template.pipeline.estimator.name:
+                dependency = entry.options.get("dependency")
+                return (dependency,) if dependency else ()
+        return ()  # A project estimator declares its requirements through its wheel.
+
     def plan(
         self,
         model: str,
@@ -116,14 +135,12 @@ class Project:
         profile: str | None = None,
     ) -> Resolution:
         """Resolve a template and retain field origins and selected exports."""
-        if not model or Path(model).name != model:
-            raise ConfigError(f"expected a template name, got {model!r}")
-        path = self.templates / f"{model}.yaml"
-        if not path.is_file():
-            choices = sorted(p.stem for p in self.templates.glob("*.yaml"))
-            raise ConfigError(f"{path}: unknown template {model!r}, available: {choices}")
-        doc = load_template(path)
-        template = doc.validate(Template)
+        doc, template = self._template(model)
+        weight = template.evaluation.weight_by
+        if weight is not None:
+            if template.dataset.scoring_weight_column not in (None, weight):
+                raise doc.error("evaluation.weight_by", weight, "Conflicting scoring weights")
+            template.dataset.scoring_weight_column = weight
         chosen = template.profile if profile is None else profile
         if chosen not in self.marker.profiles:
             raise doc.error("profile", chosen, f"expected one of {sorted(self.marker.profiles)}")
@@ -132,7 +149,8 @@ class Project:
             raise ConfigError(f"expected a nonempty request_id, got {request_id!r}")
 
         selection = Selection(doc, self.registry)
-        options = selection.options(task)
+        segments = template.evaluation.segments
+        options = selection.options(task, segments=segments)
         pipeline, fields = selection.pipeline(template)
         metrics, trainer = selection.scores(template, fields)
         request = ResolvedRequest(
@@ -141,16 +159,17 @@ class Project:
             model_name=template.model_name,
             profile=chosen,
             backend=compute.backend,
-            resources=compute.model_dump(exclude={"backend"}),
+            resources=compute.model_dump(exclude={"backend"}, exclude_none=True),
             components_package=self.registry.package,
             problem=template.problem,
             dataset=selection.dataset(self.root, template),
             pipeline=pipeline,
-            trainer=trainer,
+            trainer=replace(trainer, device=getattr(compute, "device", None) or "cpu"),
             evaluation=metrics,
             options=options,
             task=task,
             schema_version=template.schema_version,
+            segments=tuple(segments) if isinstance(segments, list) else segments,
         )
         return Resolution(
             request, doc.sources, doc.parent_digests, selection.entries, template.leaderboard

@@ -39,6 +39,7 @@ class Components(Schema):
 class Local(Schema):
     backend: Literal["local"]
     workers: PositiveInt = 1
+    device: Literal["cpu", "cuda", "mps"] | None = None
 
 
 class SageMaker(Schema):
@@ -83,7 +84,16 @@ class Source(Component):
 class Calibration(Component):
     fit_on: Literal["calibration"] = "calibration"
     window_days: PositiveInt | None = None
-    scope: Literal["global"] = "global"
+    scope: Literal["global", "by_dimension"] = "global"
+    dimension: Text | None = None
+    min_positives: PositiveInt | None = None
+    min_negatives: PositiveInt | None = None
+    fallback: Literal["global"] | None = None
+
+
+class Postprocessing(Component):
+    fit_on: Literal["correction"] | None = None
+    window_days: PositiveInt | None = None
 
 
 class Label(Schema):
@@ -147,12 +157,13 @@ class Pipeline(Schema):
     preprocessors: list[ColumnGroup] | None = None
     calibration: Calibration | None = None
     estimator: Component
-    postprocessors: list[Component] | None = None
+    postprocessors: list[Postprocessing] | None = None
 
 
 class Strategy(Schema):
     optimize: Text
     direction: Direction | None = None
+    tie_break: list[Text] = Field(default_factory=list)
 
 
 class Filters(Schema):
@@ -160,7 +171,26 @@ class Filters(Schema):
     train: list[Text] = Field(default_factory=list)
 
 
+class Optimizer(Schema):
+    name: Literal["adamw", "adam", "sgd"] = "adamw"
+    lr: Annotated[float, Field(gt=0)] = 0.001
+
+
+class Optimization(Schema):
+    loss: Text | None = None
+    optimizer: Optimizer = Field(default_factory=Optimizer)
+
+
+class Loader(Schema):
+    batch_size: PositiveInt = 256
+    shuffle: bool = True
+
+
 class Trainer(Schema):
+    patience: PositiveInt = 10
+    max_epochs: PositiveInt = 20
+    optimization: Optimization = Field(default_factory=Optimization)
+    loader: Loader = Field(default_factory=Loader)
     gap_days: NonNegativeInt = 0
     inner_validation_days: NonNegativeInt = 0
     calibration_days: NonNegativeInt = 0
@@ -174,10 +204,17 @@ class Trainer(Schema):
 class Metric(Component):
     input: Text | None = None
     direction: Direction | None = None
+    policy: Literal["nearest"] | None = None
+
+
+class SegmentReport(Schema):
+    segments: Names | dict[Text, dict[Text, Text]]
 
 
 class Evaluation(Schema):
     metrics: list[Metric] = Field(min_length=1)
+    segments: Names | dict[Text, dict[Text, Text]] | None = None
+    weight_by: Text | None = None
 
 
 class Importance(Schema):

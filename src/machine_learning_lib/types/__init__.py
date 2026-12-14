@@ -119,6 +119,7 @@ class TrainerSpec:
     optimizer: str = "adamw"
     learning_rate: float = 0.001
     device: str = "cpu"
+    tie_break: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,7 @@ class ResolvedRequest:
     options: TaskOptions
     task: str = "train"
     schema_version: int = 1
+    segments: tuple[str, ...] | dict[str, dict[str, str]] | None = None
 
 
 def _check_frame(frame: DataFrame) -> None:

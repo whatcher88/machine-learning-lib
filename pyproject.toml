@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.10,<3",
     "PyYAML>=6",
     "scikit-learn>=1.5,<2",
+    "scipy>=1.11,<2",
 ]
 
 [project.scripts]
@@ -24,6 +25,10 @@ ml = "machine_learning_lib.cli:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+catboost = ["catboost>=1.2.10,<2"]
+lightgbm = ["lightgbm>=4.7,<5"]
+xgboost = ["xgboost>=3.2,<4"]
+torch = ["torch>=2.5,<3"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

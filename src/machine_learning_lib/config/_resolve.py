@@ -80,7 +80,7 @@ class Selection:
             raise self.document.error(key + ".parameters", item.parameters, str(exc)) from exc
         return entry, ComponentSpec(item.name, params)
 
-    def options(self, task: str) -> TaskOptions:
+    def options(self, task: str, *, segments=None) -> TaskOptions:
         entry = self.select("task", "task", task)
         key = f"tasks.{task}"
         selected = self.document.data.get("tasks", {}).get(task, {})
@@ -97,9 +97,11 @@ class Selection:
         outputs = options.outputs.model_dump(exclude_unset=True)
         if options.outputs.feature_importance:
             outputs["feature_importance"] = options.outputs.feature_importance.model_dump()
-        if outputs.get("segments"):
+        if segments:
+            outputs.setdefault("segments", True)
+        elif outputs.get("segments"):
             raise self.document.error(
-                key + ".outputs.segments", True, "Segment reports require Milestone 2"
+                key + ".outputs.segments", True, "Declare evaluation.segments to request a report"
             )
         if task == "evaluate" and (
             outputs.get("training_history") or outputs.get("feature_importance")
@@ -155,11 +157,41 @@ class Selection:
             "pipeline.estimator", "estimator", template.pipeline.estimator
         )
         caps = entry.capabilities
+        calibration = None
+        cal_class = None
+        if item := template.pipeline.calibration:
+            key = "pipeline.calibration"
+            settings = item.model_dump(
+                include={"scope", "dimension", "min_positives", "min_negatives", "fallback"},
+                exclude_none=True,
+                exclude_unset=True,
+            )
+            if item.scope == "global":
+                settings.pop("scope", None)
+            if duplicate := settings.keys() & item.parameters.keys():
+                raise self.document.error(key, sorted(duplicate), "Repeated calibration settings")
+            calibrator, calibration = self.component(
+                key,
+                "calibrator",
+                Component(name=item.name, parameters={**item.parameters, **settings}),
+            )
+            cal_class = calibrator.symbol
+            if calibrator.builtin:
+                try:
+                    instance = calibrator.create(**calibration.parameters)
+                except (ValueError, TypeError) as exc:
+                    raise self.document.error(key, item.name, str(exc)) from exc
+                self._require(
+                    key,
+                    calibrator,
+                    set(instance.context_fields),
+                    set(template.dataset.inference_context or ()),
+                )
         try:
             pipeline = pipeline_class(
                 template.problem,
                 caps,
-                calibration=template.pipeline.calibration is not None,
+                calibration=cal_class or False,
             )
         except ValueError as exc:
             raise self.document.error(
@@ -200,31 +232,37 @@ class Selection:
             )
             groups.append(PreprocessorSpec(tuple(group.columns), transforms))
         available = set(caps.fields_for(template.problem))
-        calibration = None
-        if template.pipeline.calibration:
-            _, calibration = self.component(
-                "pipeline.calibration",
-                "calibrator",
-                template.pipeline.calibration,
-            )
+        if calibration:
+            if "probability" in available:
+                available.add("raw_probability")
             available.add("probability")
         steps = []
         for index, step in enumerate(template.pipeline.postprocessors or ()):
             key = f"pipeline.postprocessors.{index}"
             entry, spec = self.component(key, "postprocessor", step)
-            self._require(key, entry, entry.symbol.requires, available)
+            if (step.window_days or step.fit_on) and not issubclass(
+                entry.symbol, LearnedPostprocessor
+            ):
+                raise self.document.error(
+                    key, step.name, "Only a learned postprocessor can use a correction window"
+                )
+            try:
+                stage = entry.create(**spec.parameters) if entry.builtin else entry.symbol
+            except (TypeError, ValueError) as exc:
+                raise self.document.error(key, step.name, str(exc)) from exc
+            self._require(key, entry, stage.requires, available)
             self._require(
                 key,
                 entry,
-                set(entry.symbol.context_fields),
+                set(stage.context_fields),
                 set(template.dataset.inference_context or ()),
             )
-            observed = getattr(entry.symbol, "observed_field", None)
+            observed = getattr(stage, "observed_field", None)
             if observed and observed not in (template.dataset.context or ()):
                 raise self.document.error(key, step.name, f"Expected observed context {observed}")
-            if available.intersection(entry.symbol.produces):
+            if available.intersection(stage.produces):
                 raise self.document.error(key, step.name, "Would overwrite prediction fields")
-            available.update(entry.symbol.produces)
+            available.update(stage.produces)
             steps.append(spec)
         return PipelineSpec(
             estimator,
@@ -256,6 +294,10 @@ class Selection:
         for index, metric in enumerate(template.evaluation.metrics):
             key = f"evaluation.metrics.{index}"
             entry, spec = self.component(key, "evaluation", metric)
+            if metric.policy and metric.name != "recall_at_1pct_fpr":
+                raise self.document.error(
+                    key + ".policy", metric.policy, "Metric has no operating point"
+                )
             if entry.kind == "metric":
                 required = {entry.options["input"]}
                 produced = {entry.name: entry.options["direction"]}
@@ -287,6 +329,10 @@ class Selection:
             metrics.append(spec)
 
         strategy = template.trainer.strategy
+        if missing := set(strategy.tie_break) - directions.keys():
+            raise self.document.error(
+                "trainer.strategy.tie_break", sorted(missing), "Unknown tie-break metric"
+            )
         if strategy.optimize not in directions:
             raise self.document.error(
                 "trainer.strategy.optimize",
@@ -337,10 +383,20 @@ class Selection:
                 calibration_days,
                 "Expected a calibration window and calibrator together",
             )
-        if learned != bool(policy.correction_days):
+        windows = {
+            step.window_days for step in template.pipeline.postprocessors or () if step.window_days
+        }
+        if policy.correction_days:
+            windows.add(policy.correction_days)
+        if len(windows) > 1:
+            raise self.document.error(
+                "trainer.correction_days", sorted(windows), "Conflicting correction windows"
+            )
+        correction_days = next(iter(windows), 0)
+        if learned != bool(correction_days):
             raise self.document.error(
                 "trainer.correction_days",
-                policy.correction_days,
+                correction_days,
                 "Expected correction window and learned step together",
             )
         estimator = self.entries["pipeline.estimator.name"]
@@ -359,5 +415,13 @@ class Selection:
             gap_days=policy.gap_days,
             inner_validation_days=policy.inner_validation_days,
             calibration_days=calibration_days,
-            correction_days=policy.correction_days,
+            correction_days=correction_days,
+            tie_break=tuple(strategy.tie_break),
+            patience=policy.patience,
+            max_epochs=policy.max_epochs,
+            batch_size=policy.loader.batch_size,
+            shuffle=policy.loader.shuffle,
+            loss=policy.optimization.loss,
+            optimizer=policy.optimization.optimizer.name,
+            learning_rate=policy.optimization.optimizer.lr,
         )
