@@ -1,0 +1,434 @@
+"""The local project store and transactional import boundary."""
+
+import json
+import math
+import re
+from dataclasses import asdict
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+import pandas as pd
+
+from ..config._identity import _without_credentials
+from ..types import Artifact, ResolvedRequest, RunResult, TaskResult
+from . import _artifacts, _receipts, _tables
+from ._database import connection
+from ._tables import Table, canonical, digest
+
+
+class RunInProgress(RuntimeError):
+    """Another submitter already acquired this request."""
+
+    def __init__(self, run_id: str):
+        self.run_id = run_id
+        super().__init__(f"Run {run_id} is already in progress")
+
+
+def _request(request: ResolvedRequest, plan: dict | None):
+    body = _without_credentials(asdict(request))
+    if plan is None:
+        plan = body
+    plan = _without_credentials(plan)
+    for key in ("request_id", "project_name", "model_name", "task", "profile", "backend"):
+        if key in plan and plan[key] != body[key]:
+            raise ValueError(f"Plan and request disagree on {key}")
+    return plan, digest([body, plan])
+
+
+def _prepare(result: TaskResult, archive: bytes | None):
+    if result.schema_version != 1:
+        raise ValueError("Unsupported task result version")
+    if result.model is not None and archive is None:
+        raise ValueError("A fitted model requires its archive")
+    if archive is not None and (not isinstance(archive, bytes) or not archive):
+        raise ValueError("Expected nonempty immutable model archive bytes")
+    for key, value in result.metrics.items():
+        if not key or not math.isfinite(value):
+            raise ValueError(f"Invalid metric {key!r}")
+    if (
+        "model" in result.tables
+        or len({k.casefold() for k in result.tables}) != len(result.tables)
+        or not all(result.tables)
+    ):
+        raise ValueError("Expected unique named result tables distinct from model")
+    tables = {key: Table.prepare(frame) for key, frame in result.tables.items()}
+    outputs = {
+        k: {
+            "format": "duckdb",
+            "sha256": t.sha256,
+            "size_bytes": t.size,
+            "row_count": t.descriptor["row_count"],
+        }
+        for k, t in tables.items()
+    }
+    if archive is not None:
+        outputs["model"] = {
+            "format": "tar.gz",
+            "sha256": sha256(archive).hexdigest(),
+            "size_bytes": len(archive),
+        }
+    summary = {
+        "schema_version": result.schema_version,
+        "selected_point": result.selected_point,
+        "metrics": dict(result.metrics),
+        "diagnostics": dict(result.diagnostics),
+        "outputs": outputs,
+    }
+    return tables, summary
+
+
+def _get_run(db, store, run_id: str) -> RunResult:
+    row = db.execute(
+        """
+        SELECT request_id, project_name, template, task, profile, backend, status, summary, failure
+        FROM runs WHERE run_id=?
+    """,
+        [run_id],
+    ).fetchone()
+    if not row:
+        raise KeyError(f"Unknown run {run_id!r}")
+    request_id, project, template, task, profile, backend, status, summary, failure = row
+    metadata = json.loads(summary) if summary else {}
+    metrics = db.execute(
+        "SELECT split, metric, value FROM metrics WHERE run_id=?", [run_id]
+    ).fetchall()
+    outputs = db.execute(
+        """
+        SELECT output_key, format, sha256, size_bytes FROM artifacts WHERE run_id=?
+    """,
+        [run_id],
+    ).fetchall()
+    artifacts = {key: Artifact(fmt, sha, size) for key, fmt, sha, size in outputs}
+    return RunResult(
+        run_id=run_id,
+        request_id=request_id,
+        project_name=project,
+        template=template,
+        task=task,
+        profile=profile,
+        backend=backend,
+        status=status,
+        metrics={
+            f"{split}/{metric}" if split else metric: value for split, metric, value in metrics
+        },
+        artifacts=artifacts,
+        table=partial(store.read_table, run_id),
+        model_uri=f"duckdb://results/{run_id}/model" if "model" in artifacts else None,
+        selected_point=metadata.get("selected_point"),
+        diagnostics={"failure": failure} if failure else metadata.get("diagnostics", {}),
+    )
+
+
+def _insert_run(db, run_id, request, plan, request_hash):
+    if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", run_id):
+        raise ValueError("Expected a valid run ID")
+    db.execute(
+        """
+        INSERT INTO runs (run_id, request_id, request_hash, project_name, template, task,
+                          profile, backend, status, plan, scoring_fingerprint)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+    """,
+        [
+            run_id,
+            request.request_id,
+            request_hash,
+            request.project_name,
+            request.model_name,
+            request.task,
+            request.profile,
+            request.backend,
+            canonical(plan),
+            plan.get("fingerprints", {}).get("scoring"),
+        ],
+    )
+
+
+def _write_result(db, request, run_id, tables, summary, archive, chunk_size, origin):
+    for key, value in summary["metrics"].items():
+        split, separator, metric = key.partition("/")
+        if not separator:
+            split, metric = "", key
+        direction = request.trainer.direction if request.trainer.optimize == metric else None
+        db.execute(
+            "INSERT INTO metrics VALUES (?, ?, ?, ?, ?)", [run_id, split, metric, value, direction]
+        )
+    for key, output in summary["outputs"].items():
+        count = 0
+        if key == "model":
+            count = _artifacts.write_archive(db, archive, output["sha256"], chunk_size)
+        else:
+            tables[key].write(db, run_id, key)
+        db.execute(
+            "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [run_id, key, output["format"], output["sha256"], output["size_bytes"], count, origin],
+        )
+    db.execute(
+        """
+        UPDATE runs SET status='completed', finished_at=current_timestamp, summary=? WHERE run_id=?
+    """,
+        [canonical(summary), run_id],
+    )
+
+
+class ResultStore:
+    """Each operation opens one short transaction and closes it before returning."""
+
+    def __init__(self, path: Path, project_name: str, *, chunk_size: int = 4 * 1024 * 1024):
+        if not project_name or type(chunk_size) is not int or chunk_size <= 0:
+            raise ValueError("Expected a project name and positive chunk size")
+        self.path = Path(path).resolve()
+        self.project_name = project_name
+        self.chunk_size = chunk_size
+
+    def _connection(self, *, write=False):
+        return connection(self.path, self.project_name, write=write)
+
+    def _check_owner(self, request):
+        if request.project_name != self.project_name:
+            raise ValueError("Request belongs to a different project")
+        if not request.request_id.strip():
+            raise ValueError("Expected a nonempty request ID")
+
+    def reserve(
+        self, request: ResolvedRequest, plan: dict, *, retry_failed: bool = False
+    ) -> tuple[str, bool]:
+        """Acquire the one execution slot for this request or return its final run."""
+        self._check_owner(request)
+        plan, request_hash = _request(request, plan)
+        with self._connection(write=True) as db:
+            row = db.execute(
+                "SELECT run_id, request_hash, status FROM runs WHERE request_id=?",
+                [request.request_id],
+            ).fetchone()
+            if row:
+                run_id, previous, status = row
+                if previous != request_hash:
+                    raise ValueError("Conflicting body for an existing request ID")
+                if status == "running":
+                    raise RunInProgress(run_id)
+                if status == "failed" and retry_failed:
+                    db.execute(
+                        """
+                        UPDATE runs SET status='running', failure=NULL, finished_at=NULL
+                        WHERE run_id=?
+                    """,
+                        [run_id],
+                    )
+                    return run_id, True
+                return run_id, False
+            run_id = f"{request.task}-{uuid4().hex}"
+            _insert_run(db, run_id, request, plan, request_hash)
+            return run_id, True
+
+    def fail(self, run_id: str, reason: str) -> None:
+        with self._connection(write=True) as db:
+            row = db.execute(
+                """
+                UPDATE runs SET status='failed', failure=?, finished_at=current_timestamp
+                WHERE run_id=? AND status='running' RETURNING run_id
+            """,
+                [reason, run_id],
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Run {run_id!r} is not running")
+            db.execute(
+                "INSERT INTO attempt_failures(event_id, run_id, reason) VALUES (?, ?, ?)",
+                [uuid4().hex, run_id, reason],
+            )
+
+    def persist(
+        self,
+        run_id: str,
+        request: ResolvedRequest,
+        result: TaskResult,
+        *,
+        archive: bytes | None = None,
+        plan: dict | None = None,
+    ) -> RunResult:
+        self._check_owner(request)
+        plan, request_hash = _request(request, plan)
+        tables, summary = _prepare(result, archive)
+        with self._connection(write=True) as db:
+            self._commit(db, run_id, request, request_hash, plan, tables, summary, archive, "local")
+            return _get_run(db, self, run_id)
+
+    def _commit(self, db, run_id, request, request_hash, plan, tables, summary, archive, origin):
+        if request.task != "train" and archive is not None:
+            raise ValueError("Only train runs can publish a model archive")
+        matches = db.execute(
+            """
+            SELECT run_id, request_hash, status, summary FROM runs WHERE run_id=? OR request_id=?
+        """,
+            [run_id, request.request_id],
+        ).fetchall()
+        if not matches:
+            _insert_run(db, run_id, request, plan, request_hash)
+        else:
+            key, previous, status, previous_summary = matches[0]
+            if len(matches) != 1 or key != run_id or previous != request_hash:
+                raise ValueError("Run ID or request ID conflict")
+            if status == "completed":
+                if previous_summary != canonical(summary):
+                    raise ValueError("Finalized run output conflict")
+                return False
+            if status == "failed" or origin != "local":
+                raise ValueError(f"Cannot publish over a {status} run")
+        _write_result(db, request, run_id, tables, summary, archive, self.chunk_size, origin)
+        return True
+
+    def get_run(self, run_id: str) -> RunResult:
+        with self._connection() as db:
+            return _get_run(db, self, run_id)
+
+    def get_plan(self, run_id: str) -> dict:
+        with self._connection() as db:
+            plan = db.execute("SELECT plan FROM runs WHERE run_id=?", [run_id]).fetchone()
+            if not plan:
+                raise KeyError(f"Unknown run {run_id!r}")
+            return json.loads(plan[0])
+
+    def get_diagnostics(self, run_id: str) -> dict:
+        return dict(self.get_run(run_id).diagnostics)
+
+    def table_descriptors(self, run_id: str) -> dict:
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT output_key, descriptor FROM task_tables WHERE run_id=?", [run_id]
+            ).fetchall()
+            return {key: json.loads(descriptor) for key, descriptor in rows}
+
+    def read_table(self, run_id: str, key: str):
+        with self._connection() as db:
+            return _tables.read_table(db, run_id, key)
+
+    def trusted_digest(self, run_id: str) -> str:
+        return self.get_run(run_id).artifacts["model"].sha256
+
+    def is_trusted(self, sha256: str) -> bool:
+        if not self.path.is_file():
+            return False
+        with self._connection() as db:
+            return (
+                db.execute(
+                    """
+                SELECT 1 FROM artifacts JOIN runs USING (run_id)
+                WHERE output_key='model' AND sha256=? AND status='completed' LIMIT 1
+            """,
+                    [sha256],
+                ).fetchone()
+                is not None
+            )
+
+    def read_archive(self, run_id: str) -> bytes:
+        with self._connection() as db:
+            return _artifacts.read_archive(db, run_id)
+
+    def export_model(self, run_id: str, path: Path) -> Path:
+        data = self.read_archive(run_id)
+        with _artifacts.export_destination(Path(path)) as stream:
+            stream.write(data)
+        return Path(path)
+
+    def export_table(self, run_id: str, key: str, path: Path, *, format: str | None = None) -> Path:
+        path = Path(path)
+        fmt = format or path.suffix.lstrip(".")
+        frame = self.read_table(run_id, key)
+        with _artifacts.export_destination(path) as stream:
+            if fmt == "csv":
+                frame.to_csv(stream, index=not isinstance(frame.index, pd.RangeIndex))
+            elif fmt == "parquet":
+                frame.to_parquet(stream)
+            else:
+                raise ValueError("Expected CSV or parquet export")
+        return path
+
+    def record_finding(self, run_id: str, finding: dict) -> dict:
+        with self._connection(write=True) as db:
+            return _receipts.record_finding(db, run_id, finding)
+
+    def findings(self, run_id: str) -> list[dict]:
+        with self._connection() as db:
+            rows = db.execute(
+                """
+                SELECT report FROM findings WHERE run_id=? ORDER BY created_at, finding_id
+            """,
+                [run_id],
+            ).fetchall()
+            return [json.loads(report) for (report,) in rows]
+
+    def get_manifest(self, run_id: str) -> dict:
+        with self._connection() as db:
+            return _receipts.manifest(db, run_id)
+
+    def sync_state(self, run_id: str) -> dict | None:
+        with self._connection() as db:
+            row = db.execute(
+                """
+                SELECT manifest_sha256, revision, last_success::VARCHAR, last_error FROM sync_state WHERE run_id=?
+            """,
+                [run_id],
+            ).fetchone()
+            if not row:
+                return None
+            checksum, revision, success, error = row
+            return {
+                "manifest_sha256": checksum,
+                "revision": revision,
+                "last_error": error,
+                "last_success": success,
+            }
+
+    def import_run(
+        self,
+        run_id: str,
+        request: ResolvedRequest,
+        result: TaskResult,
+        *,
+        manifest: dict,
+        archive: bytes | None = None,
+        plan: dict | None = None,
+        findings=(),
+    ) -> RunResult:
+        """Import a trusted source manifest and already staged outputs as one transaction."""
+        self._check_owner(request)
+        try:
+            plan, request_hash = _request(request, plan)
+            tables, summary = _prepare(result, archive)
+            source = json.loads(canonical(manifest))
+            reports = list(findings)
+            with self._connection(write=True) as db:
+                _receipts.check_manifest(source, run_id, request, request_hash, summary)
+                created = self._commit(
+                    db,
+                    run_id,
+                    request,
+                    request_hash,
+                    plan,
+                    tables,
+                    summary,
+                    archive,
+                    "sync",
+                )
+                if created:
+                    db.execute(
+                        "UPDATE runs SET started_at=?, finished_at=? WHERE run_id=?",
+                        [source["started_at"], source["finished_at"], run_id],
+                    )
+                for finding in reports:
+                    _receipts.record_finding(db, run_id, finding)
+                _receipts.commit_receipt(db, source)
+                return _get_run(db, self, run_id)
+        except Exception as exc:
+            # The original transaction has rolled back. Keep any previous verified
+            # digest, revision and success time even when the new import failed.
+            with self._connection(write=True) as db:
+                db.execute(
+                    """
+                    INSERT INTO sync_state(run_id, last_error) VALUES (?, ?)
+                    ON CONFLICT (run_id) DO UPDATE SET last_error=excluded.last_error
+                """,
+                    [run_id, str(exc)],
+                )
+            raise

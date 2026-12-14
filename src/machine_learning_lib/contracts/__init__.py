@@ -9,6 +9,7 @@ from pandas import DataFrame, Series
 from ..types import (
     Batch,
     Capabilities,
+    DatasetSpec,
     Diagnostics,
     Direction,
     FeatureImportance,
@@ -29,6 +30,11 @@ from ..types import (
 
 if TYPE_CHECKING:
     from ..pipeline import BasePipeline
+
+
+class DatasetSource(ABC):
+    @abstractmethod
+    def read(self, spec: DatasetSpec) -> DataFrame: ...
 
 
 class Estimator(ABC):
@@ -105,10 +111,13 @@ class LearnedPostprocessor(Postprocessor, FittedStage):
     observed_field: ClassVar[str | None] = None
 
     @abstractmethod
-    def fit(self, predictions: Predictions, observed: Series, context: DataFrame | None) -> Self: ...
+    def fit(
+        self, predictions: Predictions, observed: Series, context: DataFrame | None
+    ) -> Self: ...
 
 
 class Evaluator(ABC):
+    supports_sample_weight: ClassVar[bool] = False
     requires: ClassVar[set[str]]
     produces: ClassVar[dict[str, Direction]]
 
@@ -118,8 +127,13 @@ class Evaluator(ABC):
 
 class Trainer(Protocol):
     def fit(
-        self, pipeline: "BasePipeline", train: Batch, *,
-        calibration: Batch | None = None, correction: Batch | None = None, stopping: Batch | None = None,
+        self,
+        pipeline: "BasePipeline",
+        train: Batch,
+        *,
+        calibration: Batch | None = None,
+        correction: Batch | None = None,
+        stopping: Batch | None = None,
     ) -> Diagnostics: ...
 
 
@@ -143,7 +157,11 @@ class ResultStore(Protocol):
     """Project-bound store. Model bytes are opaque to persistence."""
 
     def persist(
-        self, run_id: str, request: ResolvedRequest, result: TaskResult, *,
+        self,
+        run_id: str,
+        request: ResolvedRequest,
+        result: TaskResult,
+        *,
         archive: bytes | None = None,
     ) -> RunResult: ...
 

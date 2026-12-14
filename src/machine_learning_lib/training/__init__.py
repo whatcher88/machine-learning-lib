@@ -8,6 +8,16 @@ from ..pipeline import BasePipeline
 from ..pipeline.columns import logical_types
 from ..registry import Registry
 from ..types import Batch, Diagnostics, FeatureSchema, FitContext, TrainerSpec
+from .samplers import sample_rows
+
+
+def _counts(batch: Batch) -> dict:
+    classes = {str(label): int(count) for label, count in batch.y.value_counts().items()}
+    return {
+        "rows": len(batch.keys),
+        "classes": classes,
+        "proportions": {label: count / len(batch.keys) for label, count in classes.items()},
+    }
 
 
 class Trainer:
@@ -24,16 +34,21 @@ class Trainer:
         self.diagnostics = diagnostics
         self.registry = registry or Registry()
 
-    def _select(self, raw: Batch, transformed: Batch) -> Batch:
+    def _select(self, raw: Batch, transformed: Batch, diagnostics: dict) -> Batch:
         if self.spec.train_filters:
             frame = raw.X
             if raw.context is not None:
-                frame = frame.join(raw.context)
+                frame = frame.join(raw.context.drop(columns=frame.columns, errors="ignore"))
             types = {"numeric": "DOUBLE", "string": "VARCHAR", "boolean": "BOOLEAN"}
             schema = {k: types.get(v, v) for k, v in logical_types(frame).items()}
+            for name, dtype in frame.dtypes.items():
+                if dtype == object and pd.api.types.infer_dtype(frame[name], skipna=True) == "date":
+                    schema[name] = "DATE"
             mask = pd.Series(True, index=raw.keys)
             for condition in self.spec.train_filters:
                 mask &= parse_condition(condition, schema).evaluate(frame).fillna(False)
+            if not mask.any():
+                raise ValueError("No estimator rows remain after training filters")
             transformed = Batch(
                 transformed.X.loc[mask],
                 transformed.y.loc[mask],
@@ -51,13 +66,16 @@ class Trainer:
         sampling = self.spec.sampling
         if sampling is None:
             return transformed
-        if transformed.sample_weight is not None:
-            raise ValueError("Sampling and weights require explicit alignment")
         sampler = self.registry.lookup("sampler", sampling.name).create(**sampling.parameters)
-        sampled = sampler.sample(transformed, self.spec.seed)
-        if not sampled.keys.isin(transformed.keys).all():
-            raise ValueError("Sampling must preserve source keys")
-        return Batch(transformed.X.loc[sampled.keys], transformed.y.loc[sampled.keys])
+        sampled = sample_rows(sampler, transformed, self.spec.seed)
+        diagnostics["sampling"] = {
+            "name": sampling.name,
+            "seed": self.spec.seed,
+            "input": _counts(raw),
+            "filtered": _counts(transformed),
+            "output": _counts(sampled),
+        }
+        return sampled
 
     def fit(
         self,
@@ -83,14 +101,14 @@ class Trainer:
             diagnostics=self.diagnostics,
             stopping=stopping,
         )
+        diagnostics = {}
         pipeline.fit(
             Batch(train.X, train.y, train.sample_weight),
             context=context,
-            select=lambda transformed: self._select(train, transformed),
+            select=lambda transformed: self._select(train, transformed, diagnostics),
             calibration=calibration,
             correction=correction,
         )
-        diagnostics = {}
         for name in self.diagnostics:
             if name not in {"feature_importance", "training_history"}:
                 continue

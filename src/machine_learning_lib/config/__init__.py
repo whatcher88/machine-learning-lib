@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 from ..registry import Registry
 from ..types import ResolvedRequest
 from ._identity import Resolution
-from ._resolve import Selection, dataset_spec
+from ._resolve import Selection
 from ._schema import Marker, Template
 from ._yaml import ConfigError, Document, load_template, read_yaml
 
@@ -56,12 +56,40 @@ class Project:
     def results_path(self) -> Path:
         return (self.root / self.marker.results.path).resolve()
 
+    def validate(self, model: str, **kwargs):
+        from ..api import validate
+
+        return validate(model, project=self, **kwargs)
+
+    def run(self, model: str, **kwargs):
+        from ..api import run
+
+        return run(model, project=self, **kwargs)
+
+    def load(self, uri, **kwargs):
+        from ..api import load
+
+        return load(uri, project=self, **kwargs)
+
+    def get_run(self, run_id: str):
+        from ..api import get_run
+
+        return get_run(run_id, project=self)
+
+    def export(self, run_id: str, name="model", **kwargs):
+        from ..api import export
+
+        return export(run_id, name, project=self, **kwargs)
+
     def restore_request(self, plan: dict, *, package_digest: str | None = None) -> ResolvedRequest:
         """Rebind a previously trusted execution plan without reading mutable templates."""
-        if (plan.get("schema_version") != 1 or plan.get("project_name") != self.marker.project_name
-                or plan.get("components_package") != self.registry.package
-                or plan.get("package_digest") != package_digest
-                or (self.registry.package and not package_digest)):
+        if (
+            plan.get("schema_version") != 1
+            or plan.get("project_name") != self.marker.project_name
+            or plan.get("components_package") != self.registry.package
+            or plan.get("package_digest") != package_digest
+            or (self.registry.package and not package_digest)
+        ):
             raise ValueError("Incompatible project or wheel identity for execution plan")
         for component in plan["components"].values():
             entry = self.registry.lookup(component["kind"], component["name"])
@@ -105,8 +133,6 @@ class Project:
 
         selection = Selection(doc, self.registry)
         options = selection.options(task)
-        selection.select("dataset.source.name", "source", template.dataset.source.name)
-        selection.select("dataset.split.method", "splitter", template.dataset.split.method)
         pipeline, fields = selection.pipeline(template)
         metrics, trainer = selection.scores(template, fields)
         request = ResolvedRequest(
@@ -118,7 +144,7 @@ class Project:
             resources=compute.model_dump(exclude={"backend"}),
             components_package=self.registry.package,
             problem=template.problem,
-            dataset=dataset_spec(self.root, template.dataset, template.problem),
+            dataset=selection.dataset(self.root, template),
             pipeline=pipeline,
             trainer=trainer,
             evaluation=metrics,

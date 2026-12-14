@@ -1,6 +1,6 @@
-# Architecture checkpoint before the second parallel handoff
+# Architecture checkpoint
 
-The first four assignments proved a binary example. The next handoff requires evidence that a different schema, problem, estimator and prediction policy can use the same pipeline. The [design](design.md) describes the intended product. This page records what runs today, who owns the remaining work and how to verify each handoff. [Milestone 1](implementation.md#milestone-1--configuration-local-train-and-reload) stays open until its public entry points pass the release checks.
+**Milestone 1 is complete for local training, evaluation, persistence and reload.** The [quickstart](../README.md#try-the-local-fixture) uses the same project as the public acceptance tests. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) separates future model, experiment and cloud work.
 
 ## Shared decisions
 
@@ -10,7 +10,7 @@ The first four assignments proved a binary example. The next handoff requires ev
 - **Fit order.** Reserve disjoint stopping, calibration and correction rows. Fit transforms on the remaining training fold. Apply trainer filters and sampling to estimator rows only. Transform stopping rows using frozen state. Fit calibration on held-out scores, then correction on a separate batch. Validation and test never fit a stage.
 - **Output.** `predict(X, context=...)` returns keyed `Predictions` with named fields and an optional ordered class matrix. `predict_all` is a compatibility alias. Raw outputs survive downstream transformations. Report class order, positive class, units, scale and calibration status in `output_schema`.
 - **Discovery.** Export each decorated adapter from its framework or project category. The registry collects exports and checks collisions before constructing components. The project handle builds and reloads with that same registry. Adding an estimator within a family requires no edit to a central class list. Native dependencies load inside adapter methods.
-- **State.** A fitted stage owns a private reader and writer. The pipeline records the recipe, class identities, serializer versions, schemas and ordered state paths. The loader checks the archive codec and schema, resolves only prediction categories, checks component identities and restores fitted state. Project joblib codecs require a verified archive. Runtime still owns the external trust record, environment and wheel installation.
+- **State.** A fitted stage owns a private reader and writer. The pipeline records the recipe, class identities, serializer versions, schemas and ordered state paths. The loader checks the archive codec and schema, resolves only prediction categories, checks component identities and restores fitted state. Project joblib codecs require a verified archive. The project store or approved release supplies the external digest. Runtime checks the locked environment and installs the retained wheel for isolated execution.
 - **Execution plan.** Resolve once, capture effective parameters, component identities, input digests, partition assignments and scoring evidence. A trusted plan can reconstruct a request without rereading YAML. The scoring fingerprint includes ordered keys, targets, weights and required evaluation context. Training fold changes have a separate membership fingerprint.
 
 ## Evidence required before parallel work
@@ -25,23 +25,32 @@ Run `python -W error -m pytest -q` with the [test dependencies](../tests/README.
 | D · Extension | [Registry](../tests/project/test_registry.py), [custom wheel](../tests/integration/test_custom_pipeline.py) | Add a project scikit-learn estimator and preprocessor by export, isolate nested parameters, reload without evaluators, fit and score with built-ins alone |
 | E · Persistence | [Plan identities](../tests/project/test_config.py), [combined archive](../tests/integration/test_local_pipeline.py), [v1 model](../tests/fixtures/binary-v1.json) | Equivalent plans, independent scoring and membership evidence, retained legacy model, schema and codec disagreement, component and archive round trips |
 
-The integration tests use synthetic runtime pins and locally trusted test digests. They exercise the library and a real consumer wheel in-process. They do not establish independent production trust, environment provisioning, storage durability or release rollback. The calibration and correction implementations in these tests are synthetic. The multiclass proof uses a project-defined random forest.
+The low-level integration fixtures use synthetic runtime pins. The release checks below use installed packages and the actual environment lock. Calibration and correction in these fixtures are synthetic. The multiclass proof uses a project-defined random forest.
+
+## Milestone 1 release checks
+
+On December 14, 2026 the editable checkout and the installed wheel each passed all **241 tests** on macOS with Python 3.11.8, package index access disabled and warnings treated as errors. The installed `ml` command also passed the [quickstart](../README.md#try-the-local-fixture). All 65 Python modules in the wheel matched the tested source files byte for byte.
+
+Run the [offline suite](../tests/README.md#architecture-checkpoint) from an editable checkout and from its installed wheel with the tests copied outside the checkout. Use Python 3.11 and treat warnings as errors. Each test copies the January 2026 fixture before writing anything.
+
+| Area | Evidence | Observed result |
+|---|---|---|
+| Project and execution | [Public API and CLI](../tests/api/test_local_run.py), [recipe options](../tests/project/test_local_options.py) | Python and CLI resolve identical plans with the same options. Validation and discovery create no run. Training executes after reservation in a worker with the exact consumer wheel. Repeating the request returns its run ID. A conflicting body fails. |
+| Data and splits | [Readers](../tests/data/test_sources.py), [split policies](../tests/data/test_splits.py) | Frames, Parquet snapshots, read-only DuckDB relations and project readers use the same row rules. Tests exercise deterministic processing, time, preassigned, random, grouped and stratified validation, label maturity and frozen keys. |
+| Fit and scoring | [Sampler and adapter tests](../tests/fit/test_followup.py), [tasks](../tests/score/test_train.py) | Tests check oversampling lineage, fitted scaling, native importance, unavailable diagnostics, weights and access to test rows. Fixed predictions give a hand-calculated units MAE of 0.75. The fitted baseline scores about 0.46752 on the same four keys. The metric is recomputed from the saved predictions. |
+| Standalone evaluation | [Mixed regression and scoring-only input](../tests/api/test_local_run.py) | The built-in regression pipeline imputes, scales and encodes missing and unseen categories. Evaluation uses only test rows without fit weights or training filters. The weighted MAE, scoring fingerprint and keyed predictions match training. Evaluation publishes a report without another model. |
+| Storage | [Transactions](../tests/store/test_store.py), [recovery](../tests/store/test_recovery.py) | The versioned result stores metrics, named output tables, diagnostics and verified archive chunks. Tests cover metadata-only reads, competing reservations, failed writes, retry, staged imports, late findings, migrations and explicit exports. |
+| Runtime | [Private environments](../tests/runtime/test_runtime.py), [trusted loads](../tests/api/test_local_run.py) | The two loading modes reproduce predictions exactly without the project source or input. Built-in models need no consumer wheel. Tests cover same-version wheel changes, concurrent preparation, worker cleanup, mismatched locks and changed bytes. |
+| Release | [Promotion and rollback](../tests/releases/test_rehearsal.py) | With no project database, two approved model and runtime pairs serve in succession. Restoring the first reproduces its output. Bad digests, an incorrect runtime and wrong reference predictions leave the active release unchanged. |
+
+The runtime requires POSIX locks, a matching interpreter with `venv` and `ensurepip`, and installed or retained dependency files matching the lock. The S3 test supplies bytes through a local reader. Release tests use digest-pinned local runtime descriptors and actual isolated Python workers. They contact no cloud service or container registry. The [installed-wheel workflow](../.github/workflows/offline-local.yml) runs the same tests in CI.
 
 ## Remaining ownership and acceptance criteria
 
-These assignments extend the [session ownership table](implementation.md#ownership-and-handoffs). A named assignment owns its acceptance test even if the original contributor moves to another session. Use the [design checklist](design.md#build-checklist) to track end-to-end completion.
+Use the [design checklist](design.md#build-checklist) for work that spans milestones. Start consumer compatibility checks when each project begins migration.
 
 | Design area | Owner and timing | Remaining acceptance test |
 |---|---|---|
-| [Project and task selection](design.md#project-discovery-and-compute-profiles) | M1 Integration | Public Python and CLI agree on effective parameters, profile overrides, task options, validated outputs and application errors. Pin dependencies and run clean-install CI |
-| [Sources and processing](design.md#dataset-and-training-policy) | M1 Data follow-up | Read existing frames, a read-only DuckDB relation, partitioned snapshots and project sources. Execute deterministic processors. Prove equivalent row selection across readers |
-| [Splits and horizon](design.md#selecting-train-and-test-rows) | M1 Data follow-up | Preassigned validation, random, stratified and grouped splits, varying label maturity and replay of frozen keys. Protect test access during selection |
-| [Fit policy](design.md#balancing-the-fit-rows) | M1 Fit follow-up with Data and Score | Plan fit windows from recipe policy, align evaluation filters and distinct scoring weights, trace oversampled or synthetic rows to sources and reject invalid weight combinations |
-| [Feature transforms and adapters](components.md#pipeline-components) | M1 Fit follow-up | Exercise additional native transformers, generated feature importance, unsupported diagnostics and categorical passthrough with the shared adapter suite |
-| [Training and evaluation](design.md#what-a-training-task-runs) | M1 Score | Implement the task, evaluator composition, weight support, estimators with and without diagnostics, and independent business objectives. Run standalone evaluation on a frozen archive |
-| [Result contract](design.md#the-task-result-contract) | M1 Integration and Score | Version the final task result envelope and output table descriptors with Store. Validate requested history, importance and prediction exports. Preserve report-only runs without a model |
-| [Local results](design.md#local-results-in-duckdb) | M1 Store | DuckDB migrations, request reservation and retry equality, transactional chunks, findings, metadata-only reads, concurrent access, trusted export and failure recovery |
-| [Serving](design.md#serving-a-model-with-custom-components) | M1 Runtime with Bundle | Exact-wheel training, independent digests, locked dependencies, both loading modes, worker reuse and cleanup, version isolation, release checks and rollback. Keep old codec fixtures in CI |
 | [Model families](components.md#adapters-and-neural-networks) | M2 Models | CatBoost with native categorical routing, LightGBM, XGBoost and broader sklearn adapters. Full multiclass and regression metrics, history, importance, class and target metadata, and numerical parity |
 | [Calibration](design.md#calibration-by-dimension) and [correction](design.md#correcting-pc-factory-forecasts) | M2 Calibration | Production global and grouped mappings, sparse and unseen fallback, routed frozen assets and prospective correction tests with mature outcomes |
 | [Segments](design.md#segment-evaluation) | M2 Evaluation | Named and overlapping conditions, sparse slices, weighted operating points, replay after training and versioned business objectives. M3 adds fold aggregation |
@@ -54,13 +63,13 @@ These assignments extend the [session ownership table](implementation.md#ownersh
 
 ## Parallel restart
 
-Use one tested Git commit for all sessions. Integration owns shared interfaces and reviews contract changes centrally. Data and Fit follow-ups remain open under their owners.
+Use one tested Milestone 1 commit for all sessions. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
 
 | Session | First independent proof | Dependency for combining |
 |---|---|---|
-| Integration | Bind `Project`, the execution plan and task context to the public API and CLI | Score supplies the task, Store the transaction, Runtime the worker |
-| Store | Persist the shared result and opaque archive, then retry and export without loading a model | Agree on result envelope and trusted digest record with Integration |
-| Score | Reproduce fixed prediction metrics, then run the task on mixed-data and regression fixtures | Use the common `predict` response and declared scoring fields |
-| Runtime | Provision a clean local worker with a retained wheel and verified model | Use the trusted digest record and execution plan for the combined test |
+| Integration | Keep the public train, evaluate, reload and rollback tests green | Review new shared contracts and replay the retained codec fixtures |
+| Models | Fit and reload a native categorical estimator on a mixed feature fixture | Agree on adapter round-trip tests before adding more model families or a neural network |
+| Evaluation | Add multiclass and regression metrics and segment reports against fixed predictions | Reuse named fields and the explicit class axis, then compare real estimator outputs |
+| Calibration and correction | Exercise sparse groups, unseen values and held-out corrections on frozen scores | Combine with the new models only after their output schemas and raw scores are stable |
 
-A session can develop against its fixtures independently. Integration reruns checks A–E and the combined tests at every merge. Close Milestone 1 only after the [public release checks](implementation.md#first-working-release) pass offline through both interfaces.
+The [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) lists follow-on dependencies. Continue to run checks A–E and the public release checks at each integration point.

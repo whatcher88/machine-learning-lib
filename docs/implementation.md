@@ -1,6 +1,6 @@
 # Implementation plan
 
-This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. The first Project, Data, Fit and Bundle assignments have landed. Milestone 1 remains open. The [architecture checkpoint](checkpoint.md) records evidence and remaining ownership.
+This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. Milestone 1 is complete for local execution. The [architecture checkpoint](checkpoint.md) records the release evidence and remaining ownership.
 
 **For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
@@ -9,12 +9,14 @@ This plan turns [the behavior design](design.md) into a Python package. [Compone
 Keep the original binary example as a compatibility fixture. Also run the mixed-column, regression and project-defined multiclass checks before sharing a new baseline. The first working path resolves an inherited YAML template, reads a frozen Parquet fixture, fits a CPU model, computes a custom business metric, stores a model and results in DuckDB, and reloads the model from a new process. The same fixture exercises the CLI and Python API.
 
 ```bash
-ml validate example.baseline --project projects/example --show-resolved
-ml run example.baseline --project projects/example --json
-ml inspect example-001 --project projects/example --json
+export ML_PROJECT="$(mktemp -d)/example"
+cp -R tests/fixtures/example "$ML_PROJECT"
+ml validate example.baseline --show-resolved --request-id demo
+ml run example.baseline --request-id demo --json
+ml inspect example-001 --json
 ```
 
-Use the run ID returned by the second command in place of `example-001`. The first fixture uses a built-in logistic regression baseline, a small custom prediction transform and a fixture-only evaluator. Use synthetic inputs to exercise both loading modes and a local release rehearsal. Start [consumer compatibility work](#consumer-migrations) when each project begins migrating.
+Use the run ID returned by `ml run` in place of `example-001`. See the [quickstart](../README.md#try-the-local-fixture) for installation and the matching Python calls. The first fixture uses a built-in logistic regression baseline, a small custom prediction transform and a fixture-only evaluator. Use synthetic inputs to exercise both loading modes and a local release rehearsal. Start [consumer compatibility work](#consumer-migrations) when each project begins migrating.
 
 ### Package boundaries
 
@@ -27,13 +29,13 @@ Use the run ID returned by the second command in place of `example-001`. The fir
 | `training` | Fit policy, row selection, stage-specific training splits and diagnostics | Batches and the pipeline fit interface |
 | `evaluation` and `tasks` | Scalars, segment reports, task orchestration, fold and sweep aggregation | Data and training through task context |
 | `artifacts` and `results` | Model codecs, checksums, DuckDB schema, migrations, persistence and sync | Typed result records |
-| `runtime` | Environment checks, private environment cache, inference workers and release verification | Verified artifacts, runtime locks and prediction contracts |
+| `runtime` and `releases` | Environment checks, private environment cache, inference workers and release verification | Verified artifacts, runtime locks and prediction contracts |
 | `backends` and `tracking` | Local execution, SageMaker submission, S3 and W&B adapters | Backend, artifact store and tracker interfaces |
 | `api` and `cli` | Public functions, argument binding, errors and JSON rendering | The same application functions |
 
 Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Keep package initialization free of project discovery, SDK connections, environment mutation and dataset reads.
 
-**Proposed Python floor is 3.11.** Use this version for the first training and inference fixtures.
+**Python 3.11** is the minimum version. The offline runtime uses POSIX file locks, a compatible interpreter, `venv` and `ensurepip`.
 
 ### Pipeline layout
 
@@ -68,7 +70,7 @@ Project calibrators and postprocessors already run through the common pipeline. 
 
 ## Parallel development plan
 
-Start with **four sessions total**. One leads integration and also takes the first project task. Three others build data handling, fitting and model packaging. Keep the bootstrap small so the other sessions can start quickly.
+The following bootstrap and handoff plan records the completed Milestone 1 work. For new assignments, use [parallel work after the first local run](#parallel-work-after-the-first-local-run).
 
 ### Shared starting commit
 
@@ -105,8 +107,8 @@ Paths below are relative to `src/machine_learning_lib/`. Each owner also writes 
 | Score | `evaluation/`, `tasks/train.py` | Reproduce the hand-checked metric from fixed predictions. Run [TrainTask](design.md#what-a-training-task-runs) with a test context and return a `TaskResult` without writing to storage |
 | Bundle | `artifacts/` | Build the [whole consumer wheel](#building-and-restoring-a-consumer-wheel), write and verify an archive with sample fitted state, and reject changed bytes before importing project code |
 | Store | `results/`, including all database migrations | [Persist](#persistence-and-read-api) a sample result and opaque archive bytes. Verify request retries, chunk integrity, export and metadata-only inspection without loading the model |
-| Runtime | `runtime/` | Launch a fixture task with the bundled wheel. Exercise [environment reuse and worker cleanup](#loading-in-an-isolated-worker) and [release rollback](#verifying-a-production-release) with a fixture codec |
-| Integration | `api/`, `cli/`, `backends/local/`, package root exports, `tests/integration/` | Bind the real implementations, supply the task context and run the [integration checks](#integration-checks) through public entry points |
+| Runtime | `runtime/`, `releases/` | Launch a fixture task with the bundled wheel. Exercise [environment reuse and worker cleanup](#loading-in-an-isolated-worker) and [release rollback](#verifying-a-production-release) with a fixture codec |
+| Integration | `api/`, `cli/`, `backends/`, package root exports, `tests/integration/` | Bind the real implementations, supply the task context and run the [integration checks](#integration-checks) through public entry points |
 
 The integration session owns `types/`, `contracts/`, registration decorators, shared fixtures and contract tests, packaging files, dependency locks, CI and shared documentation throughout. If a session needs a shared change, send a minimal failing example and the proposed signature to integration. Land the change once, update affected branches and rerun their contract tests. Continue unrelated work while it is pending.
 
@@ -147,6 +149,8 @@ The lead tests each ready branch against the latest integration commit before me
 Model extensions can overlap CV and ranking once the local training and result interfaces pass. Cloud adapter tests can start against stable interfaces without running a paid job. For each new batch of assignments, repeat the ownership and handoff process. Keep [consumer migrations](#consumer-migrations) separate until each project adopts the library.
 
 ## Milestone 1 — Configuration, local train and reload
+
+**Complete locally.** See the [verification record](checkpoint.md#milestone-1-release-checks) for the tested interfaces, fixtures and deployment boundaries. Live cloud parity is part of Milestone 4.
 
 ### Project and component resolution
 

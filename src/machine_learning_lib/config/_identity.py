@@ -75,6 +75,7 @@ class Resolution:
             if data[key]:
                 data[key] = _expression(data[key])
         data["filters"] = [_expression(value) for value in data["filters"]]
+        data["eval_filters"] = [_expression(value) for value in data["eval_filters"]]
         trainer = body["trainer"]
         trainer["train_filters"] = [_expression(value) for value in trainer["train_filters"]]
         body["snapshot"] = snapshot_digest
@@ -94,6 +95,8 @@ class Resolution:
 
         pipeline = body["pipeline"]
         defaults(pipeline["estimator"], "pipeline.estimator")
+        for i, processor in enumerate(data["processors"]):
+            defaults(processor, f"dataset.processors.{i}")
         for i, group in enumerate(pipeline["preprocessors"]):
             for j, step in enumerate(group["steps"]):
                 defaults(step, f"pipeline.preprocessors.{i}.steps.{j}")
@@ -130,7 +133,8 @@ class Resolution:
             "direction": self.request.trainer.direction,
             "label": data["label_condition"] or {"column": data["label_column"]},
             "horizon": data["horizon_days"],
-            "weights": data["weight_column"],
+            "weights": data["scoring_weight_column"],
+            "eval_filters": data["eval_filters"],
             "target": {
                 k: body["pipeline"][k] for k in ("units", "scale", "classes", "positive_class")
             },

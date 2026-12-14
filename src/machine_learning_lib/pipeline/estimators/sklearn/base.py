@@ -4,6 +4,7 @@ from abc import abstractmethod
 from io import BytesIO
 from typing import Self
 
+import numpy as np
 from pandas import DataFrame
 
 from machine_learning_lib.contracts import Estimator
@@ -24,6 +25,7 @@ class SklearnEstimator(Estimator):
 
     problem: str
     supports_sample_weight = False
+    importance_method: str | None = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -34,6 +36,7 @@ class SklearnEstimator(Estimator):
                 frozenset({output[cls.problem]}),
                 1,
                 sample_weight=cls.supports_sample_weight,
+                feature_importance=cls.importance_method is not None,
             )
 
     def __init__(self):
@@ -67,9 +70,31 @@ class SklearnEstimator(Estimator):
         model = self.build_estimator(context)
         model.fit(batch.X, batch.y, **options)
         self._model = model
+        self._schema = context.schema
         self._positive_class = context.positive_class
         self._class_mapping = dict(context.class_mapping)
         return self
+
+    def feature_importance(self) -> DataFrame | None:
+        if self.importance_method is None:
+            return None
+        if self._model is None:
+            raise RuntimeError("Estimator is not fitted")
+        names = self._schema.generated_names
+        values = np.asarray(self._model.feature_importances_, dtype=float)
+        if values.shape != (len(names),) or not np.isfinite(values).all():
+            raise ValueError("Expected one finite importance per transformed feature")
+        return DataFrame(
+            {
+                "feature": names,
+                "source_feature": [self._schema.source_columns[name] for name in names],
+                "method": self.importance_method,
+                "scale": "normalized"
+                if self.importance_method == "impurity_decrease"
+                else "native",
+                "value": values,
+            }
+        )
 
     def predict(self, batch: Batch) -> Predictions:
         if self._model is None:

@@ -28,8 +28,8 @@ class DatasetSpec:
     train_period: str
     test_period: str
     split_method: str
-    time_col: str
-    validation_start: str
+    time_col: str | None
+    validation_start: str | None
     filters: tuple[str, ...] = ()
     label_column: str | None = None
     inference_context: tuple[str, ...] = ()
@@ -37,6 +37,20 @@ class DatasetSpec:
     outcomes_through: str | None = None
     weight_column: str | None = None
     outcomes: tuple[str, ...] = ()
+    source_parameters: Mapping[str, object] = field(default_factory=dict)
+    processors: tuple["ComponentSpec", ...] = ()
+    validation_size: float | None = None
+    stratify: bool = False
+    split_seed: int = 0
+    group_column: str | None = None
+    validation_condition: str | None = None
+    availability_column: str | None = None
+    eval_filters: tuple[str, ...] = ()
+    scoring_weight_column: str | None = None
+
+    @property
+    def parameters(self) -> Mapping[str, object]:
+        return self.source_parameters
 
 
 class _Parameters(Mapping):
@@ -93,12 +107,17 @@ class TrainerSpec:
     direction: Direction
     train_filters: tuple[str, ...] = ()
     sampling: ComponentSpec | None = None
+    gap_days: int = 0
+    inner_validation_days: int = 0
+    calibration_days: int = 0
+    correction_days: int = 0
 
 
 @dataclass(frozen=True)
 class TaskOptions:
     score_on: Literal["validation", "test"] = "test"
-    outputs: Mapping[str, bool] = field(default_factory=dict)
+    outputs: Mapping[str, bool | str | dict[str, object]] = field(default_factory=dict)
+    parameters: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -141,6 +160,7 @@ class Batch:
     sample_weight: Series | None = None
     context: DataFrame | None = None
     inference_context: DataFrame | None = None
+    source_keys: Series | None = None
 
     @property
     def keys(self) -> Index:
@@ -148,7 +168,7 @@ class Batch:
 
     def __post_init__(self) -> None:
         _check_frame(self.X)
-        for name in ("y", "sample_weight", "context", "inference_context"):
+        for name in ("y", "sample_weight", "context", "inference_context", "source_keys"):
             values = getattr(self, name)
             if values is not None and not self.keys.equals(values.index):
                 raise ValueError(f"{name} must match feature keys in order")
@@ -282,6 +302,7 @@ class TaskResult:
     diagnostics: Diagnostics = field(default_factory=dict)
     selected_point: str | None = None
     model: Pipeline | None = None
+    schema_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -306,3 +327,4 @@ class RunResult:
     table: Callable[[str], DataFrame] = field(repr=False, compare=False)
     model_uri: str | None = None
     selected_point: str | None = None
+    diagnostics: Diagnostics = field(default_factory=dict)

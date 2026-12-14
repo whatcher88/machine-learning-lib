@@ -1,8 +1,10 @@
 """Check the selected interfaces, then construct the shared request records."""
 
+import inspect
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..contracts import LearnedPostprocessor
 from ..pipeline.factory import pipeline_class, problem_type
 from ..registry import Entry, ParameterError, Registry, RegistryError
 from ..types import (
@@ -13,14 +15,26 @@ from ..types import (
     TaskOptions,
     TrainerSpec,
 )
-from ._schema import Component, Dataset, Options, Template
+from ._schema import Component, Dataset, Options, Outputs, Template
 from ._yaml import Document
 
 
-def dataset_spec(root: Path, data: Dataset, problem: str) -> DatasetSpec:
+def dataset_spec(
+    root: Path, data: Dataset, problem: str, *, processors, eval_filters
+) -> DatasetSpec:
     return DatasetSpec(
         source=data.source.name,
-        uri=(root / data.source.uri).resolve(),
+        uri=(root / (data.source.uri or data.source.parameters.get("database") or ".")).resolve(),
+        source_parameters=data.source.parameters,
+        processors=processors,
+        validation_size=data.split.validation_size,
+        validation_condition=data.split.validation_condition,
+        group_column=data.split.group_column,
+        stratify=data.split.stratify,
+        split_seed=data.split.seed,
+        availability_column=data.availability_column,
+        eval_filters=tuple(eval_filters),
+        scoring_weight_column=data.scoring_weight_column,
         key=tuple(data.key),
         features=tuple(data.features),
         context=tuple(data.context or ()),
@@ -67,9 +81,74 @@ class Selection:
         return entry, ComponentSpec(item.name, params)
 
     def options(self, task: str) -> TaskOptions:
-        self.select("task", "task", task)
-        options = self.document.validate(Options, key=f"tasks.{task}")
-        return TaskOptions(score_on=options.score_on, outputs=options.outputs)
+        entry = self.select("task", "task", task)
+        key = f"tasks.{task}"
+        selected = self.document.data.get("tasks", {}).get(task, {})
+        declared = selected.get("outputs", {})
+        if isinstance(declared, dict):
+            for name in declared:
+                if name not in Outputs.model_fields:
+                    raise self.document.error(
+                        f"{key}.outputs.{name}",
+                        declared[name],
+                        f"Expected one of {sorted(Outputs.model_fields)}",
+                    )
+        options = self.document.validate(Options, key=key)
+        outputs = options.outputs.model_dump(exclude_unset=True)
+        if options.outputs.feature_importance:
+            outputs["feature_importance"] = options.outputs.feature_importance.model_dump()
+        if outputs.get("segments"):
+            raise self.document.error(
+                key + ".outputs.segments", True, "Segment reports require Milestone 2"
+            )
+        if task == "evaluate" and (
+            outputs.get("training_history") or outputs.get("feature_importance")
+        ):
+            raise self.document.error(
+                key + ".outputs", outputs, "Evaluation cannot collect fit diagnostics"
+            )
+        try:
+            params = entry.validate(options.parameters)
+        except RegistryError as exc:
+            raise self.document.error(key + ".parameters", options.parameters, str(exc)) from exc
+        return TaskOptions(score_on=options.score_on, outputs=outputs, parameters=params)
+
+    def dataset(self, root: Path, template: Template) -> DatasetSpec:
+        data = template.dataset
+        source = self.select("dataset.source.name", "source", data.source.name)
+        params = data.source.parameters
+        if source.name == "parquet" and (not data.source.uri or params):
+            raise self.document.error(
+                "dataset.source", params, "Expected a parquet URI without parameters"
+            )
+        if source.name == "frame" and (data.source.uri or params):
+            raise self.document.error(
+                "dataset.source", params, "Pass frame data through the Python API"
+            )
+        if source.name == "duckdb" and (
+            not isinstance(params.get("database"), str)
+            or not isinstance(params.get("relation"), str)
+            or params.get("read_only", True) is not True
+            or data.source.uri is not None
+            or set(params) - {"database", "relation", "read_only"}
+        ):
+            raise self.document.error(
+                "dataset.source", params, "Expected read-only DuckDB database and relation"
+            )
+        if inspect.isclass(source.symbol) and inspect.signature(source.symbol).parameters:
+            self.component("dataset.source", "source", data.source)
+        self.select("dataset.split.method", "splitter", data.split.method)
+        processors = tuple(
+            self.component(f"dataset.processors.{i}", "processor", item)[1]
+            for i, item in enumerate(data.processors or ())
+        )
+        return dataset_spec(
+            root,
+            data,
+            template.problem,
+            processors=processors,
+            eval_filters=template.trainer.filters.eval,
+        )
 
     def pipeline(self, template: Template) -> tuple[PipelineSpec, set[str]]:
         entry, estimator = self.component(
@@ -183,6 +262,14 @@ class Selection:
             else:
                 required, produced = entry.symbol.requires, entry.symbol.produces
             self._require(key, entry, required, available)
+            if template.dataset.scoring_weight_column:
+                supported = (
+                    "sample_weight" in inspect.signature(entry.symbol).parameters
+                    if entry.kind == "metric"
+                    else entry.symbol.supports_sample_weight
+                )
+                if not supported:
+                    raise self.document.error(key, entry.name, "Does not support scoring weights")
             if metric.input is not None and metric.input not in required:
                 raise self.document.error(
                     key + ".input", metric.input, f"expected {sorted(required)}"
@@ -215,17 +302,62 @@ class Selection:
             )
         sampling = None
         if template.trainer.sampling:
-            if template.dataset.weight_column:
+            entry, sampling = self.component(
+                "trainer.sampling", "sampler", template.trainer.sampling
+            )
+            if template.dataset.weight_column and not getattr(
+                entry.symbol, "supports_sample_weight", False
+            ):
                 raise self.document.error(
                     "trainer.sampling",
                     template.trainer.sampling.name,
                     "Sampling and weights require explicit alignment",
                 )
-            _, sampling = self.component("trainer.sampling", "sampler", template.trainer.sampling)
+        policy = template.trainer
+        calibration = template.pipeline.calibration
+        calibration_days = (
+            calibration.window_days if calibration else None
+        ) or policy.calibration_days
+        if (
+            calibration
+            and calibration.window_days
+            and policy.calibration_days
+            and calibration.window_days != policy.calibration_days
+        ):
+            raise self.document.error(
+                "trainer.calibration_days", calibration_days, "Conflicting windows"
+            )
+        learned = any(
+            e.kind == "postprocessor" and issubclass(e.symbol, LearnedPostprocessor)
+            for e in self.entries.values()
+        )
+        if bool(calibration) != bool(calibration_days):
+            raise self.document.error(
+                "pipeline.calibration",
+                calibration_days,
+                "Expected a calibration window and calibrator together",
+            )
+        if learned != bool(policy.correction_days):
+            raise self.document.error(
+                "trainer.correction_days",
+                policy.correction_days,
+                "Expected correction window and learned step together",
+            )
+        estimator = self.entries["pipeline.estimator.name"]
+        if policy.inner_validation_days and not estimator.capabilities.stopping:
+            raise self.document.error(
+                "trainer.inner_validation_days",
+                policy.inner_validation_days,
+                "Estimator does not support stopping",
+            )
         return tuple(metrics), TrainerSpec(
             template.trainer.seed,
             strategy.optimize,
             direction,
             tuple(template.trainer.filters.train),
             sampling,
+            gap_days=policy.gap_days,
+            inner_validation_days=policy.inner_validation_days,
+            calibration_days=calibration_days,
+            correction_days=policy.correction_days,
         )

@@ -69,9 +69,19 @@ class Entry:
 
 
 _BUILTINS = (
-    Entry("source", "parquet", builtin=True),
-    Entry("splitter", "time_based", builtin=True),
+    *(Entry("source", name, builtin=True) for name in ("parquet", "frame", "duckdb")),
+    *(
+        Entry("splitter", name, builtin=True)
+        for name in (
+            "time_based",
+            "random",
+            "stratified",
+            "grouped",
+            "preassigned",
+        )
+    ),
     Entry("task", "train", builtin=True),
+    Entry("task", "evaluate", builtin=True),
 )
 
 # A family exports its own public adapters. Keep framework imports inside adapter methods.
@@ -113,7 +123,9 @@ class Registry:
     def _collect(module, kind: str, builtin: bool):
         category = module.__name__
         for binding, symbol in vars(module).items():
-            if binding.startswith("_") or not (inspect.isclass(symbol) or inspect.isfunction(symbol)):
+            if binding.startswith("_") or not (
+                inspect.isclass(symbol) or inspect.isfunction(symbol)
+            ):
                 continue
             declaration = register.declaration(symbol)
             if declaration is None:
@@ -163,7 +175,9 @@ class Registry:
         if name not in choices:
             hint = ""
             if self.package:
-                paths = " or ".join(f"{self.package.replace('.', '/')}/{k}s/__init__.py" for k in kinds)
+                paths = " or ".join(
+                    f"{self.package.replace('.', '/')}/{k}s/__init__.py" for k in kinds
+                )
                 hint = f". Export a decorated symbol in {paths}"
             raise RegistryError(f"unknown {kind} {name!r}, available: {sorted(choices)}{hint}")
         entry = choices[name]
