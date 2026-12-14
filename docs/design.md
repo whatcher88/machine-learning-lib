@@ -719,15 +719,7 @@ from machine_learning_lib import Task, TaskContext, TaskResult
 
 class TrainTask(Task):
     def run(self, ctx: TaskContext) -> TaskResult:
-        data = ctx.training_data()
-        pipeline = ctx.new_pipeline()
-        fit = ctx.trainer.fit(
-            pipeline,
-            data.train,
-            stopping=data.stopping,
-            calibration=data.calibration,
-            correction=data.correction,
-        )
+        pipeline, fit = ctx.fit(ctx.training_data())
         scored = ctx.scoring_data(ctx.options.score_on)
         predictions = pipeline.predict(scored.X, context=scored.inference_context)
         report = ctx.evaluate(scored, predictions)
@@ -740,7 +732,7 @@ class TrainTask(Task):
 ```
 
 1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
-2. `new_pipeline()` constructs unfitted components. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. It returns per-fit diagnostics. The fitted pipeline can now serve predictions.
+2. `ctx.fit(data)` constructs a fresh pipeline, passes the partitions to the selected trainer and binds the fitted predictor for scoring. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. The context returns the fitted pipeline and diagnostics for this fit.
 3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
 
@@ -815,14 +807,15 @@ For a notebook, pass instances and keyed batches directly. The [visits example](
 ```python
 import machine_learning_lib as ml
 from machine_learning_lib.evaluation.metrics import brier_score
+from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
 
-pipeline = ml.BinaryPipeline(estimator=ml.LogisticRegression())
+pipeline = ml.BinaryPipeline(estimator=LogisticRegression())
 fit = ml.Trainer(seed=42).fit(pipeline, train=train)
 report = ml.PipelineEvaluator([brier_score]).evaluate(fit.pipeline, validation)
 print(report.metrics, report.predictions.fields)
 ```
 
-The direct caller owns partition selection and outcome maturity. The pipeline checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. The direct trainer returns a fitted copy. A managed task supplies a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
+The direct caller owns partition selection and outcome maturity. The pipeline checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. `Trainer.fit` returns a fitted copy for both direct options and a resolved policy. Use `fit_in_place` to fit the supplied pipeline explicitly. A managed task owns a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
 
 ## Registering a project and its components
 

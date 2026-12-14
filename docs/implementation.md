@@ -272,9 +272,9 @@ See the [local model guide](models.md) for the runnable interfaces and the [publ
 Agents use YAML and structured CLI commands for reproducible experiments. Developers use the [same components directly](python.md) to try a fit, write an extension or compare models in a notebook. Project registration is needed when publishing an extension for discovery and managed execution.
 
 - Let each problem pipeline accept stage instances and typed column groups. Share preprocessing, fit order and output validation with the project factory. Keep native frameworks optional and Torch networks modular.
-- Return a fitted private copy and per-fit diagnostics from the direct trainer. Keep the in-place protocol for configured trainers. Share one score implementation for metric objects, registered scalar functions and business evaluators. Preserve the public `Evaluator` contract.
+- Return a fitted private copy and per-fit diagnostics from `Trainer.fit` for both constructor styles. Offer explicit `fit_in_place` for an owned recipe. Preserve registered trainers returning diagnostics on the supplied fitted model. Share one score implementation for metric objects, registered scalar functions and business evaluators. Preserve the public `Evaluator` contract.
 - Reuse the verified archive, lock and stage codecs for explicit standalone files. Require independent trust and direct authors of custom inference stages to the managed wheel workflow.
-- Run the [CatBoost notebook](../examples/train_catboost.ipynb) and [manual comparison](../examples/compare_models.ipynb). Compare the CLI and Python fits on identical sessions in the [visits fixture](../tests/fixtures/visits/templates/visits.yaml).
+- Run the [CatBoost notebook](../examples/train_catboost.ipynb), [manual comparison](../examples/compare_models.ipynb) and [custom component handoff](../examples/project_component.ipynb). Compare the CLI and Python fits on identical sessions in the [visits fixture](../tests/fixtures/visits/templates/visits.yaml).
 
 **Exit criteria.** Discover, validate, train, inspect and replay through the CLI. The [parity tests](../tests/api/test_native_parity.py) must reproduce keyed predictions, scores and fitted behavior after reload. Run both installed-wheel suites before starting experiment work. See [the evidence](checkpoint.md#milestone-25-native-python-checks).
 

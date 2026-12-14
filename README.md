@@ -78,7 +78,9 @@ The [model guide](docs/models.md) covers feature handling, stopping metrics, hel
 
 ## Work directly in Python
 
-The [native Python guide](docs/python.md#fit-the-same-catboost-model-directly) uses `BinaryPipeline`, `Trainer` and `PipelineEvaluator` without a task or project. The [single-model notebook](examples/train_catboost.ipynb) trains, scores and reloads a CatBoost classifier. The [manual comparison](examples/compare_models.ipynb) fits two models on the same splits. Both notebooks generate their own data and use the CatBoost extra.
+The [native Python guide](docs/python.md#fit-the-same-catboost-model-directly) uses `BinaryPipeline`, `Trainer` and `PipelineEvaluator` without a task or project. The [single-model notebook](examples/train_catboost.ipynb) trains, scores and reloads a CatBoost classifier. The [manual comparison](examples/compare_models.ipynb) keeps two CatBoost depths and a forest in separate named results. Both notebooks generate synthetic data and use the CatBoost extra.
+
+The [project component notebook](examples/project_component.ipynb) uses just the core wheel. Write and register a postprocessor, change its parameters in YAML, inspect the two managed runs and replay the first one.
 
 ## Add a report to a saved run
 

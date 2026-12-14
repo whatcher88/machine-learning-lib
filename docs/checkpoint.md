@@ -75,6 +75,8 @@ Local verification covers CPU execution. GPU devices, cloud jobs, live tracking 
 
 The [agent workflow and developer examples](python.md) share a synthetic visits recipe. The [consumer comparison](component-review.md#direct-python-composition-and-managed-experiments) records why the two entry points share the same fitting and scoring code.
 
+### Initial verification at `835ceda`
+
 On December 14, 2026, the code at `835ceda` was tested on macOS arm64, Python 3.11.8, from a regular wheel installed in two separate environments. The wheel SHA-256 was `8e6bcaf9ac3b87d7b3c87de91c364209fd4244d53762c9d536ea8fcc9e9dbc20`. All 141 Python modules and the type marker matched the source, wheel and both installations byte for byte. The package layout check covers 28 documentation-and-export-only initializers.
 
 Run `PIP_NO_INDEX=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -I -W error -m pytest -q tests` on separate copies of the tests outside the checkout. See the [wheel instructions](../tests/README.md#architecture-checkpoint) and [native cases](../tests/README.md#native-python-and-cli-parity).
@@ -89,6 +91,18 @@ Run `PIP_NO_INDEX=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -I -W error 
 - **Notebooks.** Both notebooks passed format validation and ran from start to finish in fresh Jupyter kernels using the optional wheel. The [CatBoost fit](../examples/train_catboost.ipynb) learned preprocessing on 1,800 rows, sampled 963 estimator rows, selected iteration 76 and reproduced all 400 keyed validation predictions exactly after standalone reload. ROC AUC was 0.724583 and Brier score was 0.146997. The [manual loop](../examples/compare_models.ipynb) reproduced that fit, reported forest log loss 0.466168 and verified that the second fit left the first predictor unchanged.
 - **Boundaries.** The [direct API tests](../tests/api/test_native.py) cover unregistered local components, independent fits, aligned weights, positive-class order, held-out correction, multiclass and regression replay, optional checkpoints and runtime dependencies. Standalone files support built-in prediction stages with an independently trusted digest. Custom inference stages require the managed wheel path for portable reload.
 - **Lint.** Ruff 0.17.7 passed on all changed Python files and notebooks. `ruff check --isolated --select E4,E7,E9,F src tests examples` passed. The broader default rules reported 13 findings in 11 untouched files verified byte-identical to `22c54f3`.
+
+### Review checks at `f6bec97`
+
+The new wheel has SHA-256 `c02a88677c4c2d9ffe3c2b405e60771761263ee0770516ac57aad70ee0553011`. All 141 modules and the type marker matched the checkout and both installations. The [native tests](../tests/api/test_native.py) exercise cutoff edits before fitting, after fitting and after loading a saved model. Both trainer constructors leave their input recipe unfitted with `fit` and return the supplied model with `fit_in_place`. The [task tests](../tests/score/test_train.py) cover project trainers returning a fitted copy or a diagnostics mapping.
+
+All three notebooks executed in separate Jupyter kernels on the installed wheel. The [CLI workflow](../.github/workflows/offline-local.yml) also checks their Python cells in the boosting job.
+
+| Example | Observed behavior |
+|---|---|
+| [CatBoost](../examples/train_catboost.ipynb) and [cutoff edit](python.md#save-and-reload-a-standalone-file) | Changing the cutoff from 0.30 to 0.50 changed 45 of 400 labels. Saving and reloading at 0.50 changed zero labels. The probabilities stayed identical. |
+| [Named candidates](../examples/compare_models.ipynb) | CatBoost at depths four and six and a forest at depth five produced three independent reports. Their validation log losses were 0.461475, 0.463744 and 0.466168 respectively. |
+| [Python component and YAML](../examples/project_component.ipynb) | Two managed runs used the same project postprocessor and different basket sizes. Only expected units changed. Replaying the first run reproduced its scores on all 20 validation sessions. |
 
 ## Remaining ownership and acceptance criteria
 

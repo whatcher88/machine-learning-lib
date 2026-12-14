@@ -2,7 +2,7 @@
 
 For agent experiments, use the project recipe and the JSON CLI. The project owns the snapshot, split rules, effective configuration, run ID, result tables and verified model. A project author implements a [custom component](components.md#project-registry) in Python once and exports it from its category. Agents can then select that component and change its parameters in YAML.
 
-Developers can also use the same pipeline, trainer and scorer directly with keyed pandas data. This path creates no project, task, worker or result database. The [CatBoost notebook](../examples/train_catboost.ipynb) constructs the synthetic data from scratch. The [comparison notebook](../examples/compare_models.ipynb) fits CatBoost and a random forest in a manual loop.
+Developers can also use the same pipeline, trainer and scorer directly with keyed pandas data. This path creates no project, task, worker or result database. The [CatBoost notebook](../examples/train_catboost.ipynb) constructs the synthetic data from scratch. The [comparison notebook](../examples/compare_models.ipynb) names each candidate explicitly so that both CatBoost depths and a random forest retain independent results. The [project component notebook](../examples/project_component.ipynb) shows the handoff from Python to YAML using only the core wheel.
 
 ## Run a managed experiment
 
@@ -36,7 +36,7 @@ ml run visits --task evaluate --source-run-id RUN_ID --json
 
 ## Fit the same CatBoost model directly
 
-This example reads the fixture's Parquet file from the checkout root. Only the data file and the CatBoost extra are needed. Each of 17 days has 200 sessions with immediate outcomes. Keep the original session IDs on every batch.
+This example reads the fixture's Parquet file from the checkout root. Only the data file and the CatBoost extra are needed. Import estimators from their framework packages and feature transforms from `pipeline.preprocessors`. The root namespace exposes the shared contracts, pipeline types, trainer and evaluation API. Each of 17 days has 200 sessions with immediate outcomes. Keep the original session IDs on every batch.
 
 | IDs | Purpose | Managed setting |
 |---|---|---|
@@ -50,6 +50,11 @@ This example reads the fixture's Parquet file from the checkout root. Only the d
 import pandas as pd
 import machine_learning_lib as ml
 from machine_learning_lib.evaluation.metrics import binary_log_loss, brier_score, roc_auc
+from machine_learning_lib.pipeline.calibrators import Platt
+from machine_learning_lib.pipeline.estimators.catboost import CatBoostClassifier
+from machine_learning_lib.pipeline.postprocessors import Threshold
+from machine_learning_lib.pipeline.preprocessors import ConstantImputer, Imputer, RareCategories
+from machine_learning_lib.training import RandomUnderSampler
 
 rows = pd.read_parquet("tests/fixtures/visits/visits.parquet").set_index("id")
 
@@ -62,31 +67,31 @@ calibration, validation = batch(2200, 2600), batch(2600, 3000)
 
 pipeline = ml.BinaryPipeline(
     preprocessors=[
-        ml.ColumnGroup(["visits"], [ml.Imputer(strategy="median")]),
+        ml.ColumnGroup(["visits"], [Imputer(strategy="median")]),
         ml.ColumnGroup(["channel"], [
-            ml.ConstantImputer(value="unknown"),
-            ml.RareCategories(min_count=6),
+            ConstantImputer(value="unknown"),
+            RareCategories(min_count=6),
         ]),
     ],
-    estimator=ml.CatBoostClassifier(
+    estimator=CatBoostClassifier(
         iterations=150, depth=4, learning_rate=0.08, eval_metric="log_loss"
     ),
-    calibrator=ml.Platt(),
-    postprocessors=[ml.Threshold(cutoff=0.30)],
+    calibrator=Platt(),
+    postprocessors=[Threshold(cutoff=0.30)],
 )
 trainer = ml.Trainer(
-    seed=42, patience=12, sampler=ml.RandomUnderSampler(minority_to_majority=0.5)
+    seed=42, patience=12, sampler=RandomUnderSampler(minority_to_majority=0.5)
 )
 result = trainer.fit(pipeline, train=train, stopping=stopping, calibration=calibration)
-predictions = result.pipeline.predict(validation.X)
 evaluator = ml.PipelineEvaluator(
     metrics=[binary_log_loss, roc_auc, brier_score], segments=["channel"]
 )
 report = evaluator.evaluate(result.pipeline, validation)
+predictions = report.predictions
 print(result.sampling, result.best_iteration, result.duration_seconds)
 print(result.history, result.feature_importance)
 print(report.metrics, report.segments)
-pd.testing.assert_frame_equal(report.predictions.fields, predictions.fields, check_exact=True)
+print(predictions.fields.head())
 ```
 
 On this fixture the sampler keeps 642 negatives and all 321 positives. The managed score `validation/binary_log_loss` and the direct score `report.metrics["binary_log_loss"]` are both about 0.461475 on the pinned CPU environment. The [parity tests](../tests/api/test_native_parity.py) compare the keyed outputs and scores after reload. They also exercise a core-only logistic regression variant.
@@ -94,8 +99,8 @@ On this fixture the sampler keeps 642 negatives and all 321 positives. The manag
 ## Fit and evaluation contracts
 
 - `Batch(X, y, sample_weight=..., context=..., inference_context=...)` requires the same keys in the same order. Use stable unique indices across disjoint fit, stopping, calibration and optional `correction=` batches. Direct callers choose the holdouts and ensure outcome maturity. The managed planner uses the recipe to enforce time boundaries and label horizons. Keep evaluation rows separate in both cases.
-- Direct `Trainer(...).fit` fits a private copy of the unfitted pipeline. Reuse the recipe, trainer and evaluator across candidates. Every stage occurrence and sampler must support deep copying. Histories and native importance are requested by default. An unsupported table returns `None` on the result and a reason in `result.diagnostics`. Selected iterations and epochs are one-based. Models without a selected checkpoint return `None`. The duration covers the fit and requested diagnostics.
-- `Trainer(resolved_trainer_spec)` retains the existing in-place protocol for tasks and project subclasses. The returned `FitResult` implements the diagnostics dictionary interface. Pass one source of fit settings per trainer. Configured project trainers remain selected by `trainer.name`.
+- `Trainer.fit` always fits a private copy of the unfitted pipeline, including when given a resolved `TrainerSpec`. Use `result.pipeline` to predict. Reuse the recipe, trainer and evaluator across candidates. Every stage occurrence and sampler must support deep copying. Trainers built from direct options request histories and native importance by default. With a resolved policy, the caller selects diagnostics. An unsupported table returns `None` on the result and a reason in `result.diagnostics`. Selected iterations and epochs are one-based. Models without a selected checkpoint return `None`. The duration covers the fit and requested diagnostics.
+- **Migrating in-place calls.** If you previously called `Trainer(spec).fit(model, train)` and then predicted on `model`, use `result = trainer.fit(model, train)` followed by `result.pipeline.predict(X)`. To fit a fresh object in place exactly once, call `trainer.fit_in_place(model, train)`. Both methods return a `FitResult` with the diagnostics mapping interface. The managed task owns a fresh pipeline and uses the explicit in-place path. A project trainer selected by `trainer.name` may return a `FitResult` or fit the supplied model and return diagnostics.
 - `BinaryPipeline` accepts `classes` and `positive_class`. `Threshold` uses the fitted positive label at or above the cutoff. `MulticlassPipeline(classes=[...], estimator=...)` preserves the requested column order in `predictions.probabilities`. `RegressionPipeline(units="items", estimator=...)` exposes `predictions.value`. Use [column groups](models.md#prepare-mixed-features) for all three. Encode categories for scikit-learn and keep strings for native categorical adapters.
 - `PipelineEvaluator` predicts once per call. Segments use those same predictions. Supply a column list or a map such as `{"Visits": {"low": "visits < 3", "high": "visits >= 3"}}`. The result exposes `metrics`, `segments`, `predictions`, `tables`, `counts` and `undefined`. Inspect status and reason for a sparse slice. Scoring weights come from the evaluation batch. `threshold=` on `evaluate` replays an operating point for `recall_at_1pct_fpr`. It leaves the pipeline's decision cutoff unchanged.
 - For grouped calibration or a context-dependent step, declare `inference_context=["region"]` on the pipeline and provide those columns in `Batch.inference_context` or `predict(X, context=...)`. Keep observed outcomes in the target or evaluation context. A learned postprocessor such as `UnitBias` requires its own correction batch.
@@ -115,6 +120,19 @@ print(errors.metrics)
 
 The existing `ml.Evaluator` remains the base class for a business evaluator with `evaluate(batch, predictions) -> Report`. Its instances can be passed alongside scalar metrics in `PipelineEvaluator`. Local objects need no decorator, import package or project catalog. To expose one to an agent, follow the [project registration rules](components.md#project-registry).
 
+## Expose a component to agents
+
+The [project component notebook](../examples/project_component.ipynb) creates a temporary project with a Python class in `src/visits_ml/postprocessors/expected_units.py`. The author decorates it with `@register.postprocessor("expected_units")` and exports it from `postprocessors/__init__.py`. The project declares `components.package: visits_ml`. An agent can now run `ml components --kind postprocessor --json` and select it in YAML.
+
+```yaml
+pipeline:
+  postprocessors:
+    - name: expected_units
+      parameters: {units_per_sale: 2.0}
+```
+
+Changing only `units_per_sale` changes expected units and preserves classifier probabilities. Inspect the saved predictions for both run IDs to verify the change. Replaying the first run uses its original configuration and retained project wheel.
+
 ## Save and reload a standalone file
 
 ```python
@@ -126,6 +144,19 @@ restored = ml.load_pipeline(path, trusted_sha256=digest)
 pd.testing.assert_frame_equal(
     predictions.fields, restored.predict(validation.X).fields, check_exact=True
 )
+```
+
+For a direct recipe, parameter edits before fitting belong to the next fit. A decision cutoff can also change after fitting because the threshold uses no training data. Supply a fresh recipe and fit again when changing a learned transformation or estimator.
+
+```python
+result.pipeline.postprocessors[0].cutoff = 0.50
+updated = result.pipeline.predict(validation.X)
+pd.testing.assert_series_equal(updated.probability, predictions.probability)
+assert updated.fields.label.eq(updated.probability.ge(0.50)).all()
+
+tuned_path = Path("visits-cutoff-050.tar.gz")
+tuned = ml.load_pipeline(tuned_path, trusted_sha256=result.pipeline.save(tuned_path))
+pd.testing.assert_frame_equal(updated.fields, tuned.predict(validation.X).fields, check_exact=True)
 ```
 
 `ml.save_pipeline(result.pipeline, path)` is equivalent. Keep the returned SHA-256 in an independent trusted record. A checksum computed from an incoming file does not establish its origin. Loading checks the trusted digest, archive manifest, active runtime, class identities, schema and serializer versions before returning the fitted pipeline. Only load models from a trusted producer. Some codecs deserialize Python objects.
