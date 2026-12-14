@@ -1,9 +1,11 @@
 """Shared fit and prediction lifecycle for every problem and estimator family."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import asdict, replace
-from typing import ClassVar
+from os import PathLike
+from typing import ClassVar, Self, overload
 
 import numpy as np
 from pandas import DataFrame, Series
@@ -46,13 +48,42 @@ class BasePipeline(ABC):
 
     def __init__(
         self,
-        spec: PipelineSpec,
+        spec: PipelineSpec | None = None,
         *,
-        preprocessors: tuple[ColumnGroup, ...],
         estimator: Estimator,
-        calibrator: Calibrator | None,
-        postprocessors: tuple[Postprocessor, ...],
+        preprocessors: Sequence[ColumnGroup] = (),
+        calibrator: Calibrator | None = None,
+        postprocessors: Sequence[Postprocessor] = (),
+        classes: Sequence[int | str] = (),
+        positive_class: int | str | None = None,
+        units: str | None = None,
+        scale: str = "original",
+        inference_context: Sequence[str] = (),
     ):
+        """Compose stage instances, or accept a resolved recipe from the factory."""
+        preprocessors = tuple(preprocessors)
+        postprocessors = tuple(postprocessors)
+        if spec is None:
+            from .composition import describe
+
+            if not all(isinstance(group, ColumnGroup) for group in preprocessors):
+                raise TypeError("Expected ColumnGroup instances")
+            spec = describe(
+                self.problem, estimator, preprocessors, calibrator, postprocessors,
+                classes=classes, positive_class=positive_class, units=units, scale=scale,
+                inference_context=inference_context,
+            )
+            self.check_estimator(
+                estimator.capabilities, calibration=type(calibrator) if calibrator is not None else False
+            )
+            # Snapshot each occurrence separately, including a step reused in two groups.
+            preprocessors = tuple(
+                ColumnGroup(group.columns, [deepcopy(step) for step in group.steps])
+                for group in preprocessors
+            )
+            estimator = deepcopy(estimator)
+            calibrator = deepcopy(calibrator)
+            postprocessors = tuple(deepcopy(step) for step in postprocessors)
         self.spec = spec
         self.preprocessors = preprocessors
         self._columns = ColumnTransformer(
@@ -88,6 +119,12 @@ class BasePipeline(ABC):
                 raise ValueError(f"Postprocessor would overwrite fields: {sorted(duplicates)}")
             fields.update(step.produces)
         self.fields = tuple(sorted(fields))
+
+    def fresh(self) -> Self:
+        """Copy an unfitted recipe without sharing mutable stages between fits."""
+        if self.output_schema is not None:
+            raise RuntimeError("Expected a fresh pipeline for each fit")
+        return deepcopy(self, {id(self.spec): self.spec})
 
     @property
     def input_schema(self) -> FeatureSchema:
@@ -167,6 +204,8 @@ class BasePipeline(ABC):
             self.spec.scale,
             self.calibrator is not None,
         )
+        for step in self.postprocessors:
+            step.bind_output(output)
         if calibration is not None:
             if not set(calibration.y) <= set(output.classes):
                 raise ValueError("Unexpected calibration classes")
@@ -266,10 +305,22 @@ class BasePipeline(ABC):
     # Compatibility with the original fitted-pipeline protocol.
     predict_all = predict
 
-    def save(self, writer: ModelWriter) -> None:
+    @overload
+    def save(self, writer: ModelWriter) -> None: ...
+
+    @overload
+    def save(self, writer: str | PathLike[str]) -> str: ...
+
+    def save(self, writer: ModelWriter | str | PathLike[str]) -> str | None:
+        """Write codec state to a writer, or a standalone archive to a path and return its SHA-256."""
         from .state import save_pipeline
 
+        if isinstance(writer, (str, PathLike)):
+            from .standalone import save_pipeline as save_archive
+
+            return save_archive(self, writer)
         save_pipeline(self, writer)
+        return None
 
 
 def _target(batch: Batch) -> Series:

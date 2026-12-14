@@ -56,6 +56,8 @@ class LightGBMEstimator(BoostingEstimator):
             valid_names=list(datasets),
             callbacks=callbacks,
         )
+        if context.stopping is not None:
+            self.best_iteration = model.best_iteration
         return model, history
 
     def _predict(self, X):

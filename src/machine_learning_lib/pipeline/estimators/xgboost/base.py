@@ -56,6 +56,8 @@ class XGBoostEstimator(BoostingEstimator):
             callbacks=callbacks,
             verbose_eval=False,
         )
+        if context.stopping is not None:
+            self.best_iteration = model.best_iteration + 1
         return model, history
 
     def _predict(self, X):

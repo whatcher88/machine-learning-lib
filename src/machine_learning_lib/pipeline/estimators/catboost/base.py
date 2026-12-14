@@ -55,6 +55,8 @@ class CatBoostEstimator(BoostingEstimator):
             early_stopping_rounds=None if stopping is None else context.patience,
         )
         history = model.get_evals_result()
+        if context.stopping is not None:
+            self.best_iteration = model.get_best_iteration() + 1
         return model, {
             "train" if split == "learn" else "stopping": scores for split, scores in history.items()
         }

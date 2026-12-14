@@ -6,7 +6,7 @@ from typing import ClassVar, Self
 
 from pandas import DataFrame, Series
 
-from ..types import ModelReader, ModelWriter, Predictions
+from ..types import ModelReader, ModelWriter, Predictions, PredictionSchema
 
 
 class FittedStage(ABC):
@@ -51,6 +51,9 @@ class Postprocessor(ABC):
     context_fields: ClassVar[tuple[str, ...]] = ()
     requires: ClassVar[set[str]]
     produces: ClassVar[set[str]]
+
+    def bind_output(self, schema: PredictionSchema) -> None:
+        """Receive the fitted class axis and target metadata on fit and restore."""
 
     @abstractmethod
     def transform(self, predictions: Predictions, context: DataFrame | None) -> Predictions: ...

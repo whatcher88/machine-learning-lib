@@ -67,4 +67,5 @@ jobs:
         run: |
           cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
-          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py
+          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py \
+            tests/api/test_native.py tests/api/test_native_parity.py

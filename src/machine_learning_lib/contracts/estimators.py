@@ -20,6 +20,8 @@ from ..types import (
 
 class Estimator(ABC):
     capabilities: ClassVar[Capabilities]
+    # One-based index into training history when a held-out checkpoint was selected.
+    best_iteration: int | None = None
 
     @classmethod
     def validate_parameters(cls, problem: str, parameters: Mapping[str, object]) -> None:

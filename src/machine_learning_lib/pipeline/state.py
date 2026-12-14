@@ -236,6 +236,8 @@ def restore_schema(model, state):
         ):
             raise ValueError("Archive positive class disagrees with legacy estimator")
         model.estimator.check_schema(model.input_schema, model.output_schema)
+        for step in model.postprocessors:
+            step.bind_output(model.output_schema)
         return
     schema = state["schema"]
     raw, output = schema["inputs"], schema["outputs"]
@@ -260,3 +262,5 @@ def restore_schema(model, state):
     ):
         raise ValueError("Inconsistent pipeline schema")
     model.estimator.check_schema(model.input_schema, model.output_schema)
+    for step in model.postprocessors:
+        step.bind_output(model.output_schema)

@@ -1,0 +1,3 @@
+project_name: visits
+profiles:
+  local: {backend: local}

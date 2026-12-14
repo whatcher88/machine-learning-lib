@@ -18,11 +18,6 @@ def _score(ctx: TaskContext, predictor, *, fit=None) -> TaskResult:
     for name in ("segments", "operating_points"):
         if name in tables:
             tables[name] = tables[name].assign(split=split, point_id="train", fold=0)
-    if "segments" in tables and "unit" in tables["segments"] and predictor.output_schema.units:
-        unit = predictor.output_schema.units
-        tables["segments"]["unit"] = tables["segments"]["unit"].replace(
-            {"target": unit, "target_squared": f"{unit}²"}
-        )
     diagnostics = {"counts": dict(report.counts), "undefined": dict(report.undefined)}
     if fit is not None:
         diagnostics["model_card"] = {

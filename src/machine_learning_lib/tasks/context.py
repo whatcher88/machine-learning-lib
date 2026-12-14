@@ -4,7 +4,7 @@ from functools import cached_property
 
 import pandas as pd
 
-from ..evaluation import evaluate
+from ..evaluation.pipeline import score_predictions
 from ..training import Trainer
 
 
@@ -56,14 +56,12 @@ class LocalTaskContext:
 
     def evaluate(self, batch, predictions):
         schema = (self.predictor or self._pipeline).output_schema
-        if schema.classes and not batch.y.isin(schema.classes).all():
-            raise ValueError("Scored labels must be present in the fitted model's classes")
-        report = evaluate(
+        report = score_predictions(
+            schema,
             batch,
             predictions,
             self.request.evaluation,
             registry=self.project.registry,
-            positive_class=schema.positive_class,
             segments=self.request.segments if self.options.outputs.get("segments") else None,
             **self._frozen_scoring,
         )
