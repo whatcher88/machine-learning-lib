@@ -19,12 +19,25 @@ TASKS = """  validation_curves:
     cv: cross_validation
     min_features: 1
     step: 1
+  learning_curves:
+    cv: cross_validation
+    fractions: [0.5, 1.0]
+    report_at: 1.0
+  time_learning_curves:
+    cv: cross_validation
+    window_days: [1, 3]
+    report_at: 3
 """
 
 
 def test_search_results_roundtrip_and_share_cv_scoring_identity(mixed, context, run, tmp_path):
     mixed(TASKS)
-    tasks = {"validation_curves": "curve", "feature_selection": "selection"}
+    tasks = {
+        "validation_curves": "curve",
+        "feature_selection": "selection",
+        "learning_curves": "curve",
+        "time_learning_curves": "curve",
+    }
     if find_spec("optuna"):
         tasks["tune"] = "trials"
     ctx = context("cross_validation")
@@ -99,3 +112,62 @@ tasks:
     assert result.metrics == expected["metrics"]
     assert result.selected_point == expected["selected_point"]
     assert asdict(result.headline) == {**expected["headline"], "comparability_key": None}
+
+
+def test_typed_project_task_uses_same_option_hook(project, context, run):
+    import pytest
+
+    from machine_learning_lib.config import ConfigError
+
+    package = project.root / "src" / "example_ml" / "tasks"
+    package.mkdir()
+    (package / "__init__.py").write_text("from .count import Count\n")
+    (package / "count.py").write_text("""
+from pydantic import PositiveInt
+
+from machine_learning_lib import Task, TaskResult, register
+from machine_learning_lib.tasks.experiments import TaskSettings
+
+
+class CountOptions(TaskSettings):
+    minimum_rows: PositiveInt
+
+
+@register.task("count")
+class Count(Task):
+    options_schema = CountOptions
+
+    def run(self, ctx):
+        rows = len(ctx.training_data().train.keys)
+        return TaskResult({"enough": float(rows >= ctx.options.parameters["minimum_rows"])})
+""")
+    path = project.templates / "experiment.yaml"
+    path.write_text("""extends: base.yaml
+model_name: experiment
+profile: local
+tasks:
+  count:
+    minimum_rows: 5
+""")
+    ctx = context("count")
+    assert ctx.options.parameters == {"minimum_rows": 5}
+    assert run(ctx).metrics == {"enough": 1.0}
+    path.write_text(path.read_text().replace("minimum_rows: 5", "minimum_rows: 0"))
+    with pytest.raises(ConfigError, match="tasks.count.minimum_rows"):
+        project.resolve("experiment", task="count")
+
+
+def test_missing_optuna_only_blocks_tune(mixed, project, monkeypatch):
+    import pytest
+
+    from machine_learning_lib.config import ConfigError
+    from machine_learning_lib.registry import catalog
+
+    mixed(TASKS)
+    monkeypatch.setattr(
+        catalog, "find_spec", lambda name: None if name == "optuna" else find_spec(name)
+    )
+    assert "tune" in {item.name for item in project.registry.components("task")}
+    assert project.resolve("experiment", task="validation_curves").options.parameters["folds"] == 2
+    with pytest.raises(ConfigError, match="requires missing dependency 'optuna'"):
+        project.resolve("experiment", task="tune")

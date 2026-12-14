@@ -50,6 +50,17 @@ class LocalTaskContext:
             raise RuntimeError("Frozen evaluation cannot access training data")
         return self._dataset.training_data()
 
+    def diagnostic_features(self):
+        """Only the distribution diagnostic may compare populations without a fitted model."""
+        if self.request.task != "adversarial_validation" or self.predictor is not None:
+            raise RuntimeError("Population features require a distribution diagnostic")
+        data = self.training_data()
+        batches = (data.train, data.stopping, data.calibration, data.correction, data.validation)
+        train = pd.concat(
+            [batch.X for batch in batches if batch is not None], verify_integrity=True
+        )
+        return train, self._dataset.scoring_data("test").X
+
     def for_point(self, request, *, required_diagnostics=frozenset()):
         """Bind an independent candidate to the same frozen folds and test batch."""
         if self.predictor is not None:

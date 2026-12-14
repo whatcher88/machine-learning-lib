@@ -78,3 +78,11 @@ def test_real_history_and_importance_scopes(mixed, context, run, history, import
     assert set(result.tables["training_history"].split) == {"train", "stopping"}
     assert set(result.tables["predictions"].point_id) == {result.selected_point}
     assert set(result.tables["segments"].point_id) == {result.selected_point}
+
+
+def test_only_the_split_settings_are_borrowed(mixed, project):
+    path = mixed(GRID)
+    path.write_text(path.read_text().replace("training_history: all", "training_history: typo"))
+    options = project.resolve("experiment", task="validation_curves").options
+    assert options.parameters["folds"] == 2
+    assert options.outputs == {"segments": True}

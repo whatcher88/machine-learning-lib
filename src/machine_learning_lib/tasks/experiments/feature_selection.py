@@ -73,6 +73,7 @@ def _native(point: FittedPoint, features):
         if (
             not isinstance(frame, pd.DataFrame)
             or not {"feature", "source_feature", "method", "scale", "value"} <= set(frame)
+            or frame[["method", "scale", "value"]].isna().any().any()
             or not frame.feature.is_unique
             or dict(zip(frame.feature, frame.source_feature)) != dict(schema.source_columns)
             or set(frame.source_feature) != set(features)
@@ -113,6 +114,8 @@ class FeatureSelectionTask(Task):
         params = ctx.options.parameters
         minimum = params["min_features"]
         features = ctx.request.dataset.features
+        if not 1 <= minimum <= len(features) or params["step"] < 1:
+            raise ValueError("Expected a valid feature count and positive elimination step")
         estimator = ctx.project.registry.lookup(
             "estimator", ctx.request.pipeline.estimator.name, problem=ctx.request.problem
         )

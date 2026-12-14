@@ -23,7 +23,8 @@ def parameter_point(ctx: LocalTaskContext, updates: dict) -> LocalTaskContext:
 
 
 class Search:
-    def __init__(self, ctx: LocalTaskContext):
+    def __init__(self, ctx: LocalTaskContext, *, report_point: str | None = None):
+        self.report_point = report_point
         self.ctx = ctx
         policy = ctx.request.trainer
         definitions = metric_definitions(ctx.request.evaluation, ctx.project.registry)
@@ -58,7 +59,11 @@ class Search:
         )
         self.folds.extend(fold.validation_row(point_id) for fold in point.folds)
         # Strict comparison preserves the first point on an exact tie.
-        if self.best is None or self._key(point) < self._key(self.best):
+        if self.report_point is not None:
+            choose = point_id == self.report_point
+        else:
+            choose = self.best is None or self._key(point) < self._key(self.best)
+        if choose:
             if self.best is not None:
                 self._discard(self.best)
             self.best = point

@@ -9,7 +9,11 @@ from machine_learning_lib.config._resolve import Selection
 from machine_learning_lib.data import load_dataset
 from machine_learning_lib.registry import catalog
 from machine_learning_lib.tasks import LocalTaskContext
-from machine_learning_lib.tasks.experiments import resolve_experiment_options
+from machine_learning_lib.tasks.experiments import (
+    experiment_dataset,
+    resolve_experiment_options,
+    uses_task_settings,
+)
 
 
 @pytest.fixture
@@ -21,8 +25,8 @@ def project(example_project, monkeypatch):
     original = Selection.options
 
     def options(self, task, *, segments=None):
-        if task in {"validation_curves", "tune", "feature_selection"}:
-            entry = self.select("task", "task", task)
+        entry = self.select("task", "task", task)
+        if uses_task_settings(entry):
             return resolve_experiment_options(self.document, entry, self.registry)
         return original(self, task, segments=segments)
 
@@ -41,9 +45,12 @@ def context(project):
         request = project.resolve(model, task=task)
         policy = request.trainer
         dataset = load_dataset(
-            request.dataset,
+            experiment_dataset(request),
             registry=project.registry,
-            cv=request.options.parameters,
+            cv=request.options.parameters
+            if task == "cross_validation"
+            or request.options.parameters.get("cv") == "cross_validation"
+            else None,
             train_filters=policy.train_filters,
             gap_days=policy.gap_days,
             inner_validation_days=policy.inner_validation_days,
