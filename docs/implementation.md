@@ -55,10 +55,9 @@ Keep the [prediction stages](design.md#what-belongs-in-the-pipeline) together. T
 
 ```text
 src/machine_learning_lib/pipeline/
-  base.py                       # Shared fit, transform and predict lifecycle
-  binary.py                     # Positive class and two-class target
-  multiclass.py                 # Ordered class axis
-  regression.py                 # Finite numeric target
+  base.py                       # One Pipeline for Python, YAML and archive reload
+  problems.py                   # Target rules, class order, positive class and units
+  binary.py, multiclass.py, regression.py   # Earlier constructor names
   columns.py                    # Fit groups, validate schemas, preserve lineage
   preprocessors/                # Imputation, scaling, rare levels and encoding
   estimators/
@@ -81,7 +80,7 @@ src/machine_learning_lib/pipeline/
       networks/                 # Composed torch.nn.Module classes
   calibrators/platt.py
   postprocessors/unit_bias.py
-  factory.py                    # Problem selection and project catalog binding
+  factory.py                    # Resolve the problem and stages for the same Pipeline
   state.py                      # Stage state, identities, schemas and legacy reload
 ```
 

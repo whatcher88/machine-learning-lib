@@ -80,7 +80,7 @@ jobs:
           import sys
           from pathlib import Path
 
-          for name in ("compare_models", "train_catboost", "project_component"):
+          for name in ("pipeline_problems", "compare_models", "train_catboost", "project_component"):
               path = Path(sys.argv[1]) / f"{name}.ipynb"
               print(f"Checking {path.name}", flush=True)
               scope = {"__name__": "__main__"}

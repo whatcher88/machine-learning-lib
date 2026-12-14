@@ -4,7 +4,7 @@ The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md
 
 ## Shared decisions
 
-- **Composition.** Every `BasePipeline` owns a column transformer, one estimator, an optional calibrator and ordered postprocessors. With no groups, the column transformer passes features through and still checks the input schema. Every fit gets fresh instances and independent parameter values.
+- **Composition.** Every `Pipeline` owns a column transformer, one estimator, an optional calibrator and ordered postprocessors. With no groups, the column transformer passes features through and still checks the input schema. Every fit gets fresh instances and independent parameter values.
 - **Problem.** The requested problem selects a thin subclass. It defines acceptable targets, class semantics and required outputs. Estimators declare capabilities. The trainer and persistence code share the same pipeline interface across model families.
 - **Availability.** A dataset declares features, evaluation context, prediction-time context and outcomes. A label expression can compare an outcome with a known predictor. When outcomes are unspecified, every column in the label expression is treated as an outcome. A postprocessor receives only its declared prediction-time fields. A learned correction can name a separate observed outcome for fitting.
 - **Fit order.** Reserve disjoint stopping, calibration and correction rows. Fit transforms on the remaining training fold. Apply trainer filters and sampling to estimator rows only. Transform stopping rows using frozen state. Fit calibration on held-out scores, then correction on a separate batch. Validation and test never fit a stage.
@@ -103,6 +103,14 @@ All three notebooks executed in separate Jupyter kernels on the installed wheel.
 | [CatBoost](../examples/train_catboost.ipynb) and [cutoff edit](python.md#save-and-reload-a-standalone-file) | Changing the cutoff from 0.30 to 0.50 changed 45 of 400 labels. Saving and reloading at 0.50 changed zero labels. The probabilities stayed identical. |
 | [Named candidates](../examples/compare_models.ipynb) | CatBoost at depths four and six and a forest at depth five produced three independent reports. Their validation log losses were 0.461475, 0.463744 and 0.466168 respectively. |
 | [Python component and YAML](../examples/project_component.ipynb) | Two managed runs used the same project postprocessor and different basket sizes. Only expected units changed. Replaying the first run reproduced its scores on all 20 validation sessions. |
+
+### One pipeline for all three problems
+
+The installed Python 3.11 wheel has SHA-256 `0562a07af4f9bfa4ac2790f4e57b18e950236b70aa8f0e2c003e19b8a63943d4`. All 142 Python modules and the type marker matched both the core and optional installations. The focused core checks passed 110 tests and skipped five optional model cases.
+
+- The [three-problem notebook](../examples/pipeline_problems.ipynb) ran in a core-only kernel. A shared feature recipe and classifier produced a named positive-class probability and an ordered three-class matrix. The regressor returned expected items for the same held-out sessions.
+- The [native tests](../tests/api/test_native.py) check that the trainer fits the pipeline's one calibrator on all held-out keys after undersampling. They also check the legacy constructors, duplicate arguments and conflicting positive labels. The [task tests](../tests/score/test_train.py) cover both project trainer signatures.
+- A separate format check used three models saved by the wheel at `b2b0614`. After verifying each archive digest, the new pipeline codec reproduced every prediction exactly for a binary model with positive class `0`, a three-class forest with a nonalphabetical class order and a linear regressor with units. The public standalone loader correctly rejected the changed installation. Production reload still requires the runtime pinned by the archive.
 
 ## Remaining ownership and acceptance criteria
 

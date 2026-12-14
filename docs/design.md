@@ -695,7 +695,7 @@ This extends Fortify’s existing fit-before-sampling behavior by moving the tra
 
 **Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
 
-The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipeline`. Their shared `BasePipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
+One `Pipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Compose it with a [problem definition](python.md#choose-a-problem). `BinaryClassification`, `MulticlassClassification` and `Regression` validate targets and define the required estimator output. YAML selects the same definitions through `problem` and `dataset.label`. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
 
 | Stage | Input and output | Current checkpoint |
 |---|---|---|
@@ -708,7 +708,7 @@ Call `predictions = model.predict(X, context=context)` once. Select `predictions
 
 The library owns the outer pipeline. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
 
-The trainer controls which rows each stage may fit on. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
+The trainer controls which rows each stage may fit on. Supply `train_data` for fitting and optional `stopping_data` for checkpoint selection. A pipeline with `calibrator=Platt()` learns that one mapping on `calibration_data`. A learned postprocessor fits on a separate `correction_data` batch. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
 
 ### What a training task runs
 
@@ -809,8 +809,11 @@ import machine_learning_lib as ml
 from machine_learning_lib.evaluation.metrics import brier_score
 from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
 
-pipeline = ml.BinaryPipeline(estimator=LogisticRegression())
-fit = ml.Trainer(seed=42).fit(pipeline, train=train)
+pipeline = ml.Pipeline(
+    problem=ml.BinaryClassification(positive_class=1),
+    estimator=LogisticRegression(),
+)
+fit = ml.Trainer(seed=42).fit(pipeline, train_data=train_data)
 report = ml.PipelineEvaluator([brier_score]).evaluate(fit.pipeline, validation)
 print(report.metrics, report.predictions.fields)
 ```

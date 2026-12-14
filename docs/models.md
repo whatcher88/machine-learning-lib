@@ -1,6 +1,6 @@
 # Local models and reports
 
-Choose the problem in the recipe. The same `BasePipeline` fits preprocessing on the training fold, passes the transformed rows to one estimator, then applies optional calibration and ordered postprocessors. The problem defines the output contract. Use `predict(X, context=...)` for every model.
+Choose the problem in the recipe. The same [`Pipeline`](python.md#choose-a-problem) fits preprocessing on the training fold, passes the transformed rows to one estimator, then applies optional calibration and ordered postprocessors. The problem defines the output contract. Use `predict(X, context=...)` for every model.
 
 | Problem | Label | Prediction |
 |---|---|---|

@@ -60,7 +60,7 @@ request = project.resolve("example.regression")
 dataset = load_dataset(request.dataset)
 model = project.build_pipeline(request)
 trainer = Trainer(request.trainer, registry=project.registry)
-fit = trainer.fit(model, dataset.training_data().train)
+fit = trainer.fit(model, train_data=dataset.training_data().train)
 test = dataset.scoring_data("test")
 predictions = fit.pipeline.predict(test.X, context=test.inference_context)
 ```
@@ -195,7 +195,7 @@ The resolved plan records the selected class and name. For problem-specific para
 
 The `Evaluator` extension keeps its original signature. Pass instances to [`PipelineEvaluator`](python.md#use-a-local-component) to score a fitted predictor on a batch. A direct trainer fits a private copy of the recipe. A configured trainer receives a fresh pipeline from the task and fits it in place.
 
-To customize fitting, export a `@register.trainer("weighted_fit")` class from the project's `trainers` package. Select it with `trainer.name: weighted_fit` in addition to the usual seed and strategy. It receives the resolved `TrainerSpec` plus `registry` and `diagnostics` keyword arguments. Subclass [Trainer](../src/machine_learning_lib/training/trainer.py) to retain the shared fitting order. Return the `FitResult` from `super().fit(...)` to use a fresh copy or `super().fit_in_place(...)` to fit the supplied pipeline. The managed task binds the returned predictor for scoring. Older project trainers returning a diagnostics mapping must fit the supplied pipeline in place. Omitting the name selects the built-in trainer. [Task tests](../tests/score/test_train.py) check that frozen evaluation never constructs a trainer.
+To customize fitting, export a `@register.trainer("weighted_fit")` class from the project's `trainers` package. Select it with `trainer.name: weighted_fit` in addition to the usual seed and strategy. It receives the resolved `TrainerSpec` plus `registry` and `diagnostics` keyword arguments. Subclass [Trainer](../src/machine_learning_lib/training/trainer.py) to retain the shared fitting order. Use `fit(self, pipeline, train_data, *, stopping_data=None, calibration_data=None, correction_data=None)`. Registered trainers using the original batch names remain supported. Return the `FitResult` from `super().fit(...)` to use a fresh copy or `super().fit_in_place(...)` to fit the supplied pipeline. The managed task binds the returned predictor for scoring. Older project trainers returning a diagnostics mapping must fit the supplied pipeline in place. Omitting the name selects the built-in trainer. [Task tests](../tests/score/test_train.py) check that frozen evaluation never constructs a trainer.
 
 Custom stateful components follow the same reader/writer contract as the estimator, either directly or through an adapter. Store fitted parameters, class identity, format version and required runtime dependencies. Do not serialize an open connection, tracker, training dataset or temporary path. On reload, resolve project functions and classes from the [bundled consumer wheel](design.md#serving-a-model-with-custom-components) installed in the prepared runtime. Record the Python import path separately from the wheel distribution name, version and SHA-256. Require both the recorded implementation and the matching fitted state. A short name or version alone cannot identify the training code.
 
