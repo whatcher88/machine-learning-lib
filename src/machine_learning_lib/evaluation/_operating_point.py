@@ -39,7 +39,7 @@ def measure(y, p, weights, threshold):
     elif not positive and not negative:
         reason = "zero total weight"
     elif actions is None:
-        reason = "no negatives"
+        reason = "unavailable threshold" if negative else "no negatives"
     elif not positive:
         reason = "no positives"
     return {
@@ -56,8 +56,13 @@ def measure(y, p, weights, threshold):
             if actions is not None and (negative or positive) else None
         ),
         "missed_value": float(weights[y & ~actions].sum()) if actions is not None else None,
-        "fpr_reason": None if negative else "no negatives",
-        "achieved_fpr": float(weights[~y & actions].sum() / negative) if negative else None,
+        "fpr_reason": (
+            "no negatives" if not negative else "unavailable threshold" if actions is None else None
+        ),
+        "achieved_fpr": (
+            float(weights[~y & actions].sum() / negative)
+            if negative and actions is not None else None
+        ),
         "recall": float(weights[y & actions].sum() / positive) if reason is None else None,
         "status": "undefined" if reason else "ok",
         "reason": reason,

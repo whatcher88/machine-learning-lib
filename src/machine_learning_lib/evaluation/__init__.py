@@ -2,6 +2,7 @@
 
 import inspect
 from math import isfinite
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -118,8 +119,14 @@ def evaluate(
     registry: Registry | None = None,
     positive_class: int | str | None = None,
     segments: Segments = None,
+    threshold=SELECT,
 ) -> Report:
+    """Score once. Omit threshold to select it, or replay a saved value (None if unavailable)."""
     predictions.check_keys(batch)
+    if threshold is not SELECT and threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(threshold, Real) or not isfinite(threshold):
+            raise ValueError("Expected a finite numeric threshold or None")
+        threshold = float(threshold)
     if batch.y is None or batch.y.empty or batch.y.isna().any():
         raise ValueError("Evaluation requires a target on every scored row")
     weights = batch.sample_weight
@@ -132,13 +139,12 @@ def evaluate(
     ):
         raise ValueError("Expected finite nonnegative scoring weights with positive total")
     registry = registry or Registry()
-    overall = _score(batch, predictions, metrics, registry, positive_class)
+    overall = _score(batch, predictions, metrics, registry, positive_class, threshold)
     if segments is None:
         return overall
     if "segments" in overall.tables:
         raise ValueError("Duplicate evaluation output segments")
     definitions = metric_definitions(metrics, registry)
-    threshold = None
     if any("policy" in definition for definition in definitions.values()):
         threshold = overall.tables["operating_points"].at[0, "threshold"]
 
