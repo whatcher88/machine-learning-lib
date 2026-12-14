@@ -28,6 +28,8 @@ def group_rows(keys: pd.Index, fields: tuple[str, ...], context: pd.DataFrame | 
         ):
             raise ValueError("Expected a string, boolean or finite numeric group")
         result[key] = rows
+    if sum(map(len, result.values())) != len(keys):
+        raise ValueError("Expected one routing group per row")
     return result
 
 

@@ -171,3 +171,35 @@ def test_calibration_policy_must_match_saved_state(memory_files):
     stage.save(memory_files)
     with pytest.raises(ValueError, match="Calibration policy"):
         Platt("by_dimension", "region").restore(memory_files)
+
+
+def test_grouped_and_global_brier_on_same_validation_rows_after_sampling(synthetic_registry):
+    train = batch("fit", [-5, -4, -3, -2, -1, 1], [0, 0, 0, 0, 0, 1])
+    calibration = batch(
+        "cal", [-1, -1, 1, 1] * 2 + [0], [0, 0, 1, 1, 1, 1, 0, 0, 0],
+        ["a"] * 4 + ["b"] * 4 + [None],
+    )
+    validation = batch("later", [1, -1, 1, -1], [1, 1, 0, 0], ["a", "b", "b", "a"])
+    trainer = Trainer(replace(POLICY, sampling=ComponentSpec("random_under")))
+    errors = {}
+    for name, settings in {"grouped": GROUPED.calibration, "global": ComponentSpec("platt")}.items():
+        model = build_pipeline(replace(GROUPED, calibration=settings), registry=synthetic_registry)
+        trainer.fit(model, train, calibration=calibration)
+        assert len(model.estimator.training_keys) == 2
+        support = model.calibrator.state["global"]
+        assert (support["positives"], support["negatives"]) == (4, 5)
+        result = model.predict(validation.X, context=validation.inference_context)
+        errors[name] = (result.probability - validation.y.eq("accept")).pow(2)
+    for index in (validation.keys, validation.keys[[0, 3]], validation.keys[[1, 2]]):
+        assert errors["grouped"].loc[index].mean() == pytest.approx(0.0625)
+        assert errors["global"].loc[index].mean() > 0.25
+
+
+@pytest.mark.parametrize(
+    "scores,expected",
+    [([-1e-310, 1e-310], [0.0, 0.5, 1.0]), ([1e-310, 1e-310], [0.5, 0.5, 0.5])],
+)
+def test_finite_extreme_scores_and_constant_training_margins(scores, expected):
+    model = Platt().fit(pd.Series(scores), pd.Series([0, 1]))
+    actual = model.transform(pd.Series([-1e308, 0.0, 1e308]))
+    assert actual.tolist() == pytest.approx(expected)
