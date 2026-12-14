@@ -32,14 +32,14 @@ class BasePipeline(ABC):
     supports_calibration = False
 
     @classmethod
-    def check_estimator(cls, caps: Capabilities, *, calibration: bool = False) -> None:
+    def check_estimator(
+        cls, caps: Capabilities, *, calibration: bool | type[Calibrator] = False
+    ) -> None:
         fields = caps.fields_for(cls.problem)
         if calibration:
-            if (
-                not cls.supports_calibration
-                or "score" not in fields
-                or "probability" in fields
-            ):
+            accepts_probability = getattr(calibration, "accepts_probability", False)
+            compatible = accepts_probability if "probability" in fields else "score" in fields
+            if not cls.supports_calibration or not compatible:
                 raise ValueError("Calibration requires an uncalibrated score estimator")
         elif cls.required_output not in fields:
             raise ValueError(f"{cls.problem} requires estimator output {cls.required_output!r}")
@@ -64,8 +64,20 @@ class BasePipeline(ABC):
         self.output_schema: PredictionSchema | None = None
         fields = set(estimator.capabilities.fields_for(self.problem))
         if calibrator is not None:
+            if not set(calibrator.context_fields) <= set(spec.inference_context):
+                raise ValueError("Missing declared calibrator context fields")
+            self._score_field = "score" if "score" in fields else "raw_probability"
+            if "probability" in fields:
+                if "raw_probability" in fields:
+                    raise ValueError("Calibration would overwrite raw_probability")
+                fields.add("raw_probability")
             fields.add("probability")
         for step in postprocessors:
+            if (
+                isinstance(step, LearnedPostprocessor)
+                and step.observed_field in spec.inference_context
+            ):
+                raise ValueError("Observed outcomes cannot be inference context fields")
             if not set(step.context_fields) <= set(spec.inference_context):
                 raise ValueError("Missing declared postprocessor context fields")
             if missing := step.requires - fields:
@@ -158,11 +170,22 @@ class BasePipeline(ABC):
                 raise ValueError("Unexpected calibration classes")
             raw = self._estimate(calibration.X, output)
             self.calibrator.fit(
-                raw.fields["score"], calibration.y.eq(output.positive_class).astype(int)
+                raw.fields[self._score_field],
+                calibration.y.eq(output.positive_class).astype(int),
+                **self._calibration_inputs(calibration.inference_context),
             )
         if correction is not None:
             self._predict(correction.X, correction.inference_context, output, correction=correction)
         self.output_schema = output
+
+    def _calibration_inputs(self, context: DataFrame | None) -> dict[str, DataFrame]:
+        # Preserve the original fit(scores, y) and transform(scores) call shapes.
+        fields = self.calibrator.context_fields
+        if not fields:
+            return {}
+        if context is None or not set(fields) <= set(context) or not context.columns.is_unique:
+            raise ValueError(f"Expected calibrator context fields: {fields}")
+        return {"context": context[list(fields)]}
 
     def _estimate(self, X: DataFrame, output: PredictionSchema) -> Predictions:
         batch = Batch(self.transform(X))
@@ -177,6 +200,11 @@ class BasePipeline(ABC):
         if fields != declared:
             raise ValueError("Estimator omitted declared prediction fields or added unknown fields")
         _validate_predictions(predictions, output)
+        if self.calibrator is not None and "probability" in fields:
+            return Predictions(
+                predictions.fields.rename(columns={"probability": "raw_probability"}),
+                predictions.probabilities,
+            )
         return predictions
 
     def _predict(
@@ -192,10 +220,12 @@ class BasePipeline(ABC):
             raise ValueError(f"Expected inference context fields: {self.spec.inference_context}")
         result = self._estimate(X, output)
         if self.calibrator is not None:
-            probability = self.calibrator.transform(result.fields["score"].copy())
+            probability = self.calibrator.transform(
+                result.fields[self._score_field].copy(), **self._calibration_inputs(context)
+            )
             if not isinstance(probability, Series) or not probability.index.equals(batch.keys):
                 raise ValueError("Calibrator must preserve prediction keys")
-            result = Predictions(result.fields.assign(probability=probability))
+            result = Predictions(result.fields.assign(probability=probability), result.probabilities)
             _validate_predictions(result, output)
 
         for step in self.postprocessors:

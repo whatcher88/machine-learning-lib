@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from ..contracts import Estimator, FittedStage, Postprocessor
+from ..contracts import Calibrator, Estimator, FittedStage, Postprocessor
 from ..registry import Registry
 from ..types import Capabilities, ModelReader, PipelineSpec
 from .base import BasePipeline
@@ -25,7 +25,7 @@ def pipeline_class(
     problem: str,
     capabilities: Capabilities,
     *,
-    calibration: bool = False,
+    calibration: bool | type[Calibrator] = False,
 ) -> type[BasePipeline]:
     cls = problem_type(problem)
     cls.check_estimator(capabilities, calibration=calibration)
@@ -66,7 +66,7 @@ def _construct(
         if len(caps.problems) != 1:
             raise ValueError("Specify the problem for a multi-problem estimator")
         (problem,) = caps.problems
-    pipeline = pipeline_class(problem, caps, calibration=spec.calibration is not None)
+    pipeline = pipeline_class(problem, caps, calibration=classes.get("calibration", False))
     instances: dict[str, Any] = {}
     for key, _, item in components(spec):
         cls = classes[key]
