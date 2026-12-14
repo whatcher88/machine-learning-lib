@@ -61,7 +61,8 @@ def test_visits_cli_and_native_round_trip(tmp_path, monkeypatch):
         return ml.Batch(frame[["visits", "channel"]], frame.converted)
 
     validation = batch(2600, 3000)
-    pipeline = ml.BinaryPipeline(
+    pipeline = ml.Pipeline(
+        problem=ml.BinaryClassification(positive_class=1),
         preprocessors=[
             ml.ColumnGroup(["visits"], [Imputer(strategy="median")]),
             ml.ColumnGroup(
@@ -76,7 +77,10 @@ def test_visits_cli_and_native_round_trip(tmp_path, monkeypatch):
     )
     trainer = ml.Trainer(seed=42, patience=12, sampler=RandomUnderSampler(minority_to_majority=0.5))
     fit = trainer.fit(
-        pipeline, train=batch(0, 1800), stopping=batch(1800, 2200), calibration=batch(2200, 2600)
+        pipeline,
+        train_data=batch(0, 1800),
+        stopping_data=batch(1800, 2200),
+        calibration_data=batch(2200, 2600),
     )
     evaluator = ml.PipelineEvaluator(
         metrics=[binary_log_loss, roc_auc, brier_score], segments=["channel"]
@@ -121,7 +125,10 @@ def test_visits_cli_and_native_round_trip(tmp_path, monkeypatch):
     # Reusing the recipe at a different cutoff must preserve the decision after reload.
     pipeline.postprocessors[0].cutoff = 0.50
     tuned = trainer.fit(
-        pipeline, train=batch(0, 1800), stopping=batch(1800, 2200), calibration=batch(2200, 2600)
+        pipeline,
+        train_data=batch(0, 1800),
+        stopping_data=batch(1800, 2200),
+        calibration_data=batch(2200, 2600),
     ).pipeline
     decisions = tuned.predict(validation.X).fields
     assert decisions.label.ne(expected.label).any()
@@ -161,7 +168,8 @@ def test_core_visits_parity_without_optional_models(tmp_path, monkeypatch):
     rows = pd.read_parquet(root / "visits.parquet").set_index("id")
     X = rows[["visits", "channel"]]
     y = rows.converted
-    pipeline = ml.BinaryPipeline(
+    pipeline = ml.Pipeline(
+        problem=ml.BinaryClassification(positive_class=1),
         estimator=LogisticRegression(),
         preprocessors=[
             ml.ColumnGroup(["visits"], [Imputer()]),
@@ -175,8 +183,8 @@ def test_core_visits_parity_without_optional_models(tmp_path, monkeypatch):
     )
     fit = ml.Trainer(seed=42, sampler=RandomUnderSampler(0.5)).fit(
         pipeline,
-        train=ml.Batch(X.iloc[:2200], y.iloc[:2200]),
-        calibration=ml.Batch(X.iloc[2200:2600], y.iloc[2200:2600]),
+        train_data=ml.Batch(X.iloc[:2200], y.iloc[:2200]),
+        calibration_data=ml.Batch(X.iloc[2200:2600], y.iloc[2200:2600]),
     )
     validation = ml.Batch(X.iloc[2600:3000], y.iloc[2600:3000])
     report = ml.PipelineEvaluator([binary_log_loss, roc_auc, brier_score]).evaluate(

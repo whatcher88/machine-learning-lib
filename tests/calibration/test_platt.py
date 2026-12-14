@@ -9,7 +9,6 @@ import pytest
 from machine_learning_lib import Batch, Calibrator
 from machine_learning_lib.pipeline import build_pipeline, load_pipeline
 from machine_learning_lib.pipeline.calibrators import Platt
-from machine_learning_lib.pipeline.factory import pipeline_class
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, PipelineSpec, TrainerSpec
 
@@ -98,7 +97,9 @@ def test_independent_global_mapping_and_positive_first_probability(memory_files)
     )
     model = build_pipeline(spec)
     with pytest.raises(ValueError, match="uncalibrated score"):
-        pipeline_class("binary", model.estimator.capabilities, calibration=Calibrator)
+        model.problem_definition.check_estimator(
+            model.estimator.capabilities, calibration=Calibrator
+        )
     trainer = Trainer(POLICY)
     trainer.fit_in_place(model, TRAIN, calibration=CALIBRATION)
     other = build_pipeline(spec)

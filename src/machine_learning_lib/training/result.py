@@ -4,10 +4,10 @@ from typing import Generic, TypeVar
 
 from pandas import DataFrame
 
-from ..pipeline import BasePipeline
+from ..pipeline import Pipeline
 from ..types import Diagnostics
 
-P = TypeVar("P", bound=BasePipeline)
+P = TypeVar("P", bound=Pipeline)
 
 
 class FitResult(dict[str, object], Generic[P]):

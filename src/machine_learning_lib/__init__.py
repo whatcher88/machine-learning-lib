@@ -16,9 +16,13 @@ from .contracts import (
 from .evaluation import EvaluationReport, Metric, PipelineEvaluator
 from .pipeline import (
     BasePipeline,
+    BinaryClassification,
     BinaryPipeline,
     ColumnGroup,
+    MulticlassClassification,
     MulticlassPipeline,
+    Pipeline,
+    Regression,
     RegressionPipeline,
 )
 from .pipeline.standalone import load_pipeline, save_pipeline
@@ -28,6 +32,7 @@ from .types import Batch, Predictions, Report, RunResult, TaskResult
 __all__ = [
     "BasePipeline",
     "Batch",
+    "BinaryClassification",
     "BinaryPipeline",
     "Calibrator",
     "ColumnGroup",
@@ -38,11 +43,14 @@ __all__ = [
     "FitResult",
     "LearnedPostprocessor",
     "Metric",
+    "MulticlassClassification",
     "MulticlassPipeline",
+    "Pipeline",
     "PipelineEvaluator",
     "Postprocessor",
     "Predictions",
     "Preprocessor",
+    "Regression",
     "RegressionPipeline",
     "Report",
     "RunResult",

@@ -5,14 +5,14 @@ from os import PathLike
 from pathlib import Path
 
 from ..registry import Registry
-from .base import BasePipeline
+from .base import Pipeline
 from .factory import components
 from .factory import load_pipeline as restore_pipeline
 from .state import _stages, archive_metadata
 from .state import save_pipeline as write_state
 
 
-def save_pipeline(pipeline: BasePipeline, path: str | PathLike[str]) -> str:
+def save_pipeline(pipeline: Pipeline, path: str | PathLike[str]) -> str:
     """Save a built-in pipeline and return a digest to retain independently."""
     from ..artifacts import ArchiveWriter
     from ..runtime import environment_lock
@@ -47,7 +47,7 @@ def save_pipeline(pipeline: BasePipeline, path: str | PathLike[str]) -> str:
     return sha256(data).hexdigest()
 
 
-def load_pipeline(path: str | PathLike[str], *, trusted_sha256: str) -> BasePipeline:
+def load_pipeline(path: str | PathLike[str], *, trusted_sha256: str) -> Pipeline:
     """Verify the external identity, archive and active runtime before restoring any stages."""
     from ..artifacts import verify_archive
     from ..runtime import assert_runtime

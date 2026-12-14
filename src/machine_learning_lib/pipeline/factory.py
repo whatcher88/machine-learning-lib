@@ -3,33 +3,12 @@
 from collections.abc import Mapping
 from typing import Any
 
-from ..contracts import Calibrator, Estimator, FittedStage, Postprocessor
+from ..contracts import Estimator, FittedStage, Postprocessor
 from ..registry import Registry
-from ..types import Capabilities, ModelReader, PipelineSpec
-from .base import BasePipeline
-from .binary import BinaryPipeline
+from ..types import ModelReader, PipelineSpec
+from .base import Pipeline
 from .columns import ColumnGroup
-from .multiclass import MulticlassPipeline
-from .regression import RegressionPipeline
-
-_PIPELINES = {cls.problem: cls for cls in (BinaryPipeline, MulticlassPipeline, RegressionPipeline)}
-
-
-def problem_type(problem: str) -> type[BasePipeline]:
-    if problem not in _PIPELINES:
-        raise ValueError(f"Unknown pipeline problem {problem!r}")
-    return _PIPELINES[problem]
-
-
-def pipeline_class(
-    problem: str,
-    capabilities: Capabilities,
-    *,
-    calibration: bool | type[Calibrator] = False,
-) -> type[BasePipeline]:
-    cls = problem_type(problem)
-    cls.check_estimator(capabilities, calibration=calibration)
-    return cls
+from .problems import problem_type
 
 
 def components(spec: PipelineSpec):
@@ -62,7 +41,7 @@ def _construct(
     problem: str | None,
     classes: dict[str, type],
     reader: ModelReader | None = None,
-) -> BasePipeline:
+) -> Pipeline:
     from .state import StageReader
 
     caps = classes["estimator"].capabilities
@@ -70,7 +49,8 @@ def _construct(
         if len(caps.problems) != 1:
             raise ValueError("Specify the problem for a multi-problem estimator")
         (problem,) = caps.problems
-    pipeline = pipeline_class(problem, caps, calibration=classes.get("calibration", False))
+    definition = problem_type(problem).from_spec(spec)
+    definition.check_estimator(caps, calibration=classes.get("calibration", False))
     instances: dict[str, Any] = {}
     for key, _, item in components(spec):
         cls = classes[key]
@@ -87,7 +67,8 @@ def _construct(
         )
         for i, group in enumerate(spec.preprocessors)
     )
-    return pipeline(
+    return Pipeline._from_spec(
+        definition,
         spec,
         preprocessors=groups,
         estimator=instances["estimator"],
@@ -105,7 +86,7 @@ def build_pipeline(
     registry: Registry | None = None,
     estimators: Mapping[str, type[Estimator]] | None = None,
     postprocessors: Mapping[str, type[Postprocessor]] | None = None,
-) -> BasePipeline:
+) -> Pipeline:
     return _construct(spec, problem, _resolve(spec, registry, estimators, postprocessors, problem))
 
 
@@ -115,7 +96,7 @@ def load_pipeline(
     registry: Registry | None = None,
     estimators: Mapping[str, type[Estimator]] | None = None,
     postprocessors: Mapping[str, type[Postprocessor]] | None = None,
-) -> BasePipeline:
+) -> Pipeline:
     from .state import read_state, restore_schema, verify_components
 
     state, spec = read_state(reader)

@@ -16,6 +16,7 @@ from ..contracts import (
     Preprocessor,
     Task,
 )
+from ..contracts.tasks import trainer_batches
 from ..types import Capabilities
 
 
@@ -113,7 +114,7 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
         if kind == "estimator" and method == "fit":
             extra = {"context": None}
         if kind == "trainer":
-            extra = {"calibration": None, "correction": None, "stopping": None}
+            extra = trainer_batches(func, stopping=None, calibration=None, correction=None)
         if inspect.isfunction(func) and not isinstance(
             inspect.getattr_static(symbol, method), staticmethod
         ):

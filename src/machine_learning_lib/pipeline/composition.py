@@ -1,7 +1,7 @@
 """Describe direct objects for the existing recipe codec, without resolving a catalog."""
 
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from inspect import signature
 
 from .. import register
@@ -9,6 +9,7 @@ from ..contracts import Calibrator, Estimator, FittedStage, Postprocessor
 from ..registry._validation import parameters
 from ..types import ComponentSpec, PipelineSpec, PreprocessorSpec
 from .columns import ColumnGroup
+from .problems import Problem
 
 
 def _describe(stage) -> ComponentSpec:
@@ -43,16 +44,12 @@ def archive_recipe(spec: PipelineSpec, steps: tuple[Postprocessor, ...]) -> Pipe
 
 
 def describe(
-    problem: str,
+    problem: Problem,
     estimator: Estimator,
     groups: tuple[ColumnGroup, ...],
     calibrator: Calibrator | None,
     postprocessors: tuple[Postprocessor, ...],
     *,
-    classes: Sequence[int | str],
-    positive_class: int | str | None,
-    units: str | None,
-    scale: str,
     inference_context: Sequence[str],
 ) -> PipelineSpec:
     if not isinstance(estimator, Estimator):
@@ -61,17 +58,13 @@ def describe(
         raise TypeError("Expected a Calibrator instance")
     if not all(isinstance(step, Postprocessor) for step in postprocessors):
         raise TypeError("Expected Postprocessor instances")
-    if isinstance(classes, str) or isinstance(inference_context, str):
-        raise TypeError("Expected sequences of classes and inference context fields")
-    if problem != "binary" and positive_class is not None:
-        raise ValueError("Only binary pipelines accept a positive class")
-    if problem == "regression" and classes:
-        raise ValueError("Regression does not use class labels")
+    if isinstance(inference_context, str):
+        raise TypeError("Expected a sequence of inference context fields")
     if len(set(inference_context)) != len(inference_context):
         raise ValueError("Expected distinct inference context fields")
     item = _describe(estimator)
     if type(estimator).__module__.startswith("machine_learning_lib."):
-        estimator.validate_parameters(problem, item.parameters)
+        estimator.validate_parameters(problem.name, item.parameters)
     return PipelineSpec(
         estimator=item,
         preprocessors=tuple(
@@ -79,9 +72,6 @@ def describe(
         ),
         calibration=_describe(calibrator) if calibrator is not None else None,
         postprocessors=tuple(map(_describe, postprocessors)),
-        classes=tuple(classes),
-        positive_class=positive_class,
-        units=units,
-        scale=scale,
+        **asdict(problem),
         inference_context=tuple(inference_context),
     )

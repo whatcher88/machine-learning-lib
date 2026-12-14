@@ -55,7 +55,7 @@ def groups():
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_copy_and_in_place_are_explicit_for_both_trainer_constructors(configured):
-    recipe = ml.BinaryPipeline(estimator=LogisticRegression(), preprocessors=groups())
+    recipe = ml.Pipeline(problem="binary", estimator=LogisticRegression(), preprocessors=groups())
     policy = TrainerSpec(seed=42, optimize="binary_log_loss", direction="min")
     trainer = ml.Trainer(policy) if configured else ml.Trainer(seed=42)
     first = trainer.fit(recipe, mixed())
@@ -71,7 +71,9 @@ def test_copy_and_in_place_are_explicit_for_both_trainer_constructors(configured
 def test_edited_cutoff_survives_save_and_reload(tmp_path, when):
     X = pd.DataFrame({"x": [0.0] * 10})
     batch = ml.Batch(X, pd.Series([1] * 4 + [0] * 6))
-    recipe = ml.BinaryPipeline(estimator=LogisticRegression(), postprocessors=[Threshold(0.30)])
+    recipe = ml.Pipeline(
+        problem="binary", estimator=LogisticRegression(), postprocessors=[Threshold(0.30)]
+    )
     path = tmp_path / "model.tar.gz"
     if when == "before_fit":
         recipe.postprocessors[0].cutoff = 0.50
@@ -94,14 +96,15 @@ def test_repeated_fits_snapshot_each_stage_and_keep_keyed_diagnostics():
     data = mixed()
     prep = Imputer()
     frame = data.X[["x"]].assign(z=data.X.x + 10)
-    recipe = ml.BinaryPipeline(
+    recipe = ml.Pipeline(
+        problem=ml.BinaryClassification(positive_class=1),
         estimator=LogisticRegression(),
         preprocessors=[ml.ColumnGroup([name], [prep]) for name in ("x", "z")],
     )
     trainer = ml.Trainer(seed=2, sampler=RandomUnderSampler(0.5))
-    first = trainer.fit(recipe, train=replace(data, X=frame))
+    first = trainer.fit(recipe, train_data=replace(data, X=frame))
     predictions = first.pipeline.predict(frame)
-    second = trainer.fit(recipe, train=replace(data, X=frame + 9))
+    second = trainer.fit(recipe, train_data=replace(data, X=frame + 9))
     assert isinstance(first, ml.FitResult)
     assert recipe.output_schema is None and prep.state is None
     assert first.pipeline.estimator is not second.pipeline.estimator
@@ -114,7 +117,7 @@ def test_repeated_fits_snapshot_each_stage_and_keep_keyed_diagnostics():
     assert first.diagnostics["training_history"]["status"] == "unavailable"
     pd.testing.assert_frame_equal(predictions.fields, first.pipeline.predict(frame).fields)
     with pytest.raises(RuntimeError, match="fresh"):
-        trainer.fit(first.pipeline, train=replace(data, X=frame))
+        trainer.fit(first.pipeline, train_data=replace(data, X=frame))
 
 
 def test_local_components_need_no_catalog_and_cannot_be_saved_as_builtins(tmp_path, monkeypatch):
@@ -162,8 +165,10 @@ def test_local_components_need_no_catalog_and_cannot_be_saved_as_builtins(tmp_pa
     with monkeypatch.context() as local:
         local.setattr(Registry, "lookup", no_catalog)
         trainer = ml.Trainer(seed=7, sampler=LocalSampler())
-        recipe = ml.BinaryPipeline(
-            estimator=LocalEstimator(), preprocessors=[ml.ColumnGroup(["x"], [LocalStep(options)])]
+        recipe = ml.Pipeline(
+            problem=ml.BinaryClassification(positive_class=1),
+            estimator=LocalEstimator(),
+            preprocessors=[ml.ColumnGroup(["x"], [LocalStep(options)])],
         )
         for _ in range(2):
             result = trainer.fit(recipe, train)
@@ -188,18 +193,17 @@ def test_binary_custom_classes_weights_and_replay(tmp_path):
     def labels(batch):
         return replace(batch, y=batch.y.map({1: "yes", 0: "no"}))
 
-    recipe = ml.BinaryPipeline(
+    recipe = ml.Pipeline(
+        problem=ml.BinaryClassification(positive_class="yes", classes=["yes", "no"]),
         estimator=LogisticRegression(),
         preprocessors=groups(),
-        classes=["yes", "no"],
-        positive_class="yes",
         calibrator=Platt(),
         postprocessors=[Threshold(0.3)],
     )
     train, calibration, test = [labels(mixed(i)) for i in (0, 60, 120)]
     with pytest.raises(ValueError, match="disjoint"):
-        ml.Trainer().fit(recipe, train, calibration=train)
-    fit = ml.Trainer().fit(recipe, train, calibration=calibration)
+        ml.Trainer().fit(recipe, train, calibration_data=train)
+    fit = ml.Trainer().fit(recipe, train, calibration_data=calibration)
     weights = pd.Series(np.arange(1, 61), index=test.keys)
     scored = replace(test, sample_weight=weights)
     evaluator = ml.PipelineEvaluator(
@@ -219,6 +223,8 @@ def test_binary_custom_classes_weights_and_replay(tmp_path):
     digest = ml.save_pipeline(fit.pipeline, path)
     assert digest == sha256(path.read_bytes()).hexdigest()
     restored = ml.load_pipeline(path, trusted_sha256=digest)
+    assert type(restored) is ml.Pipeline
+    assert restored.problem_definition == recipe.problem_definition
     assert restored.output_schema == fit.pipeline.output_schema
     pd.testing.assert_frame_equal(
         restored.predict(scored.X).fields, report.predictions.fields, check_exact=True
@@ -234,10 +240,10 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
     train, validation = mixed(), mixed(60)
     classes = ["z", "a", "m"]
     target = pd.Series(classes * 20, index=train.keys)
-    classifier = ml.MulticlassPipeline(
+    classifier = ml.Pipeline(
+        problem=ml.MulticlassClassification(classes=classes),
         estimator=RandomForestClassifier(n_estimators=4),
         preprocessors=groups(),
-        classes=classes,
     )
     fit = ml.Trainer(seed=9).fit(classifier, replace(train, y=target))
     assert set(fit.feature_importance.source_feature) == {"x", "group"}
@@ -248,14 +254,16 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
     path = tmp_path / "forest.tar.gz"
     digest = fit.pipeline.save(path)
     loaded = ml.load_pipeline(path, trusted_sha256=digest)
+    assert type(loaded) is ml.Pipeline
+    assert loaded.problem_definition == classifier.problem_definition
     pd.testing.assert_frame_equal(
         report.predictions.probabilities, loaded.predict_proba(validation.X), check_exact=True
     )
 
-    recipe = ml.RegressionPipeline(
+    recipe = ml.Pipeline(
+        problem=ml.Regression(units="items"),
         estimator=LinearRegression(),
         preprocessors=groups(),
-        units="items",
         postprocessors=[UnitBias(input_field="value", output_field="adjusted")],
     )
     train = replace(train, y=train.X.x.fillna(3.0) + 2)
@@ -263,26 +271,111 @@ def test_multiclass_and_regression_with_missing_features_and_verified_state(tmp_
     correction = replace(correction, y=correction.X.x.fillna(3.0) + 4)
     trainer = ml.Trainer()
     with pytest.raises(ValueError, match="disjoint"):
-        trainer.fit(recipe, train, correction=train)
-    fit = trainer.fit(recipe, train, correction=correction)
+        trainer.fit(recipe, train, correction_data=train)
+    fit = trainer.fit(recipe, train, correction_data=correction)
     score = ml.PipelineEvaluator([mean_absolute_error], segments=["group"])
     report = score.evaluate(fit.pipeline, validation)
     assert set(report.segments.unit) == {"items"}
     assert set(report.predictions.fields) == {"value", "adjusted"}
     path = tmp_path / "linear.tar.gz"
     loaded = ml.load_pipeline(path, trusted_sha256=fit.pipeline.save(path))
+    assert type(loaded) is ml.Pipeline
+    assert loaded.problem_definition == recipe.problem_definition
     pd.testing.assert_frame_equal(
         loaded.predict(validation.X).fields, report.predictions.fields, check_exact=True
     )
 
 
+def test_one_pipeline_with_different_targets_and_one_calibrator(monkeypatch):
+    classes = ["yes", "no"]
+    binary = ml.BinaryClassification(positive_class="yes", classes=classes)
+    classes.reverse()
+    assert binary.classes == ("yes", "no")
+
+    estimator = RandomForestClassifier(n_estimators=4)
+    recipe = ml.Pipeline(
+        problem=binary, estimator=estimator, preprocessors=groups(), calibrator=Platt()
+    )
+    multiclass = ml.Pipeline(
+        problem=ml.MulticlassClassification(classes=[2, 0, 1]),
+        estimator=estimator,
+        preprocessors=groups(),
+    )
+    train, held_out = mixed(), mixed(60)
+    trainer = ml.Trainer(sampler=RandomUnderSampler(0.5))
+    with pytest.raises(TypeError, match="calibration_data.*Batch"):
+        trainer.fit(recipe, train_data=train, calibration_data=Platt())
+    with pytest.raises(ValueError, match="positive class conflicts"):
+        ml.Trainer(positive_class="no").fit(recipe, train_data=train, calibration_data=held_out)
+    with pytest.raises(ValueError, match="calibration"):
+        trainer.fit(recipe, train_data=train)
+    with pytest.raises(ValueError, match="calibration"):
+        trainer.fit(multiclass, train_data=train, calibration_data=held_out)
+
+    trained = []
+    original = Platt.fit
+
+    def record_fit(self, scores, y, **kwargs):
+        trained.append(self)
+        assert scores.index.equals(held_out.keys)
+        pd.testing.assert_series_equal(y, held_out.y)
+        return original(self, scores, y, **kwargs)
+
+    monkeypatch.setattr(Platt, "fit", record_fit)
+    labels = {1: "yes", 0: "no"}
+    result = trainer.fit(
+        recipe,
+        train_data=replace(train, y=train.y.map(labels)),
+        calibration_data=replace(held_out, y=held_out.y.map(labels)),
+    )
+    assert result.sampling["output"]["rows"] < len(train.keys)
+    assert trained == [result.pipeline.calibrator]
+    assert recipe.calibrator.state is None
+    other = ml.Trainer().fit(multiclass, train_data=replace(train, y=train.y.index.to_series() % 3))
+    assert type(result.pipeline) is type(other.pipeline) is ml.Pipeline
+    assert list(other.pipeline.predict(held_out.X).probabilities) == [2, 0, 1]
+
+
+def test_legacy_constructors_and_batch_keywords_share_the_new_api():
+    recipe = ml.BinaryPipeline(
+        estimator=LogisticRegression(), preprocessors=groups(), calibrator=Platt()
+    )
+    assert type(recipe) is ml.Pipeline
+    assert recipe.problem_definition == ml.BinaryClassification()
+    assert ml.MulticlassPipeline(estimator=RandomForestClassifier()).problem == "multiclass"
+    assert ml.RegressionPipeline(
+        estimator=LinearRegression(), units="kg"
+    ).problem_definition == ml.Regression(units="kg")
+    trainer = ml.Trainer()
+    old = trainer.fit(recipe, train=mixed(), calibration=mixed(60))
+    new = trainer.fit_in_place(recipe, train_data=mixed(), calibration_data=mixed(60))
+    X = mixed(120).X
+    pd.testing.assert_frame_equal(old.pipeline.predict(X).fields, new.pipeline.predict(X).fields)
+
+
+@pytest.mark.parametrize("name", ["train", "stopping", "calibration", "correction"])
+def test_conflicting_batch_names_fail_before_fit(name):
+    recipe = ml.Pipeline(problem="binary", estimator=LogisticRegression())
+    conflict = {name: mixed(), f"{name}_data": mixed(60)}
+    with pytest.raises(TypeError, match=f"{name}_data"):
+        ml.Trainer().fit(recipe, **conflict)
+
+
 def test_native_validation():
+    with pytest.raises(TypeError, match="problem"):
+        ml.Pipeline(problem=ml.BinaryClassification, estimator=LogisticRegression())
+    with pytest.raises(ValueError, match="Unknown pipeline problem"):
+        ml.Pipeline(problem="unknown", estimator=LogisticRegression())
+    with pytest.raises(ValueError, match="Calibration"):
+        ml.Pipeline(problem=ml.Regression(), estimator=LinearRegression(), calibrator=Platt())
+
     with pytest.raises(ValueError, match="problem"):
-        ml.BinaryPipeline(estimator=LinearRegression())
+        ml.Pipeline(problem="binary", estimator=LinearRegression())
     with pytest.raises(ValueError, match="eval_metric"):
-        ml.MulticlassPipeline(estimator=CatBoostClassifier(eval_metric="auc"))
+        ml.Pipeline(problem="multiclass", estimator=CatBoostClassifier(eval_metric="auc"))
     with pytest.raises(ValueError, match="strategy"):
-        ml.BinaryPipeline(
+        ml.Pipeline(
+            problem=ml.BinaryClassification(positive_class=1),
             estimator=LogisticRegression(),
             preprocessors=[ml.ColumnGroup(["x"], [Imputer("wrong")])],
         )
@@ -295,7 +388,9 @@ def test_native_validation():
     with pytest.raises(TypeError, match="Preprocessor"):
         ml.ColumnGroup(["x"], ["imputer"])
     with pytest.raises(ValueError, match="Missing postprocessor"):
-        ml.RegressionPipeline(estimator=LinearRegression(), postprocessors=[Threshold()])
+        ml.Pipeline(
+            problem="regression", estimator=LinearRegression(), postprocessors=[Threshold()]
+        )
 
 
 @pytest.mark.parametrize(
@@ -314,12 +409,13 @@ def test_optional_checkpoint_and_extra_lock(tmp_path, dependency, estimator):
 
     from machine_learning_lib.artifacts import verify_archive
 
-    recipe = ml.BinaryPipeline(
+    recipe = ml.Pipeline(
+        problem=ml.BinaryClassification(positive_class=1),
         estimator=estimator,
         preprocessors=[ml.ColumnGroup(["x"], [Imputer()])],
     )
     result = ml.Trainer(seed=42, patience=2, max_epochs=4, batch_size=19).fit(
-        recipe, mixed(), stopping=mixed(60)
+        recipe, mixed(), stopping_data=mixed(60)
     )
     stopping = result.history.query("split == 'stopping'")
     assert result.best_iteration == stopping.loc[stopping.value.idxmin(), "step"]

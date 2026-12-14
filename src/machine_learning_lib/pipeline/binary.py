@@ -1,32 +1,19 @@
-"""Binary classification with a named positive class."""
+"""Compatibility constructor for recipes written before problem composition."""
 
-from dataclasses import replace
-
-from pandas import DataFrame, Series
-
-from ..types import FitContext
-from .base import BasePipeline
+from ..types import PipelineSpec
+from .base import Pipeline
+from .problems import BinaryClassification
 
 
-class BinaryPipeline(BasePipeline):
-    problem = "binary"
-    target_kind = "class"
-    label_sources = frozenset({"condition", "column"})
-    required_output = "probability"
-    supports_calibration = True
-
-    def _fit_context(self, target: Series, context: FitContext) -> FitContext:
-        positive = context.positive_class
-        if positive is None:
-            positive = self.spec.positive_class if self.spec.positive_class is not None else 1
-        classes = self.spec.classes or tuple(sorted(target.unique().tolist()))
-        if len(classes) != 2 or set(classes) != set(target) or positive not in classes:
-            raise ValueError("Expected two training classes including the positive class")
-        return replace(
-            context,
-            positive_class=positive,
-            class_mapping={label: i for i, label in enumerate(classes)},
-        )
-
-    def predict_proba(self, X: DataFrame, *, context: DataFrame | None = None) -> Series:
-        return self.predict(X, context=context).probability
+def BinaryPipeline(
+    spec: PipelineSpec | None = None, *, positive_class=1, classes=(), **stages
+) -> Pipeline:
+    """Prefer Pipeline(problem=BinaryClassification(...), ...)."""
+    if spec is not None:
+        return Pipeline._from_spec(BinaryClassification.from_spec(spec), spec, **stages)
+    return Pipeline(
+        problem=BinaryClassification(
+            positive_class=1 if positive_class is None else positive_class, classes=classes
+        ),
+        **stages,
+    )

@@ -2,7 +2,7 @@
 
 import pytest
 
-from machine_learning_lib.pipeline.factory import pipeline_class
+from machine_learning_lib.pipeline.problems import problem_type
 from machine_learning_lib.types import Capabilities
 
 
@@ -17,7 +17,9 @@ def test_multi_problem_fields(problem, field):
         1,
     )
     assert caps.fields_for(problem) == {field}
-    assert pipeline_class(problem, caps).required_output == field
+    definition = problem_type(problem)
+    definition.check_estimator(caps)
+    assert definition.required_output == field
 
 
 def test_custom_estimator_fields_are_preserved():

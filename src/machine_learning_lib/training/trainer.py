@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from copy import deepcopy
+from functools import wraps
 from math import isfinite
 from time import perf_counter
 from typing import Protocol
@@ -29,6 +30,22 @@ def _counts(batch: Batch) -> dict:
         "classes": classes,
         "proportions": {label: count / len(batch.keys) for label, count in classes.items()},
     }
+
+
+def _accept_legacy_batches(method):
+    """Translate old keyword names before binding the public fit signature."""
+
+    @wraps(method)
+    def fit(*args, **kwargs):
+        for old in ("train", "stopping", "calibration", "correction"):
+            if old in kwargs:
+                new = f"{old}_data"
+                if new in kwargs:
+                    raise TypeError(f"Supply only {new}, not both {new} and {old}")
+                kwargs[new] = kwargs.pop(old)
+        return method(*args, **kwargs)
+
+    return fit
 
 
 class Trainer:
@@ -153,39 +170,54 @@ class Trainer:
         }
         return sampled
 
+    @_accept_legacy_batches
     def fit(
         self,
         pipeline: P,
-        train: Batch,
+        train_data: Batch,
         *,
-        calibration: Batch | None = None,
-        correction: Batch | None = None,
-        stopping: Batch | None = None,
+        stopping_data: Batch | None = None,
+        calibration_data: Batch | None = None,
+        correction_data: Batch | None = None,
     ) -> FitResult[P]:
-        """Fit an independent copy. The input remains an unfitted recipe."""
+        """Fit an independent copy, leaving the input recipe unfitted.
+
+        Sampling affects only train_data. Use disjoint labeled batches to select
+        a stopping checkpoint, fit the pipeline's calibrator, or learn a correction.
+        """
         return self.fit_in_place(
             pipeline.fresh(),
-            train,
-            calibration=calibration,
-            correction=correction,
-            stopping=stopping,
+            train_data,
+            stopping_data=stopping_data,
+            calibration_data=calibration_data,
+            correction_data=correction_data,
         )
 
+    @_accept_legacy_batches
     def fit_in_place(
         self,
         pipeline: P,
-        train: Batch,
+        train_data: Batch,
         *,
-        calibration: Batch | None = None,
-        correction: Batch | None = None,
-        stopping: Batch | None = None,
+        stopping_data: Batch | None = None,
+        calibration_data: Batch | None = None,
+        correction_data: Batch | None = None,
     ) -> FitResult[P]:
         """Fit the supplied new pipeline once, returning it as result.pipeline."""
         start = perf_counter()
-        names = tuple(train.X.columns)
+        if not isinstance(train_data, Batch):
+            raise TypeError("Expected train_data to be a Batch")
+        for name, batch in (
+            ("stopping_data", stopping_data),
+            ("calibration_data", calibration_data),
+            ("correction_data", correction_data),
+        ):
+            if batch is not None and not isinstance(batch, Batch):
+                raise TypeError(f"Expected {name} to be a Batch")
+        names = tuple(train_data.X.columns)
         schema = FeatureSchema(
             names=names,
-            logical_types=train.X.dtypes.astype(str).to_dict(),
+            logical_types=train_data.X.dtypes.astype(str).to_dict(),
             generated_names=names,
             source_columns={name: name for name in names},
         )
@@ -195,16 +227,16 @@ class Trainer:
             problem=pipeline.problem,
             positive_class=self.positive_class,
             diagnostics=self.diagnostics,
-            stopping=stopping,
+            stopping=stopping_data,
             **self._options,
         )
         diagnostics = {}
         pipeline.fit(
-            Batch(train.X, train.y, train.sample_weight),
+            Batch(train_data.X, train_data.y, train_data.sample_weight),
             context=context,
-            select=lambda transformed: self._select(train, transformed, diagnostics),
-            calibration=calibration,
-            correction=correction,
+            select=lambda transformed: self._select(train_data, transformed, diagnostics),
+            calibration=calibration_data,
+            correction=correction_data,
         )
         for name in self.diagnostics:
             if name not in {"feature_importance", "training_history"}:

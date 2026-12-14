@@ -4,8 +4,9 @@ from functools import cached_property
 
 import pandas as pd
 
+from ..contracts.tasks import trainer_batches
 from ..evaluation.pipeline import score_predictions
-from ..pipeline import BasePipeline
+from ..pipeline import Pipeline
 from ..training import FitResult, Trainer
 from ..types import Diagnostics, TrainingData
 
@@ -45,19 +46,25 @@ class LocalTaskContext:
         self._pipeline = self.project.build_pipeline(self.request)
         return self._pipeline
 
-    def fit(self, data: TrainingData) -> tuple[BasePipeline, Diagnostics]:
+    def fit(self, data: TrainingData) -> tuple[Pipeline, Diagnostics]:
         """Fit a new task-owned pipeline and bind that exact predictor for scoring."""
         model = self.new_pipeline()
         # Project trainers may implement the original fit -> diagnostics protocol.
         # The built-in trainer owns a fresh model, so it needs no second copy.
-        fit = self.trainer.fit if self.request.trainer.name else self.trainer.fit_in_place
-        result = fit(
-            model,
-            data.train,
-            stopping=data.stopping,
-            calibration=data.calibration,
-            correction=data.correction,
-        )
+        if self.request.trainer.name:
+            fit = self.trainer.fit
+            batches = trainer_batches(
+                fit, stopping=data.stopping, calibration=data.calibration, correction=data.correction
+            )
+            result = fit(model, data.train, **batches)
+        else:
+            result = self.trainer.fit_in_place(
+                model,
+                train_data=data.train,
+                stopping_data=data.stopping,
+                calibration_data=data.calibration,
+                correction_data=data.correction,
+            )
         fitted = result.pipeline if isinstance(result, FitResult) else model
         if fitted.output_schema is None:
             raise ValueError("A trainer must return a fitted pipeline or fit the supplied pipeline")

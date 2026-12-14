@@ -8,8 +8,9 @@ from sklearn.linear_model import LinearRegression as NativeLinearRegression
 from machine_learning_lib import Postprocessor, Predictions
 from machine_learning_lib.pipeline import (
     BasePipeline,
-    BinaryPipeline,
-    RegressionPipeline,
+    BinaryClassification,
+    Pipeline,
+    Regression,
     build_pipeline,
     load_pipeline,
 )
@@ -24,8 +25,10 @@ from machine_learning_lib.types import ComponentSpec, PipelineSpec
 def test_problem_dispatch_and_validation():
     binary = PipelineSpec(ComponentSpec("logistic_regression"))
     regression = PipelineSpec(ComponentSpec("linear_regression"))
-    assert isinstance(build_pipeline(binary), BinaryPipeline)
-    assert isinstance(build_pipeline(regression), RegressionPipeline)
+    classifier, regressor = build_pipeline(binary), build_pipeline(regression)
+    assert type(classifier) is type(regressor) is Pipeline
+    assert classifier.problem_definition == BinaryClassification()
+    assert regressor.problem_definition == Regression()
     for spec, problem in ((binary, "regression"), (regression, "binary")):
         with pytest.raises(ValueError, match=problem):
             build_pipeline(spec, problem=problem)
@@ -93,7 +96,8 @@ def test_regression_with_weights_context_and_postprocessing(
     assert isinstance(prediction, Predictions)
     model.save(memory_files)
     restored = load_pipeline(memory_files, postprocessors=catalog)
-    assert isinstance(restored, RegressionPipeline)
+    assert type(restored) is Pipeline
+    assert restored.problem_definition == Regression(units="items")
     assert restored.output_schema.units == "items"
     assert restored.output_schema.scale == "original"
     pd.testing.assert_frame_equal(
