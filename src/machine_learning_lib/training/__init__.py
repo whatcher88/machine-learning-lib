@@ -100,6 +100,14 @@ class Trainer:
             positive_class=self.positive_class,
             diagnostics=self.diagnostics,
             stopping=stopping,
+            patience=self.spec.patience,
+            max_epochs=self.spec.max_epochs,
+            batch_size=self.spec.batch_size,
+            shuffle=self.spec.shuffle,
+            loss=self.spec.loss,
+            optimizer=self.spec.optimizer,
+            learning_rate=self.spec.learning_rate,
+            device=self.spec.device,
         )
         diagnostics = {}
         pipeline.fit(

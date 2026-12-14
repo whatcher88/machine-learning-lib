@@ -91,6 +91,9 @@ class Preprocessor(FittedStage):
 
 
 class Calibrator(FittedStage):
+    context_fields: ClassVar[tuple[str, ...]] = ()
+    accepts_probability: ClassVar[bool] = False
+
     @abstractmethod
     def fit(self, scores: Series, y: Series) -> Self: ...
 
