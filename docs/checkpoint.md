@@ -1,6 +1,6 @@
 # Architecture checkpoint
 
-**Milestone 1 is complete for local training, evaluation, persistence and reload.** The [quickstart](../README.md#try-the-local-fixture) uses the same project as the public acceptance tests. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) separates future model, experiment and cloud work.
+The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) covers four milestones. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
 
 ## Shared decisions
 
@@ -25,7 +25,7 @@ Run `python -W error -m pytest -q` with the [test dependencies](../tests/README.
 | D · Extension | [Registry](../tests/project/test_registry.py), [custom wheel](../tests/integration/test_custom_pipeline.py) | Add a project scikit-learn estimator and preprocessor by export, isolate nested parameters, reload without evaluators, fit and score with built-ins alone |
 | E · Persistence | [Plan identities](../tests/project/test_config.py), [combined archive](../tests/integration/test_local_pipeline.py), [v1 model](../tests/fixtures/binary-v1.json) | Equivalent plans, independent scoring and membership evidence, retained legacy model, schema and codec disagreement, component and archive round trips |
 
-The low-level integration fixtures use synthetic runtime pins. The release checks below use installed packages and the actual environment lock. Calibration and correction in these fixtures are synthetic. The multiclass proof uses a project-defined random forest.
+The low-level integration fixtures use synthetic runtime pins. The release checks below use installed packages and the actual environment lock. The original multiclass fixture uses a project-defined random forest.
 
 ## Milestone 1 release checks
 
@@ -45,16 +45,33 @@ Run the [offline suite](../tests/README.md#architecture-checkpoint) from an edit
 
 The runtime requires POSIX locks, a matching interpreter with `venv` and `ensurepip`, and installed or retained dependency files matching the lock. The S3 test supplies bytes through a local reader. Release tests use digest-pinned local runtime descriptors and actual isolated Python workers. They contact no cloud service or container registry. The [installed-wheel workflow](../.github/workflows/offline-local.yml) runs the same tests in CI.
 
+## Milestone 2 local checks
+
+Three parallel sessions started from Milestone 1 at `42d7d5c`. Integration owns the shared contracts, configuration, runtime, CLI and public tests. Reproduce the checks with the [optional CPU model instructions](../tests/README.md#optional-cpu-models).
+
+On December 14, 2026, the integrated code at `c2a51ba` passed **354 tests** with no skips on macOS and Python 3.11.8. The suite ran outside the checkout from a wheel with CatBoost 1.2.10, LightGBM 4.7.0, XGBoost 3.2.0 and Torch 2.15.0. All 82 installed Python modules matched the source files byte for byte. The core editable environment passed **322 tests** and skipped the 32 optional model cases. Both runs disabled package index access and treated warnings as errors.
+
+The installed CLI reproduced the [visit segment example](../README.md#add-a-report-to-a-saved-run). The two groups contained three rows and one row. Both the training result and the linked report recorded an overall MAE of approximately 0.46752 units.
+
+| Area | Evidence | Acceptance case |
+|---|---|---|
+| Estimators | [Common CPU contract](../tests/models/test_parity.py) | Random forest, CatBoost, LightGBM and XGBoost handle all three problems, fitted vocabularies, weights, class order, target metadata, diagnostics and reload. |
+| Neural networks | [Torch tests](../tests/models/test_torch.py), [project networks](../tests/models/network_ml/estimators/__init__.py) | The built-in MLP distinguishes missing and unseen categories. A project network can return logits or probabilities. Tests cover a single row, ordered inputs, stopping, checkpoint selection and fresh-process prediction. |
+| Metrics | [Weighted metrics](../tests/evaluation/test_metrics.py), [operating point](../tests/evaluation/test_operating_point.py), [segments](../tests/evaluation/test_segments.py) | Fixed predictions give independently calculated scores. The nearest weighted 1% FPR policy retains tied scores, reports the achieved rate and uses one threshold across slices. Sparse slices keep their counts and reasons. |
+| Fitted output stages | [Calibration](../tests/calibration/test_platt.py), [unit bias](../tests/calibration/test_unit_bias.py), [composite](../tests/calibration/test_composite.py) | Routing, maturity, fallback, ordered frozen assets, state binding, preserved raw outputs and exact replay without observed outcomes. |
+| Public entry points | [Python and CLI](../tests/api/test_model_reports.py) | The worker uses only required extras. Saved project code works after removing its source. Changing a report preserves the score, original report and threshold. A changed snapshot is rejected. |
+
+On the synthetic forecast fixture, the mean signed error was −1 unit per row before correction. Global correction brought it to zero, while MAE stayed at 3 units. Grouped correction reduced MAE to zero on each of three later validation dates. This checks the calculation and routing on controlled data. Each consumer will need prospective evidence before adopting a correction policy.
+
+Local verification covers CPU execution. GPU devices, cloud jobs, live tracking and consumer migrations remain separate.
+
 ## Remaining ownership and acceptance criteria
 
 Use the [design checklist](design.md#build-checklist) for work that spans milestones. Start consumer compatibility checks when each project begins migration.
 
 | Design area | Owner and timing | Remaining acceptance test |
 |---|---|---|
-| [Model families](components.md#adapters-and-neural-networks) | M2 Models | CatBoost with native categorical routing, LightGBM, XGBoost and broader sklearn adapters. Full multiclass and regression metrics, history, importance, class and target metadata, and numerical parity |
-| [Calibration](design.md#calibration-by-dimension) and [correction](design.md#correcting-pc-factory-forecasts) | M2 Calibration | Production global and grouped mappings, sparse and unseen fallback, routed frozen assets and prospective correction tests with mature outcomes |
-| [Segments](design.md#segment-evaluation) | M2 Evaluation | Named and overlapping conditions, sparse slices, weighted operating points, replay after training and versioned business objectives. M3 adds fold aggregation |
-| [Neural networks](design.md#neural-networks) | M2 Models after estimator parity | Torch adapter, tabular MLP, package-defined networks, device and checkpoint restoration, unknown tokens, ordered tensors and logits converted once |
+| [Segments](design.md#segment-evaluation) | M3 Experiments | Aggregate per-fold scores with valid fold counts and sample deviations. Count the shared population once. |
 | [Experiment tasks](design.md#how-tasks-use-the-training-pool) | M3 Experiments | One leakage-tested fold executor before Optuna tuning, curves, feature selection, temporal analysis, adversarial validation and drift. Expose custom task options and outputs |
 | [Ranking and tracking](design.md#ranking-and-tracking) | M3 Ranking and Tracking | Frozen scoring population and objective, budgets and reservations, selection and ties, retry recovery, opt-out precedence, W&B and DuckDB summary parity |
 | [Agent workflows](design.md#agent-skills) | M3 Agent workflows | Install both clients' experiment and result skills, compare runs by ID, attach versioned findings, verify concurrent writes, attribution and audit history |
@@ -63,13 +80,13 @@ Use the [design checklist](design.md#build-checklist) for work that spans milest
 
 ## Parallel restart
 
-Use one tested Milestone 1 commit for all sessions. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
+Start Milestone 3 sessions from the same verified Milestone 2 commit. First agree on a fixture for fold results and selected-point summaries. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
 
 | Session | First independent proof | Dependency for combining |
 |---|---|---|
-| Integration | Keep the public train, evaluate, reload and rollback tests green | Review new shared contracts and replay the retained codec fixtures |
-| Models | Fit and reload a native categorical estimator on a mixed feature fixture | Agree on adapter round-trip tests before adding more model families or a neural network |
-| Evaluation | Add multiclass and regression metrics and segment reports against fixed predictions | Reuse named fields and the explicit class axis, then compare real estimator outputs |
-| Calibration and correction | Exercise sparse groups, unseen values and held-out corrections on frozen scores | Combine with the new models only after their output schemas and raw scores are stable |
+| Integration | Freeze summary fields, scoring identities and CLI JSON examples | Preserve train, evaluate, reload and rollback behavior |
+| Experiments | Fit independent folds on one frozen test population | Prove fold isolation and aggregation before adding tuning, curves and feature selection |
+| Ranking | Rank fixture summaries in DuckDB with ties, exclusions, retries and incomplete folds | Compare with real fold results after the executor lands |
+| Tracking and queries | Use a local tracker double to test publication and lookup by run ID | Compare with local standings, then exercise agent workflows after CLI output is stable |
 
 The [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) lists follow-on dependencies. Continue to run checks A–E and the public release checks at each integration point.

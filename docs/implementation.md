@@ -1,6 +1,15 @@
 # Implementation plan
 
-This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. Milestone 1 is complete for local execution. The [architecture checkpoint](checkpoint.md) records the release evidence and remaining ownership.
+This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. The [architecture checkpoint](checkpoint.md) records local release evidence and remaining ownership.
+
+| Milestone | Outcome |
+|---|---|
+| [1 · Local execution](#milestone-1--configuration-local-train-and-reload) | Resolve a project recipe, train, evaluate, save and reload a verified pipeline |
+| [2 · Models](#milestone-2--model-families-and-output-correction) | Train several model families, calibrate probabilities, correct forecasts and replay segment reports |
+| [3 · Experiments](#milestone-3--search-shared-ranking-and-agents) | Share one fold executor, select by validation, rank comparable results and support agent workflows |
+| [4 · Cloud](#milestone-4--aws-packaging-and-cloud-parity) | Package CPU and GPU images and prove parity between local execution and AWS |
+
+[Consumer migrations](#consumer-migrations) start when each project adopts the library.
 
 **For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
@@ -229,6 +238,8 @@ Start with one migration for run metadata, scalar metrics, table descriptors, ar
 **Exit criteria.** A clean checkout of the fixture project can run local training without cloud access, query metrics without loading model bytes, reload in both modes, rehearse release and rollback locally, and repeat a request without duplicating rows. Prove that invoking the CLI and Python API with identical flags produces the same resolved plan.
 
 ## Milestone 2 — Model families and output correction
+
+See the [local model guide](models.md) for the runnable interfaces and the [public tests](../tests/api/test_model_reports.py) for the acceptance cases.
 
 1. Expand the tested multiclass and regression contracts with CatBoost, LightGBM, XGBoost, production calibration, per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
 2. Use a synthetic composite predictor with frozen downstream assets. Check key alignment, routing and prediction parity after reload in both modes.

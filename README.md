@@ -52,9 +52,37 @@ ml export RUN_ID model
 
 The project database holds the model and output tables. Export creates standalone files. Default loading checks the current interpreter and installed wheel without modifying the environment. Isolated loading starts a private worker with the retained wheel. File and S3 loads require a matching trusted project record. The [release rehearsal](tests/releases/test_rehearsal.py) uses a separate approved manifest.
 
+## Choose a model
+
+The same pipeline owns preprocessing, estimation, optional calibration and ordered postprocessors for binary classification, multiclass classification and regression. The core install includes logistic regression, linear regression and random forests. For a native booster or neural network, install the matching extra in your training environment before running the project.
+
+```sh
+python -m pip install --no-build-isolation '.[catboost]'
+```
+
+The other extras are `lightgbm`, `xgboost` and `torch`. See the [model guide](docs/models.md) for feature handling, stopping, held-out correction and project-defined networks.
+
+## Add a report to a saved run
+
+In the quickstart shell, use the training run ID for `RUN_ID`. Save the following file as `$ML_PROJECT/visits.yaml`.
+
+```yaml
+segments:
+  Visits:
+    low: "visits < 5"
+    high: "visits >= 5"
+```
+
+```sh
+ml run example.baseline --task evaluate --source-run-id RUN_ID --segments-file visits.yaml --json
+ml table REPORT_ID segments --dimension Visits --json
+```
+
+Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linked report using the saved plan, model, project wheel and original snapshot. It checks that the overall score is unchanged. For scoring a different snapshot, use `--source` with the current evaluation recipe.
+
 ## Development
 
-- [Milestone 1 checks and next assignments](docs/checkpoint.md)
+- [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)
 - [Component contracts](docs/components.md)

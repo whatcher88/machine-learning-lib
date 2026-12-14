@@ -700,9 +700,9 @@ The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipelin
 | Stage | Input and output | Current checkpoint |
 |---|---|---|
 | Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
-| Estimator | Transformed features to keyed predictions | Built-in logistic and linear regression, project-defined classifiers including a three-class fixture, raw score fixture |
-| Calibration | Held-out scores and targets to a fitted probability mapping | Custom binary score mapping with separate rows. Production and grouped calibrators belong to Milestone 2 |
-| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered fixed transforms and held-out fitted corrections. Preserve upstream fields |
+| Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP and project adapters. See [local models](models.md) |
+| Calibration | Held-out scores and targets to a fitted probability mapping | Global and grouped Platt mappings with group support counts, fallback and retained raw predictions |
+| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered transforms, frozen downstream assets and held-out unit correction. Preserve upstream fields |
 
 Call `predictions = model.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification pipelines also offer `predict_proba`.
 
@@ -747,7 +747,7 @@ class TrainTask(Task):
 
 **Start with one global calibrator.** Inspect predicted probabilities against observed frequencies by dimension on validation data. For example, among rows scored near 0.30, one department might sell 15% of the time and another 45%. If that pattern persists across folds, try separate calibrators by department. A difference in sales volume alone is insufficient evidence.
 
-Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, `gerencia` is already in `dataset.context`.
+Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, include `gerencia` in `dataset.inference_context` for routing and in `dataset.context` for reporting.
 
 ```yaml
 pipeline:
@@ -1017,7 +1017,7 @@ The built-in `tabular_mlp` and project networks use the same `TorchEstimator` ad
 from machine_learning_lib import register
 from machine_learning_lib.pipeline.estimators.torch import TorchEstimator
 
-@register.estimator("sales_net")
+@register.estimator("sales_net", dependency="torch")
 class SalesNet(TorchEstimator):
     problem = "binary"
     output = "logits"
@@ -1379,22 +1379,24 @@ The design draws on these local checkouts. Paths are relative to their respectiv
 
 ## Build checklist
 
-The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
+The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [Milestone 2 checks](checkpoint.md#milestone-2-local-checks) cover local CPU models, held-out calibration and correction, and report replay. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
 
 - [ ] **Package and API.** Publishable Python package, typed configuration, marker discovery, template inheritance, task selection and resource overrides, project registries, decorators and explicit category imports, validation, shared CLI/Python entry point and optional dependencies for AWS, W&B, boosting and Torch.
 - [ ] **Data.** Existing snapshots, read-only DuckDB, manifest hashing, split policies, filters, samplers, row weights and leakage tests. Check expression parity between readers, including nulls, nested logic and column comparisons. Verify preprocessing sees the full training fold and sampling affects only estimator rows. Prove local and S3 mirrors produce the same partitions.
-- [ ] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
-- [ ] **Models.** Column pipelines, sklearn adapters, CatBoost baseline, calibration, postprocessing and named prediction outputs. Add LightGBM and XGBoost for Fortify comparisons. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
+- [x] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
+- [x] **Local models.** Column pipelines, sklearn adapters, CatBoost, LightGBM, XGBoost, calibration, postprocessing and named prediction outputs. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
+- [x] **Forecast correction.** Compare identity, global and grouped corrections on later validation dates. Load a two-asset synthetic predictor in both modes and reproduce corrected outputs without labels.
 - [x] **Local serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify approved manifests, prediction parity and rollback with two pinned runtime descriptors in the local rehearsal.
 - [ ] **Deployed serving.** Verify the same release gates against real image digests and the deployment service during cloud integration.
-- [ ] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Verify an independent business metric can select the winner. Test named conditions, overlaps, global thresholds, sparse slices, fold aggregation and post-training segment replay.
+- [x] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Test named conditions, overlaps, global thresholds, sparse slices and post-training segment replay.
+- [ ] **Selection across folds.** Verify an independent business metric can select the winner. Test segment aggregation across folds, including undefined values and the shared population size.
 - [ ] **Experiment tasks.** Cross-validation, Optuna tuning, learning and validation curves, feature selection, time-based analysis and drift diagnostics. Test fold isolation and summary aggregation. Verify omitted and explicit `train` calls resolve identically, a child missing `profile` fails, and a one-call override leaves subsequent calls unchanged.
 - [ ] **Task outputs.** Test model reload and metadata, optional diagnostics on supported and unsupported estimators, and CSV/Parquet round trips. Verify a four-fold run publishes one table and zero models in DuckDB and S3.
 - [x] **Local results.** Implement versioned DuckDB tables, migrations, model chunk storage, scoped sync and explicit exports. Test two runs of one template, duplicate imports, a late finding, failed checksums, concurrent readers and writers, and offline model reload after staging cleanup.
 - [ ] **Leaderboard.** W&B writer and reader, local summaries, comparison keys, versioned objectives, budgets, agent attribution, deterministic ranking, failed-run recovery, versioned findings and audit history. Verify reservations, retries and score integrity across workers. Test one leaderboard across tasks, opt-out precedence, best-point means for both directions, incomplete folds and consistent rankings in DuckDB and W&B.
 - [ ] **Skills.** Install the experiment and results workflows for both clients. Verify agents can find and compare exact IDs using the documented query order. Have each submit a candidate to one fixture leaderboard. Verify concurrent writes, a failed attempt, a tie and an incompatible run.
 - [ ] **AWS.** S3 artifact store, versioned CPU/GPU images, SageMaker job lifecycle, logs, cost limits and reconnect support. Compare the same small seeded task locally and remotely within declared tolerances.
-- [ ] **Neural networks.** Tabular MLP, project estimator classes, checkpoints, device handling and inference parity after reload. Test logits, class ordering and unseen categories.
+- [x] **Neural networks on CPU.** Tabular MLP, project estimator classes, checkpoints, unavailable device handling and inference parity after reload. Test logits, class ordering and unseen categories.
 - [ ] **Adoption.** Legacy config translators, artifact compatibility, small redistributable fixtures, project integration guides and parity tests for both projects.
 
 ### Decisions for review

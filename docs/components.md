@@ -42,7 +42,7 @@ A decorator attaches an immutable declaration to the original class or function 
 3. Index by kind and declared name. Reject collisions with built-ins and other implementations. Metrics and evaluators share the `evaluation.metrics` lookup, so reject ambiguous names across those two categories too. Show both Python paths in errors. An unknown name should suggest the expected import file.
 4. Keep the validated catalog on the project handle. Resolve fresh instances for each fit. Record selected objects by kind, name, module, qualified symbol and package digest. On reload verify the required prediction components against that manifest. Avoid importing training-only categories during inference.
 
-Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. For example, importing the proposed `machine_learning_lib.pipeline.estimators.torch.TorchEstimator` must work without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
+Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. Importing `machine_learning_lib.pipeline.estimators.torch.TorchEstimator` works without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
 
 ## Pipeline components
 
@@ -134,6 +134,7 @@ from machine_learning_lib.pipeline.estimators.sklearn import SklearnEstimator
 class SalesForest(SklearnEstimator):
     problem = "binary"
     supports_sample_weight = True
+    importance_method = "impurity_decrease"
 
     def __init__(self, trees: int = 200):
         super().__init__()
@@ -145,7 +146,7 @@ class SalesForest(SklearnEstimator):
         return RandomForestClassifier(n_estimators=self.trees, random_state=context.seed)
 ```
 
-Only the adapter author imports the native dependency. The planned importance extension will map `feature_importances_` to named features and validate its length. An estimator with custom importance semantics can override `feature_importance()`.
+Only the adapter author imports the native dependency. With `importance_method` set, the adapter maps `feature_importances_` to named features and checks the vector length. An estimator with custom importance semantics can override `feature_importance()`.
 
 Export both implementations from the same category. A template selects `forest` or `sales_net` by its decorator name.
 
@@ -156,6 +157,8 @@ from .sales_net import SalesNet
 ```
 
 The library registers its own `tabular_mlp` in the built-in estimator catalog with exactly the same parameter validation and class checks. Both the built-in MLP and [SalesNet](design.md#neural-networks) specialize `TorchEstimator`.
+
+Built-in estimator packages live under [pipeline/estimators](../src/machine_learning_lib/pipeline/estimators/__init__.py). Each family exports its registered classes. A project extending Torch declares `machine-learning-lib[torch]` in the consumer wheel dependencies and uses `@register.estimator("sales_net", dependency="torch")`. See the [packaged example](../tests/models/network_ml/estimators/__init__.py) and [model guide](models.md).
 
 | Owner | Contract |
 |---|---|
