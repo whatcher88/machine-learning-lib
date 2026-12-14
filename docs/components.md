@@ -13,8 +13,9 @@ Proposed API for implementers of [the shared ML library](design.md). Start with 
 | `FitResult` | Fitted pipeline, sampling and optional tables, selected iteration and duration | Direct fits own separate state. The mapping interface preserves configured trainer diagnostics |
 | `EvaluationReport` | Keyed predictions and a `Report` with metrics and optional segments | One prediction pass supplies the overall population and every slice |
 | `Report` | Scalar map, named tables, counts and undefined reasons | Metric names, inputs, units and directions match declarations |
-| `TaskResult` | Scalar map, tables, diagnostics, selected point and optional fitted pipeline | Carries data in memory. A task cannot create its own leaderboard entry |
-| `RunResult` | Identifiers, status, metrics, artifact descriptors, optional model URI and table accessor | Same result protocol for disk-backed DuckDB and S3 |
+| [`Headline`](experiments.md#shared-summary) | Test metric, value, direction, selected point, aggregation, fit count, sample deviation and optional comparison key | One score per selected point. A local score alone grants no leaderboard eligibility |
+| `TaskResult` | Scalar map, tables, diagnostics, selected point, optional headline and optional fitted pipeline | Carries data in memory. Only `train` publishes a reusable pipeline |
+| `RunResult` | Identifiers, status, metrics, optional headline, artifact descriptors, optional model URI and table accessor | Preserves the selected point and full score precision across the worker, DuckDB and JSON CLI |
 
 The package exports the author-facing base classes at `machine_learning_lib`. Heavy integrations live in optional modules. A disposable project registry is assembled from the selected project's configuration. Importing the core must work without Torch, AWS credentials, W&B or any consumer package.
 

@@ -1,11 +1,12 @@
 """A temporary, versioned result envelope shared by the local worker and parent."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
 
-from ..types import TaskResult
+from ..types import Headline, TaskResult
 
 
 def write_result(work: Path, result: TaskResult) -> None:
@@ -18,6 +19,7 @@ def write_result(work: Path, result: TaskResult) -> None:
         "metrics": result.metrics,
         "diagnostics": result.diagnostics,
         "selected_point": result.selected_point,
+        "headline": asdict(result.headline) if result.headline else None,
         "tables": tables,
     }
     (work / "result.json").write_text(json.dumps(body, allow_nan=False))
@@ -34,4 +36,10 @@ def read_result(work: Path) -> TaskResult:
         if name in tables or len(frame) != table["rows"] or list(frame.columns) != table["columns"]:
             raise ValueError(f"Invalid result table descriptor {name!r}")
         tables[name] = frame
-    return TaskResult(data["metrics"], tables, data["diagnostics"], data["selected_point"])
+    return TaskResult(
+        data["metrics"],
+        tables,
+        data["diagnostics"],
+        data["selected_point"],
+        headline=Headline(**data["headline"]) if data.get("headline") else None,
+    )

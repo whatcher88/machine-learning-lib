@@ -48,3 +48,9 @@ For Milestone 2.5 we compared the same two checkouts read-only. The paths below 
 ## Review before merging
 
 For a new component, record the comparable source in each project, the shared behavior, the deliberate differences and the test that proves the behavior. Check the actual exported class, the resolved plan, the fitted output and a saved model. Run the [package layout checks](../tests/contracts/test_package_layout.py) and the [offline suites](../tests/README.md). Use the [implementation plan](implementation.md) for milestone scope.
+
+## Cross-validation
+
+Fortify’s `fortify_machine_learning/tasks/cross_validation.py` and PC Factory’s `src/machine_learning/task/cross_validation.py` build independent models on the training pool and reuse a shared test set. Both are useful references for which objects a fold owns. The [local executor](../src/machine_learning_lib/tasks/cross_validation.py) creates a fresh project pipeline and trainer for each fold using the same registered components as `train`.
+
+The YAML splitter controls assignment explicitly. The [planner](../src/machine_learning_lib/data/folds.py) retains row IDs, reserves stopping, calibration and correction inside each fold, and records missing history as a failure. The outer validation rows and test batch stay outside trainer calls. Every planned objective and tie-break must be finite. The separate validation and scoring passes let a future search discard losing candidates without evaluating them on test.

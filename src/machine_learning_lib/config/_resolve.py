@@ -15,7 +15,7 @@ from ..types import (
     TaskOptions,
     TrainerSpec,
 )
-from ._schema import Component, Dataset, Options, Outputs, Template
+from ._schema import Component, CrossValidation, Dataset, Options, Outputs, Template
 from ._yaml import Document
 
 
@@ -97,7 +97,8 @@ class Selection:
                         declared[name],
                         f"Expected one of {sorted(Outputs.model_fields)}",
                     )
-        options = self.document.validate(Options, key=key)
+        schema = CrossValidation if task == "cross_validation" else Options
+        options = self.document.validate(schema, key=key)
         outputs = options.outputs.model_dump(exclude_unset=True)
         if options.outputs.feature_importance:
             outputs["feature_importance"] = options.outputs.feature_importance.model_dump()
@@ -117,6 +118,8 @@ class Selection:
             params = entry.validate(options.parameters)
         except RegistryError as exc:
             raise self.document.error(key + ".parameters", options.parameters, str(exc)) from exc
+        if isinstance(options, CrossValidation):
+            params = options.model_dump(include={"folds", "splitter", "gap_days"})
         return TaskOptions(score_on=options.score_on, outputs=outputs, parameters=params)
 
     def dataset(self, root: Path, template: Template) -> DatasetSpec:

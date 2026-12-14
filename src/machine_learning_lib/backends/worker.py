@@ -103,6 +103,7 @@ def _execute(work: Path, control) -> None:
         request.dataset,
         registry=project.registry,
         frame=frame,
+        cv=request.options.parameters if request.task == "cross_validation" else None,
         gap_days=policy.gap_days,
         inner_validation_days=policy.inner_validation_days,
         correction_days=policy.correction_days,

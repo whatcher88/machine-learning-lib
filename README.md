@@ -64,6 +64,28 @@ ml export RUN_ID model
 
 The project database holds the model and output tables. Export creates standalone files. Default loading checks the current interpreter and installed wheel without modifying the environment. Isolated loading starts a private worker with the retained wheel. File and S3 loads require a matching trusted project record. The [release rehearsal](tests/releases/test_rehearsal.py) uses a separate approved manifest.
 
+## Cross-validate the same recipe
+
+The [example template](tests/fixtures/example/templates/example.baseline.yaml) declares two forward folds. In the quickstart shell, request a separate run. Use its returned ID for `CV_RUN_ID`.
+
+```sh
+ml validate example.baseline --task cross_validation --show-resolved --json
+ml run example.baseline --task cross_validation --request-id demo-cv --json
+ml table CV_RUN_ID folds --json
+```
+
+Read that run from Python with the same request ID.
+
+```python
+import machine_learning_lib as ml
+
+cv = ml.run("example.baseline", task="cross_validation", request_id="demo-cv")
+print(cv.table("folds"))
+print(cv.headline.metric, cv.headline.value, cv.headline.std)
+```
+
+Each fold fits its own pipeline. Both score the same four test rows. The result reports the mean of the two test scores and their sample standard deviation. Use `train` to produce a loadable model. See [fold planning and results](docs/experiments.md) for the splitters, CatBoost example and table fields.
+
 ## Choose a model
 
 The same pipeline owns preprocessing, estimation, optional calibration and ordered postprocessors for binary classification, multiclass classification and regression. The core install includes logistic regression, linear regression and random forests. For a native booster or neural network, install the matching extra in your training environment before running the project.

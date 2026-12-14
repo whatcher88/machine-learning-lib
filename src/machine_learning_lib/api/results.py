@@ -1,6 +1,6 @@
 """Inspect and export saved runs and load verified predictors."""
 
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 
 from ..artifacts.archive import _VerifiedArchive
@@ -22,6 +22,8 @@ def describe(result: RunResult) -> dict:
         if f.name not in ("table", "artifacts")
     }
     body["artifacts"] = {k: vars(v) for k, v in result.artifacts.items()}
+    if result.headline is not None:
+        body["headline"] = asdict(result.headline)
     return body
 
 

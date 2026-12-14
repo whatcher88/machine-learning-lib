@@ -200,3 +200,23 @@ def test_core_visits_parity_without_optional_models(tmp_path, monkeypatch):
         pd.testing.assert_frame_equal(
             loaded.predict(validation.X).fields, report.predictions.fields, check_exact=True
         )
+
+
+def test_catboost_cv_reserves_stopping_and_calibration_per_fold(tmp_path, monkeypatch):
+    pytest.importorskip("catboost")
+    root = tmp_path / "visits"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures/visits", root)
+    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
+    cv = ml.run("visits", project=root, task="cross_validation")
+    assert cv.model_uri is None
+    assert cv.table("folds").train_rows.tolist() == [200, 1200]
+    assert "predictions" not in cv.artifacts
+    assert set(cv.table("training_history").fold) == {0, 1}
+    assert cv.table("feature_importance").fold.tolist() == [0, 1]
+    segments = cv.table("segments")
+    assert set(segments.valid_folds) == {2}
+    assert set(segments.population_rows) == {400}
+    reference = segments[segments.is_reference].set_index("metric")
+    assert reference.loc["binary_log_loss", "value"] == pytest.approx(cv.headline.value)
+    assert reference.loc["binary_log_loss", "std"] == pytest.approx(cv.headline.std)
+    assert len(cv.table("fold_segments")) == 2 * len(segments)

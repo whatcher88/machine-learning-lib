@@ -40,6 +40,13 @@ class LocalTaskContext:
             raise RuntimeError("Frozen evaluation cannot access training data")
         return self._dataset.training_data()
 
+    def fold_contexts(self):
+        """Each fit gets a fresh trainer and model, with only its own training batches."""
+        if self.predictor is not None:
+            raise RuntimeError("Frozen evaluation cannot fit folds")
+        for data in self._dataset.folds:
+            yield LocalTaskContext(self.project, self.request, self._dataset), data
+
     def new_pipeline(self):
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot fit another model")
@@ -54,7 +61,10 @@ class LocalTaskContext:
         if self.request.trainer.name:
             fit = self.trainer.fit
             batches = trainer_batches(
-                fit, stopping=data.stopping, calibration=data.calibration, correction=data.correction
+                fit,
+                stopping=data.stopping,
+                calibration=data.calibration,
+                correction=data.correction,
             )
             result = fit(model, data.train, **batches)
         else:
@@ -82,7 +92,7 @@ class LocalTaskContext:
             raise RuntimeError("Cannot request test rows before fitting the selected model")
         return self._dataset.scoring_data(split)
 
-    def evaluate(self, batch, predictions):
+    def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema
         report = score_predictions(
             schema,
@@ -90,7 +100,9 @@ class LocalTaskContext:
             predictions,
             self.request.evaluation,
             registry=self.project.registry,
-            segments=self.request.segments if self.options.outputs.get("segments") else None,
+            segments=self.request.segments
+            if include_segments and self.options.outputs.get("segments")
+            else None,
             **self._frozen_scoring,
         )
         objective = self.request.trainer.optimize
@@ -125,7 +137,7 @@ class LocalTaskContext:
                 frame["rank"] = range(1, len(frame) + 1)
                 if isinstance(config, dict) and config.get("top_k"):
                     frame = frame.head(config["top_k"])
-            collected[name] = frame.assign(point_id="train", fold=0).reset_index(drop=True)
+            collected[name] = frame.reset_index(drop=True)
         if self.options.outputs.get("predictions"):
             frame = predictions.fields.copy()
             if predictions.probabilities is not None:

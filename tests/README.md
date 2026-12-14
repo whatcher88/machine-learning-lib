@@ -21,6 +21,8 @@ Treat `fixtures/example/` as read-only. Request these pytest fixtures from [conf
 - `example_predictions` contains positive-class probabilities before the transform. The transform doubles them to predict units. The mean absolute error is 0.75 units.
 - `memory_files` implements both model byte interfaces. `example_result` and `sample_archive` supply a scored result and opaque gzip tar bytes for storage tests. The sample has no trained model or verified manifest.
 
+The [experiment fixture](fixtures/experiments/summaries-v1.json) supplies synthetic score summaries and independent fold evidence. Read it as test data. The [contract tests](contracts/test_experiment_summaries.py) recompute the expected aggregate, enforce complete decision scores and check both metric directions. The [experiment guide](../docs/experiments.md#shared-summary) describes how the ranking and tracking tests should consume it.
+
 ## Architecture checkpoint
 
 Run the [complete handoff suite](../docs/checkpoint.md#evidence-required-before-parallel-work) and [local release checks](../docs/checkpoint.md#milestone-1-release-checks) with warnings treated as errors. Repeat from a regular wheel in a clean environment. The second run needs only the installed packages and the copied tests.

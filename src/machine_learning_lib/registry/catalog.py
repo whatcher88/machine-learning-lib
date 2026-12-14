@@ -38,6 +38,7 @@ _BUILTINS = (
         )
     ),
     Entry("task", "train", builtin=True),
+    Entry("task", "cross_validation", builtin=True),
     Entry("task", "evaluate", builtin=True),
 )
 

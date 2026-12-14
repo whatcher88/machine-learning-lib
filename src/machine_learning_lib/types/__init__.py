@@ -5,7 +5,16 @@ from .batches import Batch, Predictions, TrainingData, validate_numeric_target
 from .components import ComponentSpec, PipelineSpec, PreprocessorSpec
 from .estimators import Capabilities, FeatureImportance, FitContext, TrainingHistory
 from .requests import DatasetSpec, Direction, ResolvedRequest, TaskOptions, TrainerSpec
-from .results import Artifact, Diagnostics, Pipeline, Report, RunResult, Tables, TaskResult
+from .results import (
+    Artifact,
+    Diagnostics,
+    Headline,
+    Pipeline,
+    Report,
+    RunResult,
+    Tables,
+    TaskResult,
+)
 from .schemas import FeatureSchema, PredictionSchema
 
 __all__ = [
@@ -19,6 +28,7 @@ __all__ = [
     "FeatureImportance",
     "FeatureSchema",
     "FitContext",
+    "Headline",
     "ModelReader",
     "ModelWriter",
     "Pipeline",

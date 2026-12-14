@@ -1,0 +1,135 @@
+"""Fit and select on validation before scoring a fixed point on shared test data."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+import pandas as pd
+
+from ..contracts import Task
+from ..types import Diagnostics, Pipeline, TaskResult
+from .aggregation import headline, summarize, summarize_segments
+from .context import LocalTaskContext
+from .scoring import score_fit
+
+
+@dataclass(frozen=True)
+class FittedFold:
+    number: int
+    context: LocalTaskContext
+    predictor: Pipeline
+    diagnostics: Diagnostics
+    train_rows: int
+    validation_rows: int
+    validation: dict[str, float]
+    undefined: dict[str, str]
+
+
+@dataclass(frozen=True)
+class FittedPoint:
+    point_id: str
+    folds: tuple[FittedFold, ...]
+    validation: dict[str, float]
+    stats: dict
+
+
+def fit_point(ctx: LocalTaskContext, point_id: str) -> FittedPoint:
+    """Run the validation pass without requesting test features, outcomes or scores."""
+    folds = []
+    for number, (local, data) in enumerate(ctx.fold_contexts()):
+        validation = data.validation
+        if validation is None:
+            raise ValueError(f"Missing validation batch for fold {number}")
+        predictor, fit = local.fit(data)
+        predictions = predictor.predict(validation.X, context=validation.inference_context)
+        report = local.evaluate(validation, predictions, include_segments=False)
+        folds.append(
+            FittedFold(
+                number,
+                local,
+                predictor,
+                fit,
+                len(data.train.keys),
+                len(validation.keys),
+                dict(report.scalars),
+                dict(report.undefined),
+            )
+        )
+    means, stats = summarize(
+        {f.number: f.validation for f in folds},
+        planned=ctx.options.parameters["folds"],
+        policy=ctx.request.trainer,
+    )
+    return FittedPoint(point_id, tuple(folds), means, stats)
+
+
+def score_point(ctx: LocalTaskContext, selected: FittedPoint) -> TaskResult:
+    """Evaluate only the selected fits, then discard their temporary models."""
+    planned = ctx.options.parameters["folds"]
+    if [f.number for f in selected.folds] != list(range(planned)):
+        raise ValueError(f"Expected all {planned} folds before test scoring")
+    point = selected.point_id
+    per_fold = []
+    outputs = defaultdict(list)
+    diagnostics = []
+    scores = {}
+    for number, fold in enumerate(selected.folds):
+        batch = fold.context.scoring_data("test")
+        report = score_fit(
+            fold.context,
+            fold.predictor,
+            batch,
+            point_id=point,
+            fold=number,
+            fit=fold.diagnostics,
+        )
+        scores[number] = {k.removeprefix("test/"): v for k, v in report.metrics.items()}
+        per_fold.append(
+            {
+                "point_id": point,
+                "fold": number,
+                "train_rows": fold.train_rows,
+                "validation_rows": fold.validation_rows,
+                "test_rows": len(batch.keys),
+                **{f"validation/{k}": v for k, v in fold.validation.items()},
+                **report.metrics,
+            }
+        )
+        diagnostics.append(
+            {
+                "fold": number,
+                "validation_undefined": fold.undefined,
+                **report.diagnostics,
+            }
+        )
+        for name, frame in report.tables.items():
+            if name == "predictions":
+                outputs[name].append(frame.assign(point_id=point))
+            else:
+                outputs[name].append(frame)
+    policy = ctx.request.trainer
+    test, stats = summarize(scores, planned=planned, policy=policy)
+    metrics = {
+        **{f"validation/{k}": v for k, v in selected.validation.items()},
+        **{f"test/{k}": v for k, v in test.items()},
+    }
+    tables = {"folds": pd.DataFrame(per_fold)}
+    for name, frames in outputs.items():
+        if name == "predictions":
+            tables[name] = pd.concat(frames, keys=range(planned), names=["fold"])
+        elif name == "segments":
+            tables[name] = summarize_segments(frames)
+            tables["fold_segments"] = pd.concat(frames, ignore_index=True)
+        else:
+            tables[name] = pd.concat(frames, ignore_index=True)
+    return TaskResult(
+        metrics,
+        tables,
+        diagnostics={"folds": diagnostics, "validation": selected.stats, "test": stats},
+        selected_point=point,
+        headline=headline(policy, point, metrics, planned, stats[policy.optimize]["std"]),
+    )
+
+
+class CrossValidationTask(Task):
+    def run(self, ctx: LocalTaskContext) -> TaskResult:
+        return score_point(ctx, fit_point(ctx, "all_folds"))

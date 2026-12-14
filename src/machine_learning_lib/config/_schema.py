@@ -250,6 +250,13 @@ class Options(Schema):
     parameters: dict[Text, JsonValue] = Field(default_factory=dict)
 
 
+class CrossValidation(Options):
+    score_on: Literal["test"] = "test"
+    folds: Annotated[int, Field(ge=2)]
+    splitter: Literal["forward_time", "random", "stratified", "grouped"]
+    gap_days: NonNegativeInt = 0
+
+
 class Recipe(Schema):
     problem: Text
     dataset: Dataset

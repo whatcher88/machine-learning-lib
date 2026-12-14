@@ -12,7 +12,7 @@ from uuid import uuid4
 import pandas as pd
 
 from ..config._identity import _without_credentials
-from ..types import Artifact, ResolvedRequest, RunResult, TaskResult
+from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
 from . import _artifacts, _receipts, _tables
 from ._database import connection
 from ._tables import Table, canonical, digest
@@ -76,6 +76,8 @@ def _prepare(result: TaskResult, archive: bytes | None):
         "diagnostics": dict(result.diagnostics),
         "outputs": outputs,
     }
+    if result.headline is not None:
+        summary["headline"] = asdict(result.headline)
     return tables, summary
 
 
@@ -117,6 +119,7 @@ def _get_run(db, store, run_id: str) -> RunResult:
         table=partial(store.read_table, run_id),
         model_uri=f"duckdb://results/{run_id}/model" if "model" in artifacts else None,
         selected_point=metadata.get("selected_point"),
+        headline=Headline(**metadata["headline"]) if metadata.get("headline") else None,
         diagnostics={"failure": failure} if failure else metadata.get("diagnostics", {}),
     )
 
