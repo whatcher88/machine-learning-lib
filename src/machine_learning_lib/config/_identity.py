@@ -1,13 +1,31 @@
 """Stable identities calculated after data and packaging supply their digests."""
 
+import ast
+import inspect
 import json
 from dataclasses import asdict, dataclass
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
+
+import numpy as np
+import pandas as pd
 
 from ..registry import Entry
 from ..types import ResolvedRequest
 from ._schema import Leaderboard
+
+
+def _expression(source):
+    return ast.unparse(ast.parse(source.strip(), mode="eval").body)
+
+
+def _json_scalar(value):
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"Unsupported plan value {type(value).__name__}")
 
 
 def _without_credentials(value):
@@ -49,14 +67,17 @@ class Resolution:
     components: dict[str, Entry]
     leaderboard: Leaderboard | None
 
-    def fingerprints(
-        self, *, snapshot_digest: str, membership_digest: str, package_digest: str | None = None
-    ) -> dict[str, str]:
-        """Use content identities, never the request ID, storage URI or YAML paths."""
+    def _body(self, snapshot_digest, membership_digest, package_digest) -> dict:
         body = asdict(self.request)
-        del body["request_id"]
         data = body["dataset"]
-        del data["uri"]
+        data["uri"] = str(data["uri"])
+        for key in ("train_period", "test_period", "label_condition"):
+            if data[key]:
+                data[key] = _expression(data[key])
+        data["filters"] = [_expression(value) for value in data["filters"]]
+        data["eval_filters"] = [_expression(value) for value in data["eval_filters"]]
+        trainer = body["trainer"]
+        trainer["train_filters"] = [_expression(value) for value in trainer["train_filters"]]
         body["snapshot"] = snapshot_digest
         body["membership"] = membership_digest
         body["leaderboard"] = self.leaderboard.model_dump() if self.leaderboard else None
@@ -64,6 +85,43 @@ class Resolution:
             k: {"kind": e.kind, "name": e.name, "path": e.path} for k, e in self.components.items()
         }
         body["package_digest"] = package_digest
+
+        def defaults(item, path):
+            entry = self.components[path + ".name"]
+            if inspect.isclass(entry.symbol):
+                bound = inspect.signature(entry.symbol).bind(**item["parameters"])
+                bound.apply_defaults()
+                item["parameters"] = dict(bound.arguments)
+
+        pipeline = body["pipeline"]
+        defaults(pipeline["estimator"], "pipeline.estimator")
+        for i, processor in enumerate(data["processors"]):
+            defaults(processor, f"dataset.processors.{i}")
+        for i, group in enumerate(pipeline["preprocessors"]):
+            for j, step in enumerate(group["steps"]):
+                defaults(step, f"pipeline.preprocessors.{i}.steps.{j}")
+        for i, step in enumerate(pipeline["postprocessors"]):
+            defaults(step, f"pipeline.postprocessors.{i}")
+        if pipeline["calibration"]:
+            defaults(pipeline["calibration"], "pipeline.calibration")
+        if trainer["sampling"]:
+            defaults(trainer["sampling"], "trainer.sampling")
+        for i, metric in enumerate(body["evaluation"]):
+            defaults(metric, f"evaluation.metrics.{i}")
+        return _without_credentials(body)
+
+    def fingerprints(
+        self,
+        *,
+        snapshot_digest: str,
+        membership_digest: str,
+        package_digest: str | None = None,
+    ) -> dict[str, str]:
+        """Use content identities, never the request ID, storage URI or YAML paths."""
+        body = self._body(snapshot_digest, membership_digest, package_digest)
+        del body["request_id"]
+        data = body["dataset"]
+        del data["uri"]
         recipe = {k: body[k] for k in ("problem", "dataset", "pipeline", "trainer", "evaluation")}
         policy = {
             "evaluation": body["evaluation"],
@@ -73,8 +131,13 @@ class Resolution:
             "score_on": self.request.options.score_on,
             "optimize": self.request.trainer.optimize,
             "direction": self.request.trainer.direction,
-            "label": self.request.dataset.label_condition,
-            "horizon": self.request.dataset.horizon_days,
+            "label": data["label_condition"] or {"column": data["label_column"]},
+            "horizon": data["horizon_days"],
+            "weights": data["scoring_weight_column"],
+            "eval_filters": data["eval_filters"],
+            "target": {
+                k: body["pipeline"][k] for k in ("units", "scale", "classes", "positive_class")
+            },
         }
         return {
             "recipe": _digest(recipe),
@@ -82,3 +145,43 @@ class Resolution:
             "membership": _digest([snapshot_digest, membership_digest]),
             "run": _digest(body),
         }
+
+    def execution_plan(self, dataset, *, package_digest: str | None = None) -> dict:
+        """Capture the exact planned inputs and independent scored population before execution."""
+        if self.request.components_package and not package_digest:
+            raise ValueError("A consumer project requires its training wheel digest")
+        identities = {
+            "snapshot_digest": dataset.snapshot_digest,
+            "membership_digest": dataset.membership_digest,
+            "package_digest": package_digest,
+        }
+        body = self._body(**identities)
+        scores = dataset.scoring_data(self.request.options.score_on)
+        required = sorted(
+            {
+                name.removeprefix("context.")
+                for entry in self.components.values()
+                if entry.kind == "evaluator"
+                for name in entry.symbol.requires
+                if name.startswith("context.")
+            }
+        )
+        fields = [scores.y.rename("target")]
+        if scores.sample_weight is not None:
+            fields.append(scores.sample_weight.rename("weight"))
+        if required:
+            fields.append(scores.context[required].add_prefix("context."))
+        frame = pd.concat(fields, axis=1)
+        # Hash ordered rows and their keys, independently of fold selection and file layout.
+        hashes = pd.util.hash_pandas_object(frame, index=True).to_numpy(dtype="<u8")
+        fingerprints = self.fingerprints(**identities)
+        fingerprints["scoring"] = _digest(
+            [
+                fingerprints["evaluation"],
+                list(frame.columns),
+                sha256(hashes.tobytes()).hexdigest(),
+            ]
+        )
+        body["partitions"] = asdict(dataset.manifest)
+        body["fingerprints"] = fingerprints
+        return json.loads(json.dumps(body, default=_json_scalar, allow_nan=False))

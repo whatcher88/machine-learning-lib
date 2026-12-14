@@ -1,165 +1,362 @@
-"""Load a resolved local Parquet snapshot into the shared batch contracts."""
+"""Bind a typed snapshot once and construct aligned training and scoring batches."""
 
-from dataclasses import dataclass
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import date
-from typing import TYPE_CHECKING
+from hashlib import sha256
 
+import numpy as np
 import pandas as pd
 
-from ..types import Batch, DatasetSpec, TrainingData
+from ..registry import Registry
+from ..types import Batch, DatasetSpec, TrainingData, validate_numeric_target
 from .expressions import Condition, bind_condition, quote
 from .partitions import PartitionManifest, plan_partitions
-
-if TYPE_CHECKING:
-    from duckdb import DuckDBPyConnection
+from .sources import Snapshot, open_snapshot
 
 
 @dataclass(frozen=True)
 class Dataset:
     batches: dict[str, Batch]
     manifest: PartitionManifest
+    snapshot_digest: str
+
+    @property
+    def membership_digest(self) -> str:
+        data = json.dumps(self.manifest.partitions, sort_keys=True, default=str)
+        return sha256(data.encode()).hexdigest()
 
     def training_data(self) -> TrainingData:
+        if "train" not in self.batches:
+            raise ValueError("A scoring-only dataset has no training data")
         return TrainingData(
-            train=self.batches["train"], validation=self.batches["validation"],
-            calibration=self.batches.get("calibration"), correction=self.batches.get("correction"),
+            train=self.batches["train"],
+            validation=self.batches["validation"],
+            stopping=self.batches.get("inner_validation"),
+            calibration=self.batches.get("calibration"),
+            correction=self.batches.get("correction"),
         )
 
     def scoring_data(self, split: str) -> Batch:
         if split not in ("validation", "test"):
             raise ValueError(f"Expected validation or test scoring split, got {split!r}")
+        if split not in self.batches:
+            raise ValueError(f"Scoring split {split!r} was not loaded")
         return self.batches[split]
 
 
-_SOURCE = "read_parquet(?, hive_partitioning=false)"
+def _projection(columns) -> str:
+    return ", ".join(quote(name) for name in dict.fromkeys(columns) if name is not None)
 
 
-def _projection(columns: tuple[str, ...]) -> str:
-    return ", ".join(quote(name) for name in dict.fromkeys(columns))
+def _label_columns(spec: DatasetSpec, rules: dict[str, Condition]) -> set[str]:
+    if spec.label_column is not None:
+        return {spec.label_column}
+    return rules["label_condition"].columns
 
 
-def _bind(spec: DatasetSpec, schema: dict[str, str]) -> tuple[dict[str, Condition], dict[str, str]]:
-    for field in ("key", "features", "context"):
+def _bind(
+    spec: DatasetSpec,
+    schema: dict[str, str],
+    train_filters: tuple[str, ...],
+    score_only: str | None,
+) -> tuple[dict[str, Condition], dict[str, str]]:
+    for field in ("key", "features", "context", "inference_context", "outcomes"):
         names = getattr(spec, field)
-        if len(set(names)) != len(names) or (not names and field != "context"):
+        if len(set(names)) != len(names) or (not names and field in ("key", "features")):
             raise ValueError(f"Invalid dataset.{field}: {names!r}")
         for name in names:
             if name not in schema:
                 raise ValueError(f"Unknown dataset.{field} column {name!r}")
-    if schema.get(spec.time_col) != "DATE":
-        raise ValueError(f"Expected DATE column for dataset.time_col {spec.time_col!r}")
+    for field in ("weight_column", "scoring_weight_column", "group_column", "label_column"):
+        if field == "weight_column" and score_only:
+            continue
+        name = getattr(spec, field)
+        if name is not None and name not in schema:
+            raise ValueError(f"Unknown dataset.{field} column {name!r}")
+    for field in ("time_col", "availability_column"):
+        name = getattr(spec, field)
+        if name is not None and schema.get(name) != "DATE":
+            raise ValueError(f"Expected DATE column for dataset.{field} {name!r}")
 
     rules = {}
     normalized = {}
-    for field, source in {
-        "train_period": spec.train_period, "test_period": spec.test_period,
-        "label_condition": spec.label_condition,
+    if (spec.label_column is None) == (spec.label_condition is None):
+        raise ValueError("Expected exactly one of dataset.label.column or dataset.label.condition")
+    expressions = {
+        "train_period": spec.train_period,
+        "test_period": spec.test_period,
         **{f"filters[{i}]": value for i, value in enumerate(spec.filters)},
-    }.items():
+        **{f"train_filters[{i}]": value for i, value in enumerate(train_filters)},
+        **{f"eval_filters[{i}]": value for i, value in enumerate(spec.eval_filters)},
+    }
+    if spec.validation_condition:
+        expressions["validation_condition"] = spec.validation_condition
+    if spec.label_condition is not None:
+        expressions["label_condition"] = spec.label_condition
+    else:
+        normalized["label_column"] = spec.label_column
+    for field, source in expressions.items():
         try:
             rules[field], normalized[field] = bind_condition(source, schema)
         except ValueError as exc:
             raise ValueError(f"dataset.{field}: {exc}") from exc
 
-    # DatasetSpec has no per-column availability declarations. Treat label
-    # inputs as outcomes and keep all context evaluation-only.
-    leaked = rules["label_condition"].columns.intersection(spec.features + spec.key)
+    # Without an availability declaration, treat every label input as an outcome.
+    targets = _label_columns(spec, rules)
+    outcomes = set(spec.outcomes) or targets
+    if not targets.intersection(outcomes) or (
+        spec.label_column and spec.label_column not in outcomes
+    ):
+        raise ValueError("Expected an outcome in the label definition")
+    protected = outcomes | (set(spec.context) - set(spec.inference_context))
+    protected.update({spec.weight_column, spec.scoring_weight_column, spec.availability_column})
+    leaked = protected.intersection(spec.features + spec.key + spec.inference_context)
     if leaked:
-        raise ValueError(f"Cannot use outcome columns as features or keys: {sorted(leaked)}")
+        raise ValueError(
+            f"Cannot use outcome or evaluation-only columns at inference: {sorted(leaked)}"
+        )
     return rules, normalized
 
 
-def _read(
-    db: "DuckDBPyConnection", spec: DatasetSpec, rules: dict[str, Condition],
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _audit(
+    source: Snapshot,
+    spec: DatasetSpec,
+    rules: dict[str, Condition],
+    *,
+    stratify: bool,
+) -> pd.DataFrame:
     filters = [rules[f"filters[{i}]"].to_sql() for i in range(len(spec.filters))]
     keep = " AND ".join(f"({sql})" for sql, _ in filters) or "TRUE"
     train, train_params = rules["train_period"].to_sql()
     test, test_params = rules["test_period"].to_sql()
-    params = [p for _, values in filters for p in values] + train_params + test_params
-    path = str(spec.uri)
+    pool_args = [p for _, values in filters for p in values] + train_params
 
-    # The narrow key scan also accounts for filtered and out-of-period rows.
-    # Keep predicates alongside their keys, never rely on physical scan order.
-    fields = _projection((*spec.key, spec.time_col))
-    audit = db.execute(
-        f"SELECT {fields}, ({keep}) IS TRUE, ({train}) IS TRUE, ({test}) IS TRUE "
-        f"FROM {_SOURCE}", [*params, path],
-    ).df(date_as_object=True)
+    # Read only the audit columns for rows outside the requested population.
+    fields = _projection((*spec.key, spec.time_col, spec.availability_column, spec.group_column))
+    predicates = {"eligible": keep, "pool": train, "test": test}
+    audit_args = pool_args + test_params
+    if spec.validation_condition:
+        # The true preassigned cutoff can be earlier than its first eligible row.
+        predicate, values = rules["validation_condition"].to_sql()
+        predicates["validation"] = predicate
+        audit_args.extend(values)
+    expressions = ", ".join(f"({sql}) IS TRUE" for sql in predicates.values())
+    names = list(predicates)
+    if stratify:
+        # Only the eligible training pool can supply labels for split selection.
+        label, params = (
+            (quote(spec.label_column), [])
+            if spec.label_column
+            else rules["label_condition"].to_sql()
+        )
+        expressions += f", CASE WHEN ({keep}) AND ({train}) THEN ({label}) END"
+        audit_args.extend(pool_args + params)
+        names.append("target")
+    audit = source.read(f"{fields}, {expressions}", field_args=audit_args)
     if audit[list(spec.key)].isna().any().any():
         raise ValueError(f"Found null row key in {spec.key}")
     if audit.duplicated(list(spec.key)).any():
         raise ValueError(f"Found duplicate row keys in {spec.key}")
-    if audit[spec.time_col].isna().any():
+    if spec.time_col and audit[spec.time_col].isna().any():
         raise ValueError(f"Found null time in {spec.time_col}")
-    audit.sort_values(list(dict.fromkeys([spec.time_col, *spec.key])), inplace=True)
+    order = [*spec.key]
+    if spec.time_col and spec.time_col not in order:
+        order.insert(0, spec.time_col)
+    audit.sort_values(order, inplace=True)
     audit.set_index(list(spec.key), drop=False, inplace=True)
-    flags = audit.iloc[:, -3:].set_axis(["eligible", "pool", "test"], axis=1)
-    flags["day"] = audit[spec.time_col]
+    flags = audit.iloc[:, -len(names) :].set_axis(names, axis=1)
+    if spec.time_col:
+        flags["day"] = audit[spec.time_col]
+    if spec.availability_column:
+        flags["available"] = audit[spec.availability_column]
+    if spec.group_column:
+        flags["group"] = audit[spec.group_column]
+    return flags
 
-    fields = _projection((*spec.key, *spec.features, *spec.context,
-                          *sorted(rules["label_condition"].columns)))
-    rows = db.execute(
-        f"SELECT {fields} FROM {_SOURCE} WHERE ({keep}) AND (({train}) OR ({test}))",
-        [path, *params],
-    ).df(date_as_object=True).set_index(list(spec.key), drop=False)
-    expected = flags.index[flags.eligible & (flags.pool | flags.test)]
-    if (not rows.index.is_unique or len(rows) != len(expected)
-            or not expected.isin(rows.index).all()):
-        raise ValueError("Parquet row keys changed between partition and feature reads")
-    return flags, rows
+
+def _read_rows(
+    source: Snapshot,
+    spec: DatasetSpec,
+    rules: dict[str, Condition],
+    flags: pd.DataFrame,
+    manifest: PartitionManifest,
+    score_only: str | None,
+) -> pd.DataFrame:
+    needed = _label_columns(spec, rules).copy()
+    for name, condition in rules.items():
+        if name.startswith(("eval_filters[", "train_filters[")):
+            needed.update(condition.columns)
+    fields = _projection(
+        (
+            *spec.key,
+            *spec.features,
+            *spec.context,
+            *spec.inference_context,
+            None if score_only else spec.weight_column,
+            spec.scoring_weight_column,
+            *sorted(needed),
+        )
+    )
+    filters = [rules[f"filters[{i}]"].to_sql() for i in range(len(spec.filters))]
+    keep = " AND ".join(f"({sql})" for sql, _ in filters) or "TRUE"
+    args = [p for _, values in filters for p in values]
+    if score_only is None:
+        train, train_params = rules["train_period"].to_sql()
+        test, test_params = rules["test_period"].to_sql()
+        where = f"({keep}) AND (({train}) OR ({test}))"
+        args.extend(train_params + test_params)
+        expected = flags.index[flags.eligible & (flags.pool | flags.test)]
+    else:
+        # Restrict feature, context and label reads to the frozen scoring keys.
+        period = "test_period" if score_only == "test" else "train_period"
+        condition, params = rules[period].to_sql()
+        args.extend(params)
+        expected = flags.index[flags.index.isin(manifest.partitions[score_only])]
+        source.db.register("_ml_selected", expected.to_frame(index=False))
+        keys = _projection(spec.key)
+        where = f"({keep}) AND ({condition}) AND ({keys}) IN (SELECT {keys} FROM _ml_selected)"
+    rows = source.read(fields, where=where, where_args=args).set_index(list(spec.key), drop=False)
+    if (
+        not rows.index.is_unique
+        or len(rows) != len(expected)
+        or not expected.isin(rows.index).all()
+    ):
+        raise ValueError("Source row keys changed between partition and feature reads")
+    return rows
+
+
+def _weights(part: pd.DataFrame, name: str | None) -> pd.Series | None:
+    if not name:
+        return None
+    values = part[name]
+    if (
+        values.dtype.kind not in "iuf"
+        or values.isna().any()
+        or not np.isfinite(values).all()
+        or (values < 0).any()
+        or not (values > 0).any()
+    ):
+        raise ValueError(f"Expected finite nonnegative weights with a positive total in {name}")
+    return values
 
 
 def _batches(
-    spec: DatasetSpec, rows: pd.DataFrame, label: Condition, manifest: PartitionManifest,
+    spec: DatasetSpec,
+    rows: pd.DataFrame,
+    rules: dict[str, Condition],
+    manifest: PartitionManifest,
 ) -> dict[str, Batch]:
     keys = [key for group in manifest.partitions.values() for key in group]
-    target = label.evaluate(rows.loc[keys])
-    unknown = int(target.isna().sum())
-    if unknown:
-        raise ValueError(f"{unknown} unknown labels from {sorted(label.columns)}")
-    target = target.astype(int)
+    if spec.label_column is not None:
+        target = rows.loc[keys, spec.label_column]
+        if spec.label_kind == "numeric":
+            validate_numeric_target(target)
+        elif target.isna().any():
+            raise ValueError("Missing class labels")
+    else:
+        label = rules["label_condition"]
+        target = label.evaluate(rows.loc[keys])
+        unknown = int(target.isna().sum())
+        if unknown:
+            raise ValueError(f"{unknown} unknown labels from {sorted(label.columns)}")
+        target = target.astype(int)
     batches = {}
+    train_inputs = {
+        col
+        for name, rule in rules.items()
+        if name.startswith("train_filters[")
+        for col in rule.columns
+    }
+    extra = sorted(train_inputs.difference(spec.features, spec.context))
     for role, group in manifest.partitions.items():
         part = rows.loc[list(group)]
+        context = [*spec.context, *extra] if role == "train" else list(spec.context)
+        weight_column = None
+        if role in ("validation", "test"):
+            for i in range(len(spec.eval_filters)):
+                part = part.loc[rules[f"eval_filters[{i}]"].evaluate(part).fillna(False)]
+            if part.empty:
+                raise ValueError(f"Empty {role} partition after evaluation filters")
+            weight_column = spec.scoring_weight_column
+        elif role in ("train", "inner_validation"):
+            weight_column = spec.weight_column
         batches[role] = Batch(
-            X=part[list(spec.features)], y=target.loc[part.index],
-            context=part[list(spec.context)] if spec.context else None,
+            X=part[list(spec.features)],
+            y=target.loc[part.index],
+            context=part[context] if context else None,
+            sample_weight=_weights(part, weight_column),
+            inference_context=part[list(spec.inference_context)]
+            if spec.inference_context
+            else None,
         )
     return batches
 
 
 def load_dataset(
-    spec: DatasetSpec, *, outcomes_through: date | None = None, gap_days: int = 0,
-    calibration_days: int = 0, correction_days: int = 0, inner_validation_days: int = 0,
+    spec: DatasetSpec,
+    *,
+    registry: Registry | None = None,
+    frame: pd.DataFrame | None = None,
+    replay: PartitionManifest | Mapping | None = None,
+    score_only: str | None = None,
+    train_filters: tuple[str, ...] = (),
+    outcomes_through: date | None = None,
+    gap_days: int = 0,
+    calibration_days: int = 0,
+    correction_days: int = 0,
+    inner_validation_days: int = 0,
 ) -> Dataset:
-    """Plan and load the resolved binary train task.
+    """Read a local snapshot, plan the training pool and freeze its ordered source keys.
 
-    Supply the inclusive outcome watermark when known. Otherwise the snapshot
-    must already carry observed outcomes for all test dates. The final feature
-    date need not be the final outcome date.
+    For a frame source supply the input DataFrame separately. Project sources and
+    processors use the same registry as their project. A persisted partition manifest
+    can be supplied to replay a holdout without drawing it again. For a frozen
+    model, score_only="test" or "validation" skips training batches and fit-only
+    columns. Random validation requires the full eligible pool or frozen keys.
+    Columns used only by train_filters travel in training context so the trainer
+    can select estimator rows after the preprocessor has seen the full fold.
     """
-    if spec.source != "parquet":
-        raise ValueError(f"Unsupported dataset.source {spec.source!r}")
-    if spec.split_method != "time_based":
-        raise ValueError(f"Unsupported dataset.split_method {spec.split_method!r}")
-    if not spec.uri.is_file():
-        raise FileNotFoundError(spec.uri)
+    if score_only not in (None, "test", "validation"):
+        raise ValueError("score_only must be 'test' or 'validation'")
+    if spec.outcomes_through is not None:
+        declared = date.fromisoformat(spec.outcomes_through)
+        outcomes_through = declared if outcomes_through is None else min(declared, outcomes_through)
 
-    import duckdb
-
-    with duckdb.connect() as db:
-        description = db.execute(f"SELECT * FROM {_SOURCE} LIMIT 0", [str(spec.uri)]).description
-        schema = {name: str(kind) for name, kind, *_ in description}
-        rules, normalized = _bind(spec, schema)
-        flags, rows = _read(db, spec, rules)
-
-    manifest = plan_partitions(
-        flags,
-        validation_start=date.fromisoformat(spec.validation_start),
-        test_start=rules["test_period"].lower_bound(spec.time_col),
-        horizon_days=spec.horizon_days, gap_days=gap_days, correction_days=correction_days,
-        calibration_days=calibration_days, inner_validation_days=inner_validation_days,
-        outcomes_through=outcomes_through, expressions=normalized,
-    )
-    return Dataset(_batches(spec, rows, rules["label_condition"], manifest), manifest)
+    with open_snapshot(spec, registry or Registry(), frame) as source:
+        if score_only == "test":
+            spec = replace(spec, group_column=None, validation_condition=None)
+        rules, normalized = _bind(
+            spec, source.schema(), () if score_only else train_filters, score_only
+        )
+        flags = _audit(
+            source,
+            spec,
+            rules,
+            stratify=score_only != "test"
+            and replay is None
+            and (spec.stratify or spec.split_method == "stratified"),
+        )
+        manifest = plan_partitions(
+            flags,
+            split_method=spec.split_method,
+            validation_size=spec.validation_size,
+            split_seed=spec.split_seed,
+            stratify=spec.stratify,
+            replay=replay,
+            score_only=score_only,
+            validation_start=date.fromisoformat(spec.validation_start)
+            if spec.validation_start
+            else None,
+            test_start=rules["test_period"].lower_bound(spec.time_col) if spec.time_col else None,
+            horizon_days=spec.horizon_days,
+            gap_days=gap_days,
+            correction_days=correction_days,
+            calibration_days=calibration_days,
+            inner_validation_days=inner_validation_days,
+            outcomes_through=outcomes_through,
+            expressions=normalized,
+        )
+        rows = _read_rows(source, spec, rules, flags, manifest, score_only)
+    return Dataset(_batches(spec, rows, rules, manifest), manifest, source.digest)

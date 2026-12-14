@@ -12,7 +12,6 @@ from ._validation import (
     ParameterError,
     RegistryError,
     check_export,
-    logistic_parameters,
     parameters,
     qualified,
 )
@@ -43,6 +42,7 @@ class Entry:
     name: str
     symbol: Callable | None = None
     capabilities: Capabilities | None = None
+    builtin: bool = False
 
     @property
     def path(self) -> str:
@@ -59,8 +59,6 @@ class Entry:
     def validate(self, values: Mapping[str, object], *, sample_weight: bool = False) -> dict:
         if sample_weight and not (self.capabilities and self.capabilities.sample_weight):
             raise RegistryError(f"{self.path} does not support sample weights")
-        if self.symbol is None and self.name == "logistic_regression":
-            return parameters(logistic_parameters, values)
         return parameters(self.symbol, values)
 
     def create(self, **values):
@@ -71,20 +69,28 @@ class Entry:
 
 
 _BUILTINS = (
-    Entry("source", "parquet"),
-    Entry("splitter", "time_based"),
-    Entry("task", "train"),
-    Entry(
-        "estimator",
-        "logistic_regression",
-        capabilities=Capabilities(
-            frozenset({"binary"}),
-            frozenset({"probability"}),
-            1,
-            sample_weight=True,
-        ),
+    *(Entry("source", name, builtin=True) for name in ("parquet", "frame", "duckdb")),
+    *(
+        Entry("splitter", name, builtin=True)
+        for name in (
+            "time_based",
+            "random",
+            "stratified",
+            "grouped",
+            "preassigned",
+        )
     ),
+    Entry("task", "train", builtin=True),
+    Entry("task", "evaluate", builtin=True),
 )
+
+# A family exports its own public adapters. Keep framework imports inside adapter methods.
+_MODULES = {
+    "estimator": ("pipeline.estimators.sklearn",),
+    "preprocessor": ("pipeline.preprocessors",),
+    "metric": ("evaluation.metrics",),
+    "sampler": ("training.samplers",),
+}
 
 
 class Registry:
@@ -95,6 +101,8 @@ class Registry:
         self._catalog: dict[str, dict[str, Entry]] = {}
 
     def _exports(self, kind: str):
+        for path in _MODULES.get(kind, ()):
+            yield from self._collect(import_module(f"machine_learning_lib.{path}"), kind, True)
         if not self.package:
             return
         category = f"{self.package}.{kind}s"
@@ -109,8 +117,15 @@ class Registry:
             exc.add_note(f"Importing category {category}")
             raise
 
+        yield from self._collect(module, kind, False)
+
+    @staticmethod
+    def _collect(module, kind: str, builtin: bool):
+        category = module.__name__
         for binding, symbol in vars(module).items():
-            if binding.startswith("_") or not (inspect.isclass(symbol) or inspect.isfunction(symbol)):
+            if binding.startswith("_") or not (
+                inspect.isclass(symbol) or inspect.isfunction(symbol)
+            ):
                 continue
             declaration = register.declaration(symbol)
             if declaration is None:
@@ -121,7 +136,7 @@ class Registry:
                 )
             check_export(symbol, declaration)
             caps = symbol.capabilities if kind == "estimator" else None
-            yield Entry(kind, declaration.name, symbol, caps)
+            yield Entry(kind, declaration.name, symbol, caps, builtin)
 
     def _load(self, kind: str) -> None:
         if kind in self._catalog:
@@ -135,8 +150,9 @@ class Registry:
             for item in self._exports(category):
                 previous = entries.get(item.name)
                 if previous and previous.symbol is not item.symbol:
+                    origin = f"built-in {previous.name} " if previous.builtin else ""
                     raise RegistryError(
-                        f"duplicate alias {item.name!r}: {previous.path} and {item.path}"
+                        f"duplicate alias {item.name!r}: {origin}{previous.path} and {item.path}"
                     )
                 entries[item.name] = item
         for category in group:
@@ -159,7 +175,9 @@ class Registry:
         if name not in choices:
             hint = ""
             if self.package:
-                paths = " or ".join(f"{self.package.replace('.', '/')}/{k}s/__init__.py" for k in kinds)
+                paths = " or ".join(
+                    f"{self.package.replace('.', '/')}/{k}s/__init__.py" for k in kinds
+                )
                 hint = f". Export a decorated symbol in {paths}"
             raise RegistryError(f"unknown {kind} {name!r}, available: {sorted(choices)}{hint}")
         entry = choices[name]

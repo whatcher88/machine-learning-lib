@@ -1,4 +1,4 @@
-"""Local dataset reading and forward partitioning."""
+"""Local snapshot readers and deterministic partition planning."""
 
 from .dataset import Dataset, load_dataset
 from .partitions import PartitionManifest

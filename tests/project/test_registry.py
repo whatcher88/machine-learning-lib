@@ -52,7 +52,7 @@ def test_lookup_for_inference_and_fresh_instances(project):
     assert transform.create() is not transform.create()
     assert transform.create(units_per_sale=4).units_per_sale == 4
     assert "example_ml.evaluators" not in sys.modules
-    assert {(e.kind, e.name) for e in project.registry.components() if e.symbol} == {
+    assert {(e.kind, e.name) for e in project.registry.components() if not e.builtin} == {
         ("postprocessor", "expected_units"),
         ("evaluator", "unit_errors"),
     }
@@ -86,7 +86,7 @@ def hidden(actual, predicted):
     return 1.0
 """)
     import_module("example_ml.metrics.helpers")
-    assert project.registry.components("metric") == ()
+    assert not any(not e.builtin for e in project.registry.components("metric"))
     with pytest.raises(RegistryError, match="example_ml/metrics/__init__.py"):
         project.registry.lookup("metric", "hidden")
     (category_path / "__init__.py").write_text("from .helpers import hidden\n")
@@ -283,3 +283,17 @@ def error(actual, predicted): return 0.
         stream.write("    - name: units_mae\n")
     with pytest.raises(ConfigError, match="base.yaml.*duplicate score 'units_mae'"):
         project.resolve("example.baseline")
+
+
+def test_duplicate_builtin_exports_fail_before_construction(monkeypatch):
+    from machine_learning_lib import register
+    from machine_learning_lib.pipeline.estimators import sklearn
+    from machine_learning_lib.registry import Registry
+
+    @register.estimator("logistic_regression")
+    class Duplicate(sklearn.LogisticRegression):
+        pass
+
+    monkeypatch.setattr(sklearn, "Duplicate", Duplicate, raising=False)
+    with pytest.raises(RegistryError, match="duplicate alias.*logistic_regression.*Duplicate"):
+        Registry().lookup("estimator", "logistic_regression")

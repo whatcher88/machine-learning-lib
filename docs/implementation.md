@@ -1,20 +1,22 @@
 # Implementation plan
 
-This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. All milestones are proposed. No Python package, AWS resources or agent skills have been installed by this proposal.
+This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. Milestone 1 is complete for local execution. The [architecture checkpoint](checkpoint.md) records the release evidence and remaining ownership.
 
-**For multiple coding sessions, start with the [parallel development plan](#parallel-development-plan).** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
+**For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
 ## First working release
 
-Start with a small binary classification project. The first working path resolves an inherited YAML template, reads a frozen Parquet fixture, fits a CPU model, computes a custom business metric, stores a model and results in DuckDB, and reloads the model from a new process. The same fixture exercises the CLI and Python API.
+Keep the original binary example as a compatibility fixture. Also run the mixed-column, regression and project-defined multiclass checks before sharing a new baseline. The first working path resolves an inherited YAML template, reads a frozen Parquet fixture, fits a CPU model, computes a custom business metric, stores a model and results in DuckDB, and reloads the model from a new process. The same fixture exercises the CLI and Python API.
 
 ```bash
-ml validate example.baseline --project projects/example --show-resolved
-ml run example.baseline --project projects/example --json
-ml inspect example-001 --project projects/example --json
+export ML_PROJECT="$(mktemp -d)/example"
+cp -R tests/fixtures/example "$ML_PROJECT"
+ml validate example.baseline --show-resolved --request-id demo
+ml run example.baseline --request-id demo --json
+ml inspect example-001 --json
 ```
 
-Use the run ID returned by the second command in place of `example-001`. The first fixture uses a built-in logistic regression baseline, a small custom prediction transform and a fixture-only evaluator. Use synthetic inputs to exercise both loading modes and a local release rehearsal. Start [consumer compatibility work](#consumer-migrations) when each project begins migrating.
+Use the run ID returned by `ml run` in place of `example-001`. See the [quickstart](../README.md#try-the-local-fixture) for installation and the matching Python calls. The first fixture uses a built-in logistic regression baseline, a small custom prediction transform and a fixture-only evaluator. Use synthetic inputs to exercise both loading modes and a local release rehearsal. Start [consumer compatibility work](#consumer-migrations) when each project begins migrating.
 
 ### Package boundaries
 
@@ -23,16 +25,39 @@ Use the run ID returned by the second command in place of `example-001`. The fir
 | `types` and `contracts` | Typed batches, prediction fields, result records, public base classes and errors | Standard library and declared core data types |
 | `config` and `registry` | Project discovery, inheritance, validation, category imports, normalized plans | Contracts and decorated project exports |
 | `data` | Readers, expression compilation, keys, manifests, partition plans and fold checks | Contracts and validated data specifications |
-| `pipeline` and `training` | Fitted transforms, estimator adapters, trainer, calibrators and postprocessors | Contracts and resolved factories |
+| `pipeline` | Build, run and restore the ordered prediction stages and their fitted state | Contracts and resolved component factories |
+| `training` | Fit policy, row selection, stage-specific training splits and diagnostics | Batches and the pipeline fit interface |
 | `evaluation` and `tasks` | Scalars, segment reports, task orchestration, fold and sweep aggregation | Data and training through task context |
 | `artifacts` and `results` | Model codecs, checksums, DuckDB schema, migrations, persistence and sync | Typed result records |
-| `runtime` | Environment checks, private environment cache, inference workers and release verification | Verified artifacts, runtime locks and prediction contracts |
+| `runtime` and `releases` | Environment checks, private environment cache, inference workers and release verification | Verified artifacts, runtime locks and prediction contracts |
 | `backends` and `tracking` | Local execution, SageMaker submission, S3 and W&B adapters | Backend, artifact store and tracker interfaces |
 | `api` and `cli` | Public functions, argument binding, errors and JSON rendering | The same application functions |
 
 Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Keep package initialization free of project discovery, SDK connections, environment mutation and dataset reads.
 
-**Proposed Python floor is 3.11.** Use this version for the first training and inference fixtures.
+**Python 3.11** is the minimum version. The offline runtime uses POSIX file locks, a compatible interpreter, `venv` and `ensurepip`.
+
+### Pipeline layout
+
+Keep the [prediction stages](design.md#what-belongs-in-the-pipeline) together. The problem determines the target and output contracts. The framework determines which adapter constructs the native estimator.
+
+```text
+src/machine_learning_lib/pipeline/
+  base.py                       # Shared fit, transform and predict lifecycle
+  binary.py                     # Positive class and two-class target
+  multiclass.py                 # Ordered class axis
+  regression.py                 # Finite numeric target
+  columns.py                    # Fit groups, validate schemas, preserve lineage
+  preprocessors/                # Imputation, standardization and one-hot encoding
+  estimators/sklearn/
+    base.py                     # Native fit, prediction normalization and default codec
+    logistic_regression.py
+    linear_regression.py
+  factory.py                    # Problem selection and project catalog binding
+  state.py                      # Stage state, identities, schemas and legacy reload
+```
+
+Project calibrators and postprocessors already run through the common pipeline. Add built-in `calibrators/` and `postprocessors/` when their first production implementations land. Each estimator family owns its category exports. The registry collects the decorated exports and enforces name uniqueness. Keep adapter-specific imports outside shared code. Preserve migration tests when changing recorded paths.
 
 ### Execution sequence
 
@@ -45,7 +70,7 @@ Export the small public API from the library root. Keep optional dependencies be
 
 ## Parallel development plan
 
-Start with **four sessions total**. One leads integration and also takes the first project task. Three others build data handling, fitting and model packaging. Keep the bootstrap small so the other sessions can start quickly.
+The following bootstrap and handoff plan records the completed Milestone 1 work. For new assignments, use [parallel work after the first local run](#parallel-work-after-the-first-local-run).
 
 ### Shared starting commit
 
@@ -58,6 +83,8 @@ The integration session goes first on `codex/m1-integration`. Include the design
 **Ready to split** when `python -m pytest tests/contracts` passes offline in a fresh checkout with the declared dependencies installed. The tests construct a request, import the fixture components, pass keyed fixture data through the public types and exercise the reader/writer and result interfaces with in-memory test doubles. A working trainer, database and worker are unnecessary at this point. Give every initial session the same commit SHA.
 
 ### First four sessions
+
+These are the original bootstrap assignments. See [current ownership](checkpoint.md#remaining-ownership-and-acceptance-criteria) before moving contributors to the next assignments.
 
 | Session | Start from the shared commit | Next assignment |
 |---|---|---|
@@ -76,12 +103,12 @@ Paths below are relative to `src/machine_learning_lib/`. Each owner also writes 
 |---|---|---|
 | Project | `config/`, `registry/` | [Resolve](#project-and-component-resolution) the inherited fixture to the agreed request. Reject a missing profile and duplicate component aliases |
 | Data | `data/` | Given the sample data spec, return the expected [partition keys and batches](#data-and-fitting). Shuffling rows preserves membership and no label crosses its cutoff |
-| Fit | `pipeline/`, `training/`, `sklearn/` | Fit logistic regression on fixture batches and apply the custom transform. Round-trip [estimator state](components.md#estimator) through the in-memory reader/writer and reproduce keyed predictions |
+| Fit | `pipeline/`, `training/` | Pass [checks A–E](checkpoint.md#evidence-required-before-parallel-work) with Data, Project and Bundle. Require mixed features, multiple problems, sampled and held-out stages, custom components and exact replay |
 | Score | `evaluation/`, `tasks/train.py` | Reproduce the hand-checked metric from fixed predictions. Run [TrainTask](design.md#what-a-training-task-runs) with a test context and return a `TaskResult` without writing to storage |
 | Bundle | `artifacts/` | Build the [whole consumer wheel](#building-and-restoring-a-consumer-wheel), write and verify an archive with sample fitted state, and reject changed bytes before importing project code |
 | Store | `results/`, including all database migrations | [Persist](#persistence-and-read-api) a sample result and opaque archive bytes. Verify request retries, chunk integrity, export and metadata-only inspection without loading the model |
-| Runtime | `runtime/` | Launch a fixture task with the bundled wheel. Exercise [environment reuse and worker cleanup](#loading-in-an-isolated-worker) and [release rollback](#verifying-a-production-release) with a fixture codec |
-| Integration | `api/`, `cli/`, `backends/local/`, package root exports, `tests/integration/` | Bind the real implementations, supply the task context and run the [integration checks](#integration-checks) through public entry points |
+| Runtime | `runtime/`, `releases/` | Launch a fixture task with the bundled wheel. Exercise [environment reuse and worker cleanup](#loading-in-an-isolated-worker) and [release rollback](#verifying-a-production-release) with a fixture codec |
+| Integration | `api/`, `cli/`, `backends/`, package root exports, `tests/integration/` | Bind the real implementations, supply the task context and run the [integration checks](#integration-checks) through public entry points |
 
 The integration session owns `types/`, `contracts/`, registration decorators, shared fixtures and contract tests, packaging files, dependency locks, CI and shared documentation throughout. If a session needs a shared change, send a minimal failing example and the proposed signature to integration. Land the change once, update affected branches and rerun their contract tests. Continue unrelated work while it is pending.
 
@@ -122,6 +149,8 @@ The lead tests each ready branch against the latest integration commit before me
 Model extensions can overlap CV and ranking once the local training and result interfaces pass. Cloud adapter tests can start against stable interfaces without running a paid job. For each new batch of assignments, repeat the ownership and handoff process. Keep [consumer migrations](#consumer-migrations) separate until each project adopts the library.
 
 ## Milestone 1 — Configuration, local train and reload
+
+**Complete locally.** See the [verification record](checkpoint.md#milestone-1-release-checks) for the tested interfaces, fixtures and deployment boundaries. Live cloud parity is part of Milestone 4.
 
 ### Project and component resolution
 
@@ -201,7 +230,7 @@ Start with one migration for run metadata, scalar metrics, table descriptors, ar
 
 ## Milestone 2 — Model families and output correction
 
-1. Add the CatBoost adapter, calibrated probabilities, multiclass and regression paths, optional per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
+1. Expand the tested multiclass and regression contracts with CatBoost, LightGBM, XGBoost, production calibration, per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
 2. Use a synthetic composite predictor with frozen downstream assets. Check key alignment, routing and prediction parity after reload in both modes.
 3. Fit the optional correction on strictly earlier, fully observed raw forecasts from the same frozen pipeline. Compare global, grouped and uncorrected paths on subsequent validation periods. Use a separate leaderboard version if the correction policy is fixed differently. A new version needs prospective evidence of improvement. Retain the identity path for rollback.
 

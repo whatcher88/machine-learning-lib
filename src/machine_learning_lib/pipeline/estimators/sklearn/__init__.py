@@ -1,0 +1,7 @@
+"""Scikit-learn adapters for the shared estimator contract."""
+
+from .base import SklearnEstimator
+from .linear_regression import LinearRegression
+from .logistic_regression import LogisticRegression
+
+__all__ = ["LinearRegression", "LogisticRegression", "SklearnEstimator"]

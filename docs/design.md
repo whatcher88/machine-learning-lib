@@ -1,6 +1,6 @@
 # A shared declarative ML library
 
-**Design proposal for review · v0.12**
+**Design proposal for review · v0.13**
 
 The examples specify the proposed public API. [Implementation plan](implementation.md) covers the delivery sequence and acceptance tests. [Component contracts](components.md) defines what each extension implements.
 
@@ -426,7 +426,7 @@ For example, after editing a custom transform, a notebook can still score a batc
 
 ```python
 with ml.load(previous_run.model_uri, isolated=True) as predictor:
-    predictions = predictor.predict_all(batch.X, context=batch.inference_context)
+    predictions = predictor.predict(batch.X, context=batch.inference_context)
     print(predictor.input_schema)
 ```
 
@@ -594,6 +594,7 @@ Use one condition language for `dataset.label.condition`, dataset and trainer fi
 
 ```yaml
 dataset:
+  outcomes: [next14d_cantidad]
   label:
     condition: "next14d_cantidad > stock_bodega"
   filters:
@@ -601,7 +602,7 @@ dataset:
     - "(precio_publico > 0 and stock_bodega > 0) or is_pan == 1"
 ```
 
-The label compares two columns on the same row. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
+The label compares two columns on the same row. Declaring `outcomes` separates future sales from current stock. Without this declaration the reader protects every label input. Use `dataset.inference_context` for fields available when predicting. Keep observed values in evaluation context. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
 
 For the five sample rows below, the filter runs on input columns and the label is derived on eligible rows.
 
@@ -690,6 +691,25 @@ For 900 majority and 100 minority rows after training filters, this keeps 200 ma
 
 This extends Fortify’s existing fit-before-sampling behavior by moving the training filter after preprocessing. Put an exclusion in `dataset.filters` if those rows must be invisible to every learned step. Translate Fortify’s `filters.evaluation` to `filters.eval`. To compare samplers, freeze both filters in a reference template and allow only `trainer.sampling` and the model name to vary. Changing the evaluation population creates a different leaderboard.
 
+### What belongs in the pipeline
+
+**Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
+
+The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipeline`. Their shared `BasePipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
+
+| Stage | Input and output | Current checkpoint |
+|---|---|---|
+| Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
+| Estimator | Transformed features to keyed predictions | Built-in logistic and linear regression, project-defined classifiers including a three-class fixture, raw score fixture |
+| Calibration | Held-out scores and targets to a fitted probability mapping | Custom binary score mapping with separate rows. Production and grouped calibrators belong to Milestone 2 |
+| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered fixed transforms and held-out fitted corrections. Preserve upstream fields |
+
+Call `predictions = model.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification pipelines also offer `predict_proba`.
+
+The library owns the outer pipeline. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
+
+The trainer controls which rows each stage may fit on. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
+
 ### What a training task runs
 
 A user calls `ml.run`. The library builds a request for the selected task. The following Python sketch shows the proposed boundary between the built-in training task and the shared services. These imports belong to a task author. The [notebook example](#using-python-directly) uses the public convenience API.
@@ -708,7 +728,7 @@ class TrainTask(Task):
             correction=data.correction,
         )
         scored = ctx.scoring_data(ctx.options.score_on)
-        predictions = pipeline.predict_all(scored.X, context=scored.inference_context)
+        predictions = pipeline.predict(scored.X, context=scored.inference_context)
         report = ctx.evaluate(scored, predictions)
         return TaskResult(
             model=pipeline,
@@ -720,7 +740,7 @@ class TrainTask(Task):
 
 1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The trainer carves any early-stopping data from the remaining fit rows.
 2. `new_pipeline()` constructs unfitted components. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. It returns per-fit diagnostics. The fitted pipeline can now serve predictions.
-3. `scoring_data()` checks the selected split and evaluation filters. `predict_all` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
+3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
 
 ### Calibration by dimension
@@ -794,12 +814,12 @@ import machine_learning_lib as ml
 
 spec = ml.resolve("sales14.trees")
 data = ml.load_dataset(spec, splits=["train", "calibration", "validation"])
-model = ml.build_pipeline(spec.pipeline)
+model = ml.build_pipeline(spec.pipeline, problem=spec.problem)
 trainer = ml.Trainer(spec.trainer)
 fit = trainer.fit(model, data.train, calibration=data.calibration)
 
 validation = data.validation
-predictions = model.predict_all(validation.X, context=validation.inference_context)
+predictions = model.predict(validation.X, context=validation.inference_context)
 report = ml.evaluate(predictions, validation, spec.evaluation, filters=spec.trainer.filters.eval)
 print(report.scalars["auc_pr"], report.scalars["units_mae"])
 ```
@@ -995,7 +1015,7 @@ The built-in `tabular_mlp` and project networks use the same `TorchEstimator` ad
 ```python
 # src/pcfactory_ml/estimators/sales_net.py
 from machine_learning_lib import register
-from machine_learning_lib.torch import TorchEstimator
+from machine_learning_lib.pipeline.estimators.torch import TorchEstimator
 
 @register.estimator("sales_net")
 class SalesNet(TorchEstimator):
@@ -1359,17 +1379,18 @@ The design draws on these local checkouts. Paths are relative to their respectiv
 
 ## Build checklist
 
-These are capabilities and acceptance criteria for the subsequent implementation design.
+The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
 
 - [ ] **Package and API.** Publishable Python package, typed configuration, marker discovery, template inheritance, task selection and resource overrides, project registries, decorators and explicit category imports, validation, shared CLI/Python entry point and optional dependencies for AWS, W&B, boosting and Torch.
 - [ ] **Data.** Existing snapshots, read-only DuckDB, manifest hashing, split policies, filters, samplers, row weights and leakage tests. Check expression parity between readers, including nulls, nested logic and column comparisons. Verify preprocessing sees the full training fold and sampling affects only estimator rows. Prove local and S3 mirrors produce the same partitions.
 - [ ] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
 - [ ] **Models.** Column pipelines, sklearn adapters, CatBoost baseline, calibration, postprocessing and named prediction outputs. Add LightGBM and XGBoost for Fortify comparisons. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
-- [ ] **Serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify release manifest checks, prediction parity before traffic and rollback to the previous model and image.
+- [x] **Local serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify approved manifests, prediction parity and rollback with two pinned runtime descriptors in the local rehearsal.
+- [ ] **Deployed serving.** Verify the same release gates against real image digests and the deployment service during cloud integration.
 - [ ] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Verify an independent business metric can select the winner. Test named conditions, overlaps, global thresholds, sparse slices, fold aggregation and post-training segment replay.
 - [ ] **Experiment tasks.** Cross-validation, Optuna tuning, learning and validation curves, feature selection, time-based analysis and drift diagnostics. Test fold isolation and summary aggregation. Verify omitted and explicit `train` calls resolve identically, a child missing `profile` fails, and a one-call override leaves subsequent calls unchanged.
 - [ ] **Task outputs.** Test model reload and metadata, optional diagnostics on supported and unsupported estimators, and CSV/Parquet round trips. Verify a four-fold run publishes one table and zero models in DuckDB and S3.
-- [ ] **Local results.** Implement versioned DuckDB tables, migrations, model chunk storage, scoped sync and explicit exports. Test two runs of one template, duplicate imports, a late finding, failed checksums, concurrent readers and writers, and offline model reload after staging cleanup.
+- [x] **Local results.** Implement versioned DuckDB tables, migrations, model chunk storage, scoped sync and explicit exports. Test two runs of one template, duplicate imports, a late finding, failed checksums, concurrent readers and writers, and offline model reload after staging cleanup.
 - [ ] **Leaderboard.** W&B writer and reader, local summaries, comparison keys, versioned objectives, budgets, agent attribution, deterministic ranking, failed-run recovery, versioned findings and audit history. Verify reservations, retries and score integrity across workers. Test one leaderboard across tasks, opt-out precedence, best-point means for both directions, incomplete folds and consistent rankings in DuckDB and W&B.
 - [ ] **Skills.** Install the experiment and results workflows for both clients. Verify agents can find and compare exact IDs using the documented query order. Have each submit a candidate to one fixture leaderboard. Verify concurrent writes, a failed attempt, a tie and an incompatible run.
 - [ ] **AWS.** S3 artifact store, versioned CPU/GPU images, SageMaker job lifecycle, logs, cost limits and reconnect support. Compare the same small seeded task locally and remotely within declared tolerances.

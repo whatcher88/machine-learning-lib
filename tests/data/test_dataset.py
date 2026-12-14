@@ -17,6 +17,25 @@ def write_rows(spec, rows):
     rows.to_parquet(spec.uri, index=False)
 
 
+def test_read_raw_target_outside_context(spec):
+    rows = pd.read_parquet(spec.uri)
+    rows["units"] = rows["units"] / 2.0
+    write_rows(spec, rows)
+    dataset = load_dataset(replace(spec, label_condition=None, label_column="units", context=()))
+    assert dataset.manifest.expressions["label_column"] == "units"
+    test = dataset.scoring_data("test")
+    assert test.context is None
+    assert test.y.tolist() == [0.0, 0.5, 1.5, 0.5]
+
+
+@pytest.mark.parametrize(("column", "message"), [
+    ("missing", "Unknown"), ("visits", "outcome"), ("id", "outcome"), ("day", "numeric"),
+])
+def test_invalid_raw_target(spec, column, message):
+    with pytest.raises(ValueError, match=message):
+        load_dataset(replace(spec, label_condition=None, label_column=column))
+
+
 def test_fixture_matches_shared_batches(spec, example_expected, example_batches):
     dataset = load_dataset(spec)
     training = dataset.training_data()
@@ -106,6 +125,8 @@ def test_invalid_keys_and_dates(spec, column, value, message):
     ({"key": ()}, "key"),
     ({"key": ("id", "id")}, "key"),
     ({"features": ("visits", "units")}, "outcome"),
+    ({"label_column": "units"}, "exactly one"),
+    ({"label_condition": None}, "exactly one"),
     ({"features": ("missing",)}, "missing"),
     ({"filters": ("branch != '11'",)}, "branch"),
     ({"test_period": "day >= '2026-01-10'"}, "overlap"),
@@ -190,3 +211,25 @@ def test_missing_first_test_day_does_not_shift_negated_cutoff(spec):
         spec, test_period="not (day < '2026-01-11' or day >= '2026-01-15')",
     ))
     assert dataset.manifest.excluded == ("r06", "r10")
+
+
+def test_declared_outcomes_context_and_stopping(spec):
+    declared = replace(spec, outcomes=("units",), label_condition="units > visits",
+                       inference_context=("price",), outcomes_through="2026-01-15")
+    data = load_dataset(declared, inner_validation_days=2)
+    assert data.training_data().stopping is data.batches["inner_validation"]
+    assert list(data.scoring_data("test").inference_context) == ["price"]
+    for change in ({"inference_context": ("units",)}, {"features": ("units",)}):
+        with pytest.raises(ValueError, match="outcome"):
+            load_dataset(replace(declared, **change))
+
+
+def test_decimal_comparison_retains_precision(spec):
+    from decimal import Decimal
+
+    rows = pd.read_parquet(spec.uri)
+    rows["demand"] = Decimal(9007199254740993)
+    rows["stock"] = Decimal(9007199254740992)
+    write_rows(spec, rows)
+    data = load_dataset(replace(spec, label_condition="demand > stock"))
+    assert data.scoring_data("test").y.tolist() == [1] * 4

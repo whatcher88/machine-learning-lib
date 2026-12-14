@@ -54,3 +54,15 @@ def test_duckdb_frame_parity(rows, source, expected):
 def test_invalid_conditions(source):
     with pytest.raises(ValueError):
         parse_condition(source, {"id": "VARCHAR", "visits": "BIGINT", "day": "DATE"})
+
+
+@pytest.mark.parametrize("expression", ["x > 0", "x is null", "x is not null", "not (x > 0)"])
+def test_ieee_nan_is_missing_in_both_readers(expression):
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE sample AS SELECT 'NaN'::DOUBLE AS x")
+        rule = parse_condition(expression, {"x": "DOUBLE"})
+        sql, params = rule.to_sql()
+        value = db.execute(f"SELECT {sql} FROM sample", params).fetchone()[0]
+        frame = db.execute("FROM sample").df()
+        actual = rule.evaluate(frame).iloc[0]
+        assert (None if pd.isna(actual) else bool(actual)) == value

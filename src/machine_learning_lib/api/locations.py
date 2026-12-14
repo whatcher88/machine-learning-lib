@@ -1,0 +1,58 @@
+"""Resolve opaque model archives against an independent project or release record."""
+
+from hashlib import sha256
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from ..artifacts import verify_archive
+from ..config import Project
+from ..results import ResultStore
+
+
+def result_store(project: Project) -> ResultStore:
+    return ResultStore(project.results_path, project.marker.project_name)
+
+
+def read_location(uri, *, root: Path, read_object=None) -> bytes:
+    if isinstance(uri, Path):
+        return (root / uri).read_bytes()
+    url = urlsplit(uri)
+    if not url.scheme:
+        return (root / uri).read_bytes()
+    if url.scheme == "file" and url.netloc in ("", "localhost") and not (url.query or url.fragment):
+        return (root / unquote(url.path)).read_bytes()
+    if url.scheme == "s3" and url.netloc and url.path.strip("/"):
+        if read_object is not None:
+            return read_object(uri)
+        try:
+            import boto3
+        except ImportError as exc:
+            raise ValueError("S3 reads require the optional boto3 adapter or read_object") from exc
+        response = boto3.client("s3").get_object(Bucket=url.netloc, Key=unquote(url.path[1:]))
+        with response["Body"] as stream:
+            return stream.read()
+    raise ValueError(f"Unsupported or invalid model URI {uri!r}")
+
+
+def resolve_archive(uri, project: Project, *, read_object=None):
+    store = result_store(project)
+    if isinstance(uri, str) and uri.startswith("duckdb:"):
+        url = urlsplit(uri)
+        parts = url.path.strip("/").split("/")
+        if (
+            url.netloc != "results"
+            or len(parts) != 2
+            or parts[1] != "model"
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError("Expected duckdb://results/<run_id>/model")
+        run_id = parts[0]
+        trusted = store.trusted_digest(run_id)
+        data = store.read_archive(run_id)
+    else:
+        data = read_location(uri, root=project.root, read_object=read_object)
+        trusted = sha256(data).hexdigest()
+        if not project.results_path.exists() or not store.is_trusted(trusted):
+            raise ValueError("Archive has no trusted model digest in this project")
+    return verify_archive(data, trusted_sha256=trusted)

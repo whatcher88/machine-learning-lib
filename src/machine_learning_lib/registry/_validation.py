@@ -3,12 +3,19 @@
 import inspect
 import re
 from collections.abc import Callable, Mapping
-from typing import Annotated, get_type_hints
+from typing import get_type_hints
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from .. import register
-from ..contracts import Estimator, Evaluator, Postprocessor, Task
+from ..contracts import (
+    Calibrator,
+    Estimator,
+    Evaluator,
+    Postprocessor,
+    Preprocessor,
+    Task,
+)
 from ..types import Capabilities
 
 
@@ -37,7 +44,10 @@ def _fields(value) -> bool:
     return isinstance(value, (set, frozenset)) and all(isinstance(s, str) and s for s in value)
 
 
-_BASES = {"estimator": Estimator, "evaluator": Evaluator, "postprocessor": Postprocessor, "task": Task}
+_BASES = {
+    "estimator": Estimator, "evaluator": Evaluator, "postprocessor": Postprocessor,
+    "preprocessor": Preprocessor, "calibrator": Calibrator, "task": Task,
+}
 # For extension points without a shared ABC, check the documented call shape.
 _METHODS = {
     "source": {"read": 1},
@@ -91,7 +101,7 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
         if kind == "estimator" and method == "fit":
             extra = {"context": None}
         if kind == "trainer":
-            extra = {"calibration": None, "correction": None}
+            extra = {"calibration": None, "correction": None, "stopping": None}
         if inspect.isfunction(func) and not isinstance(
             inspect.getattr_static(symbol, method), staticmethod
         ):
@@ -128,14 +138,8 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
             raise RegistryError(f"{path}: produces must map score names to directions (min or max)")
 
 
-def logistic_parameters(C: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0):
-    """Signature for configuration checks before an execution adapter is installed."""
-
-
 def parameters(constructor: Callable | None, values: Mapping[str, object]) -> dict:
-    if constructor is None or (
-        not inspect.isclass(constructor) and constructor is not logistic_parameters
-    ):
+    if not inspect.isclass(constructor):
         if values:
             raise RegistryError(f"no constructor parameters expected, got {sorted(values)}")
         return {}
@@ -148,9 +152,7 @@ def parameters(constructor: Callable | None, values: Mapping[str, object]) -> di
     _bind(constructor, **values)
     if not values:
         return {}
-    hints = get_type_hints(
-        constructor.__init__ if inspect.isclass(constructor) else constructor, include_extras=True
-    )
+    hints = get_type_hints(constructor.__init__, include_extras=True)
     result = {}
     for name, value in values.items():
         if name not in hints:
