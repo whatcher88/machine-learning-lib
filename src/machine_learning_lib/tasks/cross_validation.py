@@ -9,7 +9,7 @@ from ..contracts import Task
 from ..types import Diagnostics, Pipeline, TaskResult
 from .aggregation import headline, summarize, summarize_segments
 from .context import LocalTaskContext
-from .scoring import score_fit
+from .scoring import predict_batch, score_fit
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,15 @@ class FittedFold:
     validation: dict[str, float]
     undefined: dict[str, str]
 
+    def validation_row(self, point_id: str) -> dict:
+        return {
+            "point_id": point_id,
+            "fold": self.number,
+            "train_rows": self.train_rows,
+            "validation_rows": self.validation_rows,
+            **{f"validation/{k}": v for k, v in self.validation.items()},
+        }
+
 
 @dataclass(frozen=True)
 class FittedPoint:
@@ -32,15 +41,17 @@ class FittedPoint:
     stats: dict
 
 
-def fit_point(ctx: LocalTaskContext, point_id: str) -> FittedPoint:
+def fit_point(ctx: LocalTaskContext, point_id: str, *, prepare_fold=None) -> FittedPoint:
     """Run the validation pass without requesting test features, outcomes or scores."""
     folds = []
     for number, (local, data) in enumerate(ctx.fold_contexts()):
+        if prepare_fold is not None:
+            data = prepare_fold(data)
         validation = data.validation
         if validation is None:
             raise ValueError(f"Missing validation batch for fold {number}")
         predictor, fit = local.fit(data)
-        predictions = predictor.predict(validation.X, context=validation.inference_context)
+        predictions = predict_batch(predictor, validation, local.request.dataset.features)
         report = local.evaluate(validation, predictions, include_segments=False)
         folds.append(
             FittedFold(
@@ -81,16 +92,13 @@ def score_point(ctx: LocalTaskContext, selected: FittedPoint) -> TaskResult:
             point_id=point,
             fold=number,
             fit=fold.diagnostics,
+            features=fold.context.request.dataset.features,
         )
         scores[number] = {k.removeprefix("test/"): v for k, v in report.metrics.items()}
         per_fold.append(
             {
-                "point_id": point,
-                "fold": number,
-                "train_rows": fold.train_rows,
-                "validation_rows": fold.validation_rows,
+                **fold.validation_row(point),
                 "test_rows": len(batch.keys),
-                **{f"validation/{k}": v for k, v in fold.validation.items()},
                 **report.metrics,
             }
         )

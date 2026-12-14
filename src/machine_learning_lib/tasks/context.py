@@ -12,7 +12,16 @@ from ..types import Diagnostics, TrainingData
 
 
 class LocalTaskContext:
-    def __init__(self, project, request, dataset, *, predictor=None, frozen_scoring=None):
+    def __init__(
+        self,
+        project,
+        request,
+        dataset,
+        *,
+        predictor=None,
+        frozen_scoring=None,
+        required_diagnostics=frozenset(),
+    ):
         self.project = project
         self.request = request
         self.options = request.options
@@ -20,12 +29,13 @@ class LocalTaskContext:
         self._pipeline = None
         self.predictor = predictor
         self._frozen_scoring = frozen_scoring or {}
+        self._required_diagnostics = required_diagnostics
 
     @cached_property
     def trainer(self):
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot construct a trainer")
-        diagnostics = frozenset(
+        diagnostics = self._required_diagnostics | frozenset(
             key
             for key in ("training_history", "feature_importance")
             if self.options.outputs.get(key)
@@ -40,12 +50,23 @@ class LocalTaskContext:
             raise RuntimeError("Frozen evaluation cannot access training data")
         return self._dataset.training_data()
 
+    def for_point(self, request, *, required_diagnostics=frozenset()):
+        """Bind an independent candidate to the same frozen folds and test batch."""
+        if self.predictor is not None:
+            raise RuntimeError("Frozen evaluation cannot fit another model")
+        return LocalTaskContext(
+            self.project, request, self._dataset, required_diagnostics=required_diagnostics
+        )
+
     def fold_contexts(self):
         """Each fit gets a fresh trainer and model, with only its own training batches."""
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot fit folds")
         for data in self._dataset.folds:
-            yield LocalTaskContext(self.project, self.request, self._dataset), data
+            yield (
+                self.for_point(self.request, required_diagnostics=self._required_diagnostics),
+                data,
+            )
 
     def new_pipeline(self):
         if self.predictor is not None:
@@ -110,11 +131,17 @@ class LocalTaskContext:
             raise ValueError(f"Undefined objective {objective}: {report.undefined.get(objective)}")
         return report
 
-    def collect_diagnostics(self, fit, predictions):
-        collected = {"sampling": fit["sampling"]} if "sampling" in fit else {}
+    def collect_fit_diagnostics(self, fit, *, unselected=False):
+        """Unselected fits may only contribute diagnostics explicitly requested for all."""
+        collected = {}
+        if not unselected and "sampling" in fit:
+            collected["sampling"] = fit["sampling"]
         for name in ("training_history", "feature_importance"):
             config = self.options.outputs.get(name)
             if not config:
+                continue
+            scope = config.get("scope") if isinstance(config, dict) else config
+            if unselected and scope != "all":
                 continue
             value = fit.get(name)
             if not isinstance(value, pd.DataFrame):
@@ -138,6 +165,10 @@ class LocalTaskContext:
                 if isinstance(config, dict) and config.get("top_k"):
                     frame = frame.head(config["top_k"])
             collected[name] = frame.reset_index(drop=True)
+        return collected
+
+    def collect_diagnostics(self, fit, predictions):
+        collected = self.collect_fit_diagnostics(fit)
         if self.options.outputs.get("predictions"):
             frame = predictions.fields.copy()
             if predictions.probabilities is not None:
