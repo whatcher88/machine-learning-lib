@@ -1,10 +1,10 @@
 # Architecture checkpoint
 
-The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) covers four milestones. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
+The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) includes the native Python checkpoint between models and experiments. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
 
 ## Shared decisions
 
-- **Composition.** Every `BasePipeline` owns a column transformer, one estimator, an optional calibrator and ordered postprocessors. With no groups, the column transformer passes features through and still checks the input schema. Every fit gets fresh instances and independent parameter values.
+- **Composition.** Every `Pipeline` owns a column transformer, one estimator, an optional calibrator and ordered postprocessors. With no groups, the column transformer passes features through and still checks the input schema. Every fit gets fresh instances and independent parameter values.
 - **Problem.** The requested problem selects a thin subclass. It defines acceptable targets, class semantics and required outputs. Estimators declare capabilities. The trainer and persistence code share the same pipeline interface across model families.
 - **Availability.** A dataset declares features, evaluation context, prediction-time context and outcomes. A label expression can compare an outcome with a known predictor. When outcomes are unspecified, every column in the label expression is treated as an outcome. A postprocessor receives only its declared prediction-time fields. A learned correction can name a separate observed outcome for fitting.
 - **Fit order.** Reserve disjoint stopping, calibration and correction rows. Fit transforms on the remaining training fold. Apply trainer filters and sampling to estimator rows only. Transform stopping rows using frozen state. Fit calibration on held-out scores, then correction on a separate batch. Validation and test never fit a stage.
@@ -71,6 +71,47 @@ On the synthetic forecast fixture, the mean signed error was −1 unit per row b
 
 Local verification covers CPU execution. GPU devices, cloud jobs, live tracking and consumer migrations remain separate.
 
+## Milestone 2.5 native Python checks
+
+The [agent workflow and developer examples](python.md) share a synthetic visits recipe. The [consumer comparison](component-review.md#direct-python-composition-and-managed-experiments) records why the two entry points share the same fitting and scoring code.
+
+### Initial verification at `835ceda`
+
+On December 14, 2026, the code at `835ceda` was tested on macOS arm64, Python 3.11.8, from a regular wheel installed in two separate environments. The wheel SHA-256 was `8e6bcaf9ac3b87d7b3c87de91c364209fd4244d53762c9d536ea8fcc9e9dbc20`. All 141 Python modules and the type marker matched the source, wheel and both installations byte for byte. The package layout check covers 28 documentation-and-export-only initializers.
+
+Run `PIP_NO_INDEX=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -I -W error -m pytest -q tests` on separate copies of the tests outside the checkout. See the [wheel instructions](../tests/README.md#architecture-checkpoint) and [native cases](../tests/README.md#native-python-and-cli-parity).
+
+| Environment | Milestone 2 baseline | Milestone 2.5 |
+|---|---|---|
+| Core test lock | 363 passed, 66 optional skips | **369 passed, 72 optional skips** |
+| Core with CatBoost 1.2.10, LightGBM 4.7.0, XGBoost 3.2.0 and Torch 2.15.0 on CPU | 429 passed | **441 passed, no skips** |
+
+- **Managed experiment.** The [CLI parity test](../tests/api/test_native_parity.py) checks discovery, resolved validation, training, inspection, fitted schemas, raw and calibrated probabilities, labels, history, segments, metrics, keyed replay and a changed template. The same suite checks logistic regression without optional libraries. The [quickstart](../README.md#try-the-local-fixture) and its pinned replay produced MAE 0.46751955 on four test rows.
+- **Model comparison.** Following the [walkthrough](python.md#run-a-managed-experiment) with the installed CLI produced validation binary log loss 0.461475 for CatBoost and 0.467758 after changing the YAML estimator to LightGBM. Replaying the first run ID reproduced all three original scores after the edit. The comparison uses synthetic data and leaves test rows untouched.
+- **Notebooks.** Both notebooks passed format validation and ran from start to finish in fresh Jupyter kernels using the optional wheel. The [CatBoost fit](../examples/train_catboost.ipynb) learned preprocessing on 1,800 rows, sampled 963 estimator rows, selected iteration 76 and reproduced all 400 keyed validation predictions exactly after standalone reload. ROC AUC was 0.724583 and Brier score was 0.146997. The [manual loop](../examples/compare_models.ipynb) reproduced that fit, reported forest log loss 0.466168 and verified that the second fit left the first predictor unchanged.
+- **Boundaries.** The [direct API tests](../tests/api/test_native.py) cover unregistered local components, independent fits, aligned weights, positive-class order, held-out correction, multiclass and regression replay, optional checkpoints and runtime dependencies. Standalone files support built-in prediction stages with an independently trusted digest. Custom inference stages require the managed wheel path for portable reload.
+- **Lint.** Ruff 0.17.7 passed on all changed Python files and notebooks. `ruff check --isolated --select E4,E7,E9,F src tests examples` passed. The broader default rules reported 13 findings in 11 untouched files verified byte-identical to `22c54f3`.
+
+### Review checks at `f6bec97`
+
+The new wheel has SHA-256 `c02a88677c4c2d9ffe3c2b405e60771761263ee0770516ac57aad70ee0553011`. All 141 modules and the type marker matched the checkout and both installations. The [native tests](../tests/api/test_native.py) exercise cutoff edits before fitting, after fitting and after loading a saved model. Both trainer constructors leave their input recipe unfitted with `fit` and return the supplied model with `fit_in_place`. The [task tests](../tests/score/test_train.py) cover project trainers returning a fitted copy or a diagnostics mapping.
+
+All three notebooks executed in separate Jupyter kernels on the installed wheel. The [CLI workflow](../.github/workflows/offline-local.yml) also checks their Python cells in the boosting job.
+
+| Example | Observed behavior |
+|---|---|
+| [CatBoost](../examples/train_catboost.ipynb) and [cutoff edit](python.md#save-and-reload-a-standalone-file) | Changing the cutoff from 0.30 to 0.50 changed 45 of 400 labels. Saving and reloading at 0.50 changed zero labels. The probabilities stayed identical. |
+| [Named candidates](../examples/compare_models.ipynb) | CatBoost at depths four and six and a forest at depth five produced three independent reports. Their validation log losses were 0.461475, 0.463744 and 0.466168 respectively. |
+| [Python component and YAML](../examples/project_component.ipynb) | Two managed runs used the same project postprocessor and different basket sizes. Only expected units changed. Replaying the first run reproduced its scores on all 20 validation sessions. |
+
+### One pipeline for all three problems
+
+The installed Python 3.11 wheel has SHA-256 `0562a07af4f9bfa4ac2790f4e57b18e950236b70aa8f0e2c003e19b8a63943d4`. All 142 Python modules and the type marker matched both the core and optional installations. The focused core checks passed 110 tests and skipped five optional model cases.
+
+- The [three-problem notebook](../examples/pipeline_problems.ipynb) ran in a core-only kernel. A shared feature recipe and classifier produced a named positive-class probability and an ordered three-class matrix. The regressor returned expected items for the same held-out sessions.
+- The [native tests](../tests/api/test_native.py) check that the trainer fits the pipeline's one calibrator on all held-out keys after undersampling. They also check the legacy constructors, duplicate arguments and conflicting positive labels. The [task tests](../tests/score/test_train.py) cover both project trainer signatures.
+- A separate format check used three models saved by the wheel at `b2b0614`. After verifying each archive digest, the new pipeline codec reproduced every prediction exactly for a binary model with positive class `0`, a three-class forest with a nonalphabetical class order and a linear regressor with units. The public standalone loader correctly rejected the changed installation. Production reload still requires the runtime pinned by the archive.
+
 ## Remaining ownership and acceptance criteria
 
 Use the [design checklist](design.md#build-checklist) for work that spans milestones. Start consumer compatibility checks when each project begins migration.
@@ -86,7 +127,7 @@ Use the [design checklist](design.md#build-checklist) for work that spans milest
 
 ## Parallel restart
 
-Start Milestone 3 sessions from the same verified Milestone 2 commit. First agree on a fixture for fold results and selected-point summaries. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
+Start Milestone 3 sessions from the same verified Milestone 2.5 commit. First agree on a fixture for fold results and selected-point summaries. Integration owns changes to shared types, registry contracts and fixtures. Keep each assignment with its own tests.
 
 | Session | First independent proof | Dependency for combining |
 |---|---|---|

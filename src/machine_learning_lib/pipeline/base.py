@@ -1,9 +1,10 @@
 """Shared fit and prediction lifecycle for every problem and estimator family."""
 
-from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import asdict, replace
-from typing import ClassVar
+from os import PathLike
+from typing import Self, overload
 
 import numpy as np
 from pandas import DataFrame, Series
@@ -11,7 +12,6 @@ from pandas import DataFrame, Series
 from ..contracts import Calibrator, Estimator, LearnedPostprocessor, Postprocessor
 from ..types import (
     Batch,
-    Capabilities,
     FeatureSchema,
     FitContext,
     ModelWriter,
@@ -20,41 +20,83 @@ from ..types import (
     PredictionSchema,
 )
 from .columns import ColumnGroup, ColumnTransformer
+from .problems import Problem, problem_type
 
 PIPELINE_VERSION = 2
 
 
-class BasePipeline(ABC):
-    problem: ClassVar[str]
-    required_output: ClassVar[str]
-    label_sources: ClassVar[frozenset[str]]
-    target_kind: ClassVar[str]
-    supports_calibration = False
-
-    @classmethod
-    def check_estimator(
-        cls, caps: Capabilities, *, calibration: bool | type[Calibrator] = False
-    ) -> None:
-        fields = caps.fields_for(cls.problem)
-        if calibration:
-            accepts_probability = getattr(calibration, "accepts_probability", False)
-            compatible = accepts_probability if "probability" in fields else "score" in fields
-            if not cls.supports_calibration or not compatible:
-                raise ValueError("Calibration requires an uncalibrated score estimator")
-        elif cls.required_output not in fields:
-            raise ValueError(f"{cls.problem} requires estimator output {cls.required_output!r}")
+class Pipeline:
+    """Compose feature transforms, one estimator and optional output stages."""
 
     def __init__(
         self,
+        *,
+        problem: Problem | str,
+        estimator: Estimator,
+        preprocessors: Sequence[ColumnGroup] = (),
+        calibrator: Calibrator | None = None,
+        postprocessors: Sequence[Postprocessor] = (),
+        inference_context: Sequence[str] = (),
+    ):
+        """Use a problem object or its YAML name with default settings."""
+        if isinstance(problem, str):
+            problem = problem_type(problem)()
+        if not isinstance(problem, Problem):
+            raise TypeError("Expected a problem instance or name")
+        from .composition import describe
+
+        preprocessors = tuple(preprocessors)
+        postprocessors = tuple(postprocessors)
+        if not all(isinstance(group, ColumnGroup) for group in preprocessors):
+            raise TypeError("Expected ColumnGroup instances")
+        spec = describe(
+            problem,
+            estimator,
+            preprocessors,
+            calibrator,
+            postprocessors,
+            inference_context=inference_context,
+        )
+        problem.check_estimator(
+            estimator.capabilities,
+            calibration=type(calibrator) if calibrator is not None else False,
+        )
+        # Snapshot each occurrence separately, including a step reused in two groups.
+        self._bind(
+            problem,
+            spec,
+            direct=True,
+            preprocessors=tuple(
+                ColumnGroup(group.columns, [deepcopy(step) for step in group.steps])
+                for group in preprocessors
+            ),
+            estimator=deepcopy(estimator),
+            calibrator=deepcopy(calibrator),
+            postprocessors=tuple(deepcopy(step) for step in postprocessors),
+        )
+
+    @classmethod
+    def _from_spec(cls, problem: Problem, spec: PipelineSpec, **stages) -> Self:
+        """Bind already resolved stages without copying restored state or re-describing it."""
+        model = cls.__new__(cls)
+        model._bind(problem, spec, direct=False, **stages)
+        return model
+
+    def _bind(
+        self,
+        problem: Problem,
         spec: PipelineSpec,
         *,
-        preprocessors: tuple[ColumnGroup, ...],
+        direct: bool,
         estimator: Estimator,
-        calibrator: Calibrator | None,
-        postprocessors: tuple[Postprocessor, ...],
-    ):
+        preprocessors: Sequence[ColumnGroup] = (),
+        calibrator: Calibrator | None = None,
+        postprocessors: Sequence[Postprocessor] = (),
+    ) -> None:
+        self._direct = direct
+        self.problem_definition = problem
         self.spec = spec
-        self.preprocessors = preprocessors
+        self.preprocessors = tuple(preprocessors)
         self._columns = ColumnTransformer(
             preprocessors,
             categorical=estimator.capabilities.categorical,
@@ -62,7 +104,7 @@ class BasePipeline(ABC):
         )
         self.estimator = estimator
         self.calibrator = calibrator
-        self.postprocessors = postprocessors
+        self.postprocessors = tuple(postprocessors)
         self.output_schema: PredictionSchema | None = None
         fields = set(estimator.capabilities.fields_for(self.problem))
         if calibrator is not None:
@@ -90,6 +132,17 @@ class BasePipeline(ABC):
         self.fields = tuple(sorted(fields))
 
     @property
+    def problem(self) -> str:
+        """Stable name used by fit contexts, component catalogs and archives."""
+        return self.problem_definition.name
+
+    def fresh(self) -> Self:
+        """Copy an unfitted recipe without sharing mutable stages between fits."""
+        if self.output_schema is not None:
+            raise RuntimeError("Expected a fresh pipeline for each fit")
+        return deepcopy(self, {id(self.spec): self.spec})
+
+    @property
     def input_schema(self) -> FeatureSchema:
         if self._columns.schema is None:
             raise RuntimeError("Pipeline is not fitted")
@@ -108,10 +161,6 @@ class BasePipeline(ABC):
     def transform(self, X: DataFrame) -> DataFrame:
         return self._columns.transform(X)
 
-    @abstractmethod
-    def _fit_context(self, target: Series, context: FitContext) -> FitContext:
-        """Validate the target and supply problem-specific fit metadata."""
-
     def fit(
         self,
         batch: Batch,
@@ -123,6 +172,24 @@ class BasePipeline(ABC):
     ) -> None:
         if self.output_schema is not None:
             raise RuntimeError("Expected a fresh pipeline for each fit")
+        if self._direct:
+            # A notebook may tune parameters between construction and fitting.
+            from .composition import describe
+
+            self.spec = describe(
+                self.problem_definition,
+                self.estimator,
+                self.preprocessors,
+                self.calibrator,
+                self.postprocessors,
+                inference_context=self.spec.inference_context,
+            )
+        if (
+            context.positive_class is not None
+            and self.spec.positive_class is not None
+            and context.positive_class != self.spec.positive_class
+        ):
+            raise ValueError("Trainer positive class conflicts with the pipeline problem")
         if context.problem != self.problem:
             raise ValueError(f"Expected a {self.problem} fit context")
         learned = any(isinstance(step, LearnedPostprocessor) for step in self.postprocessors)
@@ -149,7 +216,7 @@ class BasePipeline(ABC):
         stopping = context.stopping
         if stopping is not None:
             stopping = Batch(self.transform(stopping.X), stopping.y, stopping.sample_weight)
-        context = self._fit_context(
+        context = self.problem_definition.fit_context(
             _target(train),
             replace(
                 context,
@@ -167,6 +234,8 @@ class BasePipeline(ABC):
             self.spec.scale,
             self.calibrator is not None,
         )
+        for step in self.postprocessors:
+            step.bind_output(output)
         if calibration is not None:
             if not set(calibration.y) <= set(output.classes):
                 raise ValueError("Unexpected calibration classes")
@@ -263,13 +332,42 @@ class BasePipeline(ABC):
             raise RuntimeError("Pipeline is not fitted")
         return self._predict(X, context, self.output_schema)
 
+    @property
+    def predict_proba(self) -> Callable[..., Series | DataFrame]:
+        """Expose the probability shortcut only for classification problems."""
+        if self.problem_definition.target_kind != "class":
+            raise AttributeError("This model does not produce class probabilities")
+        return self._predict_proba
+
+    def _predict_proba(
+        self, X: DataFrame, *, context: DataFrame | None = None
+    ) -> Series | DataFrame:
+        predictions = self.predict(X, context=context)
+        return getattr(predictions, self.problem_definition.required_output)
+
     # Compatibility with the original fitted-pipeline protocol.
     predict_all = predict
 
-    def save(self, writer: ModelWriter) -> None:
+    @overload
+    def save(self, writer: ModelWriter) -> None: ...
+
+    @overload
+    def save(self, writer: str | PathLike[str]) -> str: ...
+
+    def save(self, writer: ModelWriter | str | PathLike[str]) -> str | None:
+        """Write codec state to a writer, or a standalone archive to a path and return its SHA-256."""
         from .state import save_pipeline
 
+        if isinstance(writer, (str, PathLike)):
+            from .standalone import save_pipeline as save_archive
+
+            return save_archive(self, writer)
         save_pipeline(self, writer)
+        return None
+
+
+# Existing type annotations and isinstance checks can keep using BasePipeline.
+BasePipeline = Pipeline
 
 
 def _target(batch: Batch) -> Series:

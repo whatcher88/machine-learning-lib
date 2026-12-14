@@ -72,7 +72,7 @@ def recipe(policy):
 def fit(policy, data, registry):
     model = build_pipeline(recipe(policy), registry=registry)
     parts = data.training_data()
-    Trainer(TrainerSpec(42, "mae", "min")).fit(
+    Trainer(TrainerSpec(42, "mae", "min")).fit_in_place(
         model,
         parts.train,
         calibration=parts.calibration,
@@ -166,7 +166,7 @@ def test_outcome_not_accepted_at_inference_or_omitted_at_fit(data, synthetic_reg
     parts = data.training_data()
     model = build_pipeline(spec, registry=synthetic_registry)
     with pytest.raises(ValueError, match="Missing observed outcome"):
-        Trainer(TrainerSpec(42, "mae", "min")).fit(
+        Trainer(TrainerSpec(42, "mae", "min")).fit_in_place(
             model,
             parts.train,
             calibration=parts.calibration,

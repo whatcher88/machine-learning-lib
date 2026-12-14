@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..contracts import LearnedPostprocessor
-from ..pipeline.factory import pipeline_class, problem_type
+from ..pipeline.problems import problem_type
 from ..registry import Entry, ParameterError, Registry, RegistryError
 from ..types import (
     ComponentSpec,
@@ -192,11 +192,8 @@ class Selection:
                     set(template.dataset.inference_context or ()),
                 )
         try:
-            pipeline = pipeline_class(
-                template.problem,
-                caps,
-                calibration=cal_class or False,
-            )
+            problem = problem_type(template.problem)
+            problem.check_estimator(caps, calibration=cal_class or False)
         except ValueError as exc:
             raise self.document.error(
                 "problem", template.problem, f"{entry.path} supports {sorted(caps.problems)}. {exc}"
@@ -204,8 +201,8 @@ class Selection:
 
         label = template.dataset.label
         sources = label.model_dump(include={"condition", "column"}, exclude_none=True)
-        if len(sources) != 1 or not set(sources) <= pipeline.label_sources:
-            choices = " or ".join(f"dataset.label.{k}" for k in sorted(pipeline.label_sources))
+        if len(sources) != 1 or not set(sources) <= problem.label_sources:
+            choices = " or ".join(f"dataset.label.{k}" for k in sorted(problem.label_sources))
             raise self.document.error(
                 "dataset.label", sources, f"Expected exactly one of {choices}"
             )

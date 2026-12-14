@@ -11,7 +11,7 @@ from machine_learning_lib import Batch, Postprocessor, Predictions, register
 from machine_learning_lib.contracts import Trainer as TrainerContract
 from machine_learning_lib.pipeline import build_pipeline, load_pipeline
 from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
-from machine_learning_lib.training import Trainer
+from machine_learning_lib.training import FitResult, Trainer
 from machine_learning_lib.types import ComponentSpec, Pipeline, PipelineSpec
 
 
@@ -35,7 +35,9 @@ def test_fit_and_reload(example_request, example_batches, transforms, memory_fil
     X = example_batches["test"].X.iloc[::-1]
     pipeline = build_pipeline(example_request.pipeline, postprocessors=transforms)
     trainer: TrainerContract = Trainer(example_request.trainer)
-    trainer.fit(pipeline, train)
+    fit = trainer.fit(pipeline, train)
+    assert isinstance(fit, FitResult)
+    pipeline = fit.pipeline
 
     native = NativeLogisticRegression(C=1.0, random_state=42).fit(train.X, train.y)
     expected = native.predict_proba(X)[:, 1]
@@ -62,13 +64,13 @@ def test_fresh_fits(example_request, example_batches, transforms):
     X = example_batches["validation"].X
     with pytest.raises(RuntimeError, match="fitted"):
         first.predict(X)
-    trainer.fit(first, train)
+    trainer.fit_in_place(first, train)
     initial = first.predict(X)
-    trainer.fit(second, replace(train, y=1 - train.y))
+    trainer.fit_in_place(second, replace(train, y=1 - train.y))
     assert not second.predict_proba(X).equals(initial.probability)
     pd.testing.assert_frame_equal(first.predict(X).fields, initial.fields)
     with pytest.raises(RuntimeError, match="fresh"):
-        trainer.fit(first, train)
+        trainer.fit_in_place(first, train)
 
 
 def test_reload_original_logistic_regression_path(example_request, example_batches, memory_files):
@@ -89,7 +91,7 @@ def test_reload_original_logistic_regression_path(example_request, example_batch
 
     # An independent fit can round differently across platforms.
     fresh = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
-    Trainer(example_request.trainer).fit(fresh, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(fresh, example_batches["train"])
     pd.testing.assert_series_equal(
         fresh.predict_proba(X), current, check_exact=False, rtol=0, atol=1e-12
     )
@@ -137,7 +139,7 @@ def test_train_and_inference_boundaries(example_request, example_batches, monkey
     spec = replace(example_request.pipeline, postprocessors=(ComponentSpec("multiply"),),
                    inference_context=("factor",))
     model = build_pipeline(spec, postprocessors={"multiply": Multiply})
-    Trainer(example_request.trainer).fit(model, train)
+    Trainer(example_request.trainer).fit_in_place(model, train)
     result = model.predict(test.X, context=inference)
     assert result.value.equals(result.probability * inference.factor)
     with pytest.raises(ValueError, match="keys"):
@@ -149,7 +151,7 @@ def test_reject_reordered_predictions(
     stage, example_request, example_batches, transforms, monkeypatch,
 ):
     model = build_pipeline(example_request.pipeline, postprocessors=transforms)
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(model, example_batches["train"])
     if stage == "estimator":
         predict = model.estimator.predict
         monkeypatch.setattr(
@@ -171,10 +173,10 @@ def test_reject_schema_changes_and_missing_inputs(example_request, example_batch
     trainer = Trainer(example_request.trainer)
     train = example_batches["train"]
     with pytest.raises(ValueError, match="target"):
-        trainer.fit(model, Batch(train.X))
+        trainer.fit_in_place(model, Batch(train.X))
     with pytest.raises(ValueError, match="calibration"):
-        trainer.fit(model, train, calibration=example_batches["validation"])
-    trainer.fit(model, train)
+        trainer.fit_in_place(model, train, calibration=example_batches["validation"])
+    trainer.fit_in_place(model, train)
     with pytest.raises(ValueError, match="features"):
         model.predict(train.X.assign(units=train.context.units))
     with pytest.raises(ValueError, match="features"):
@@ -189,7 +191,7 @@ def test_first_class_and_weights(positive, example_request, example_batches, mem
     weight = pd.Series([1, 2, 3, 4, 5], index=train.keys)
     spec = PipelineSpec(ComponentSpec("logistic_regression", {"C": 0.25}))
     model = build_pipeline(spec)
-    Trainer(example_request.trainer, positive_class=positive).fit(
+    Trainer(example_request.trainer, positive_class=positive).fit_in_place(
         model, replace(train, y=y, sample_weight=weight),
     )
     native = NativeLogisticRegression(C=0.25, random_state=42).fit(train.X, y, sample_weight=weight)
@@ -207,7 +209,7 @@ def test_missing_diagnostics_leave_usable_predictions(example_request, example_b
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
     requested = frozenset({"training_history", "feature_importance"})
     trainer = Trainer(example_request.trainer, diagnostics=requested)
-    diagnostics = trainer.fit(model, example_batches["train"])
+    diagnostics = trainer.fit_in_place(model, example_batches["train"])
     assert diagnostics.keys() == requested
     for entry in diagnostics.values():
         assert entry["status"] == "unavailable"
@@ -224,7 +226,7 @@ def test_reject_missing_or_overwritten_outputs(
         build_pipeline(example_request.pipeline, postprocessors=transforms)
     monkeypatch.setattr(step, "requires", {"probability"})
     model = build_pipeline(example_request.pipeline, postprocessors=transforms)
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(model, example_batches["train"])
     X = example_batches["test"].X
     monkeypatch.setattr(step, "transform", lambda self, p, c: p)
     with pytest.raises(ValueError, match="omitted"):
@@ -247,7 +249,7 @@ def test_reject_different_implementation(
             pytest.fail("Should check component identity before construction")
 
     model = build_pipeline(example_request.pipeline, postprocessors=transforms)
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(model, example_batches["train"])
     model.save(memory_files)
     with pytest.raises(ValueError, match="implementation"):
         load_pipeline(memory_files, postprocessors={"expected_units": OtherTransform})
@@ -256,7 +258,7 @@ def test_reject_different_implementation(
 def test_float32_and_composite_keys(example_request, example_batches, memory_files):
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
     train = example_batches["train"]
-    Trainer(example_request.trainer).fit(model, replace(train, X=train.X.astype("float32")))
+    Trainer(example_request.trainer).fit_in_place(model, replace(train, X=train.X.astype("float32")))
     X = example_batches["test"].X.astype("float32")
     X.index = pd.MultiIndex.from_arrays([["a", "b", "a", "b"], [2, 2, 1, 1]])
     original = model.predict_proba(X)
@@ -275,7 +277,7 @@ def test_saved_transform_uses_original_parameters(
         postprocessors=(ComponentSpec("expected_units", parameters),),
     )
     model = build_pipeline(spec, postprocessors=transforms)
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(model, example_batches["train"])
     parameters["units_per_sale"] = 10.0
     model.save(memory_files)
     restored = load_pipeline(memory_files, postprocessors=transforms)

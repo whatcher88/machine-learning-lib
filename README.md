@@ -1,6 +1,8 @@
 # machine-learning-lib
 
-Train and evaluate a model from a project recipe, inspect its results in DuckDB, and reload the fitted pipeline with the exact project code used for training. The local release supports mixed feature groups, classification and regression. Projects supply their own components through a Python package.
+**For experiments, start with project YAML and the JSON CLI.** Agents can discover components, edit a recipe, validate its resolved plan, run a task and inspect the recorded results by ID. Project authors implement and [export custom components](docs/components.md#project-registry) once. Agents can select and tune them by name without writing Python.
+
+Developers can also [train the same model in a notebook](docs/python.md) with keyed data and Python objects. Both paths use the same preprocessing, estimators, fit order, metrics and model codecs for binary classification, multiclass classification and regression.
 
 ## Try the local fixture
 
@@ -13,12 +15,24 @@ python -m pip install -r requirements/py311-test.lock
 python -m pip install --no-build-isolation --no-deps .
 export ML_PROJECT="$(mktemp -d)/example"
 cp -R tests/fixtures/example "$ML_PROJECT"
-ml components --kind estimator
-ml validate example.baseline --show-resolved --request-id demo
+ml components --kind estimator --json
+ml validate example.baseline --show-resolved --request-id demo --json
 ml run example.baseline --request-id demo --json
 ```
 
 Setup needs access to the pinned packages or a populated package cache. Training, inspection and reload work offline. The first run prepares a private environment in `~/.cache/machine-learning-lib`. Set `ML_CACHE_DIR` to change that location. Validation prepares the environment and checks the data without reserving a run.
+
+Read the returned `run_id` and substitute it for `RUN_ID`. The project database in DuckDB records the resolved recipe, input and runtime identities, metrics, tables and model. Use a new request ID after a recipe change.
+
+```sh
+ml inspect RUN_ID --json
+ml table RUN_ID predictions --json
+ml run example.baseline --task evaluate --source-run-id RUN_ID --json
+```
+
+The [visits walkthrough](docs/python.md#run-a-managed-experiment) shows how to switch from CatBoost to LightGBM in YAML, inspect both runs and replay the original result.
+
+### Retrieve a managed run from Python
 
 In the same shell, use Python to retrieve the CLI run and evaluate the saved model.
 
@@ -44,8 +58,6 @@ A request ID identifies one resolved request. Repeating it returns the same run.
 Use the printed run ID in place of `RUN_ID` below.
 
 ```sh
-ml inspect RUN_ID --json
-ml run example.baseline --task evaluate --source RUN_ID --json
 ml export RUN_ID predictions --format csv
 ml export RUN_ID model
 ```
@@ -63,6 +75,14 @@ python -m pip install --no-build-isolation '.[catboost]'
 The other extras are `lightgbm`, `xgboost` and `torch`. Use an explicit adapter such as `catboost_classifier` or `catboost_regressor`. The short name `catboost` selects the matching adapter from the recipe's `problem`. Use `ml components --kind estimator --json` to see the class paths and supported problems.
 
 The [model guide](docs/models.md) covers feature handling, stopping metrics, held-out correction, the tabular MLP, FT-Transformer and project-defined networks.
+
+## Work directly in Python
+
+Start with [one pipeline, three questions](examples/pipeline_problems.ipynb) to fit binary, multiclass and regression models with the core installation. The [native Python guide](docs/python.md#choose-a-problem) uses `Pipeline`, `Trainer` and `PipelineEvaluator` without a task or project.
+
+The [single-model notebook](examples/train_catboost.ipynb) trains, scores and reloads a CatBoost classifier. The [manual comparison](examples/compare_models.ipynb) keeps two CatBoost depths and a forest in separate named results. Both notebooks generate synthetic data and use the CatBoost extra.
+
+The [project component notebook](examples/project_component.ipynb) uses just the core wheel. Write and register a postprocessor, change its parameters in YAML, inspect the two managed runs and replay the first one.
 
 ## Add a report to a saved run
 

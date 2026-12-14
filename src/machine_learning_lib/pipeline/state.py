@@ -14,8 +14,9 @@ from ..types import (
     PredictionSchema,
     PreprocessorSpec,
 )
-from .base import PIPELINE_VERSION, BasePipeline
+from .base import PIPELINE_VERSION, Pipeline
 from .compatibility import estimator_path
+from .composition import archive_recipe
 from .factory import components
 
 
@@ -49,7 +50,7 @@ class _CorrectionWriter:
         self.digests[name] = sha256(data).hexdigest()
 
 
-def _stages(model: BasePipeline):
+def _stages(model: Pipeline):
     yield "estimator", model.estimator
     for i, group in enumerate(model.preprocessors):
         for j, step in enumerate(group.steps):
@@ -89,7 +90,7 @@ def _consumer_symbols(identities):
     return symbols
 
 
-def archive_metadata(model: BasePipeline) -> dict:
+def archive_metadata(model: Pipeline) -> dict:
     identities = _identities(model.spec, {k: type(v) for k, v in _stages(model)})
     return {
         "schema": model.schema,
@@ -99,13 +100,13 @@ def archive_metadata(model: BasePipeline) -> dict:
     }
 
 
-def save_pipeline(model: BasePipeline, writer: ModelWriter) -> None:
+def save_pipeline(model: Pipeline, writer: ModelWriter) -> None:
     stages = dict(_stages(model))
     state = {
         "version": PIPELINE_VERSION,
         "problem": model.problem,
         "schema": model.schema,
-        "recipe": asdict(model.spec),
+        "recipe": asdict(archive_recipe(model.spec, model.postprocessors)),
         "components": _identities(model.spec, {k: type(v) for k, v in stages.items()}),
     }
     fitted = writer
@@ -236,6 +237,8 @@ def restore_schema(model, state):
         ):
             raise ValueError("Archive positive class disagrees with legacy estimator")
         model.estimator.check_schema(model.input_schema, model.output_schema)
+        for step in model.postprocessors:
+            step.bind_output(model.output_schema)
         return
     schema = state["schema"]
     raw, output = schema["inputs"], schema["outputs"]
@@ -260,3 +263,5 @@ def restore_schema(model, state):
     ):
         raise ValueError("Inconsistent pipeline schema")
     model.estimator.check_schema(model.input_schema, model.output_schema)
+    for step in model.postprocessors:
+        step.bind_output(model.output_schema)

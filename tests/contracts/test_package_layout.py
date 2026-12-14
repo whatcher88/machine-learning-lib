@@ -40,6 +40,13 @@ def test_initializers_only_document_and_export():
     assert not violations, f"Move implementation into named modules: {violations}"
 
 
+def test_concrete_estimators_stay_in_framework_packages():
+    for name in ml.__all__:
+        symbol = getattr(ml, name)
+        if isinstance(symbol, type) and issubclass(symbol, ml.Estimator):
+            assert symbol is ml.Estimator, name
+
+
 def test_discovery_without_optional_frameworks(tmp_path):
     subprocess.run(
         [

@@ -125,6 +125,14 @@ def _binary(actual, predicted, positive_class):
     return actual.eq(positive_class).to_numpy(dtype=bool), _numeric(predicted)
 
 
+@register.metric("binary_log_loss", input="probability", direction="min", unit="nats")
+def binary_log_loss(actual, predicted, *, positive_class=1, sample_weight=None) -> float:
+    y, p = _binary(actual, predicted, positive_class)
+    likelihood = np.where(y, p, 1 - p)
+    losses = -np.log(np.maximum(likelihood, np.finfo(float).eps))
+    return float(np.average(losses, weights=sample_weight))
+
+
 @register.metric("brier_score", input="probability", direction="min", unit="score")
 def brier_score(actual, predicted, *, positive_class=1, sample_weight=None) -> float:
     y, p = _binary(actual, predicted, positive_class)

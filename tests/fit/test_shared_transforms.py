@@ -43,7 +43,7 @@ def test_constant_and_category_steps_round_trip(example_request, memory_files):
         ),
     )
     pipeline = build_pipeline(spec)
-    Trainer(example_request.trainer).fit(pipeline, data)
+    Trainer(example_request.trainer).fit_in_place(pipeline, data)
     pd.testing.assert_frame_equal(features, before)
     transformed = pipeline.transform(features)
     assert transformed.price.tolist() == [1, 2, -1, 4, 5, 6]

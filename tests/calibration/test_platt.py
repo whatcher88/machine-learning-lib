@@ -9,7 +9,6 @@ import pytest
 from machine_learning_lib import Batch, Calibrator
 from machine_learning_lib.pipeline import build_pipeline, load_pipeline
 from machine_learning_lib.pipeline.calibrators import Platt
-from machine_learning_lib.pipeline.factory import pipeline_class
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, PipelineSpec, TrainerSpec
 
@@ -45,7 +44,7 @@ POLICY = TrainerSpec(42, "brier", "min")
 
 def test_grouped_fit_fallback_and_reload(synthetic_registry, memory_files):
     model = build_pipeline(GROUPED, registry=synthetic_registry)
-    Trainer(POLICY).fit(model, TRAIN, calibration=CALIBRATION)
+    Trainer(POLICY).fit_in_place(model, TRAIN, calibration=CALIBRATION)
     assert model.estimator.training_keys.equals(TRAIN.keys)
     assert model.schema["inference_context"] == ("unused", "group")
     assert model.output_schema.calibrated and model.output_schema.positive_class == "accept"
@@ -98,12 +97,14 @@ def test_independent_global_mapping_and_positive_first_probability(memory_files)
     )
     model = build_pipeline(spec)
     with pytest.raises(ValueError, match="uncalibrated score"):
-        pipeline_class("binary", model.estimator.capabilities, calibration=Calibrator)
+        model.problem_definition.check_estimator(
+            model.estimator.capabilities, calibration=Calibrator
+        )
     trainer = Trainer(POLICY)
-    trainer.fit(model, TRAIN, calibration=CALIBRATION)
+    trainer.fit_in_place(model, TRAIN, calibration=CALIBRATION)
     other = build_pipeline(spec)
     changed = CALIBRATION.X.signal.gt(0).map({True: "accept", False: "reject"})
-    trainer.fit(other, TRAIN, calibration=replace(CALIBRATION, y=changed))
+    trainer.fit_in_place(other, TRAIN, calibration=replace(CALIBRATION, y=changed))
     X = pd.DataFrame({"signal": [-1, 1]}, index=[2, 1])
     result = model.predict(X)
     assert model.output_schema.fields == ("probability", "raw_probability")
@@ -127,7 +128,7 @@ def test_grouped_calibration_requires_declared_inference_data(synthetic_registry
     # Evaluation context must never supply a missing inference dimension.
     data = replace(CALIBRATION, context=CALIBRATION.inference_context, inference_context=None)
     with pytest.raises(ValueError, match="calibrator context"):
-        Trainer(POLICY).fit(model, TRAIN, calibration=data)
+        Trainer(POLICY).fit_in_place(model, TRAIN, calibration=data)
 
 
 @pytest.mark.parametrize("labels", [[1, 1], [0, 0], [0, 2], [1, np.nan]])
@@ -184,7 +185,7 @@ def test_grouped_and_global_brier_on_same_validation_rows_after_sampling(synthet
     errors = {}
     for name, settings in {"grouped": GROUPED.calibration, "global": ComponentSpec("platt")}.items():
         model = build_pipeline(replace(GROUPED, calibration=settings), registry=synthetic_registry)
-        trainer.fit(model, train, calibration=calibration)
+        trainer.fit_in_place(model, train, calibration=calibration)
         assert len(model.estimator.training_keys) == 2
         support = model.calibrator.state["global"]
         assert (support["positives"], support["negatives"]) == (4, 5)

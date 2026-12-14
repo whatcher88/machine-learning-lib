@@ -111,7 +111,7 @@ trainer:
         assert model.preprocessors[0].steps[0].config["values"] == [1]
 
         data = load_dataset(request.dataset)
-        Trainer(request.trainer).fit(model, data.training_data().train)
+        Trainer(request.trainer).fit_in_place(model, data.training_data().train)
         X = data.scoring_data("test").X
         result = model.predict(X)
         assert tuple(result.probabilities) == ("mid", "low", "high")
@@ -162,7 +162,7 @@ def test_builtin_only_training_and_scoring(example_project, memory_files):
     request = project.resolve("example.regression")
     data = load_dataset(request.dataset)
     model = project.build_pipeline(request)
-    Trainer(request.trainer).fit(model, data.training_data().train)
+    Trainer(request.trainer).fit_in_place(model, data.training_data().train)
     test = data.scoring_data("test")
     raw = model.predict(test.X)
     metric = project.registry.lookup("evaluation", request.trainer.optimize).create()
@@ -206,7 +206,7 @@ assert "sklearn" not in sys.modules
 dataset = load_dataset(request.dataset)
 assert dataset.membership_digest == plan["membership"]
 assert dataset.snapshot_digest == plan["snapshot"]
-Trainer(request.trainer).fit(model, dataset.training_data().train)
+Trainer(request.trainer).fit_in_place(model, dataset.training_data().train)
 assert len(model.predict(dataset.scoring_data("test").X).value) == 4
 """,
         ],

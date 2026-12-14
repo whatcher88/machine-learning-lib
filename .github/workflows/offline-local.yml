@@ -67,4 +67,25 @@ jobs:
         run: |
           cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
-          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py
+          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py \
+            tests/api/test_native.py tests/api/test_native_parity.py
+      - name: Run the Python examples against the installed wheel
+        if: matrix.family == 'boosting'
+        env:
+          PIP_NO_INDEX: "1"
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I -W error - "$GITHUB_WORKSPACE/examples" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          for name in ("pipeline_problems", "compare_models", "train_catboost", "project_component"):
+              path = Path(sys.argv[1]) / f"{name}.ipynb"
+              print(f"Checking {path.name}", flush=True)
+              scope = {"__name__": "__main__"}
+              for cell in json.loads(path.read_text())["cells"]:
+                  if cell["cell_type"] == "code":
+                      source = "".join(cell["source"])
+                      exec(compile(source, f"{path.name}:{cell['id']}", "exec"), scope)
+          PY

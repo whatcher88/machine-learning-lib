@@ -8,7 +8,8 @@ import numpy as np
 from pandas import DataFrame, Series
 from pydantic import Field
 
-from machine_learning_lib import LearnedPostprocessor, Predictions, register
+from machine_learning_lib import LearnedPostprocessor, register
+from machine_learning_lib.types import Predictions
 
 from .._routing import group_rows, routes
 

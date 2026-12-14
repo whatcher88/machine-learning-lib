@@ -1,6 +1,6 @@
 # Local models and reports
 
-Choose the problem in the recipe. The same `BasePipeline` fits preprocessing on the training fold, passes the transformed rows to one estimator, then applies optional calibration and ordered postprocessors. The problem defines the output contract. Use `predict(X, context=...)` for every model.
+Choose the problem in the recipe. The same [`Pipeline`](python.md#choose-a-problem) fits preprocessing on the training fold, passes the transformed rows to one estimator, then applies optional calibration and ordered postprocessors. The problem defines the output contract. Use `predict(X, context=...)` for every model.
 
 | Problem | Label | Prediction |
 |---|---|---|
@@ -52,6 +52,8 @@ tasks:
 `dataset.weight_column` controls fitting. `evaluation.weight_by` controls scoring. A requested diagnostic that the estimator cannot produce has an `unavailable` status. Read saved tables with `result.table("training_history")`, `result.table("feature_importance")` or `result.table("segments", dimension="region")`.
 
 For boosters, `eval_metric` controls the native training history and stopping criterion. Binary classifiers accept `log_loss` or `auc`, multiclass classifiers accept `log_loss`, and regressors accept `mae` or `rmse`. Omit it for the framework default. The native training loss, stopping criterion and final evaluation metric have separate roles. For example, a CatBoost regressor can minimize squared error during training, stop on MAE and report a project-defined forecast cost.
+
+The [visits recipe](../tests/fixtures/visits/templates/visits.yaml) uses `eval_metric: log_loss` for native stopping and `binary_log_loss` to evaluate the final calibrated probability. The existing `log_loss` evaluation metric consumes an ordered class matrix. The `threshold` postprocessor adds `label` at an inclusive cutoff, preserving both `raw_probability` and `probability` when calibrated. It uses the fitted positive class even if that class comes first. See the [same fit in Python](python.md#fit-the-same-catboost-model-directly).
 
 ## Prepare mixed features
 

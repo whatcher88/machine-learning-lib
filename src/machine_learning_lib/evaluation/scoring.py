@@ -10,13 +10,14 @@ import pandas as pd
 from ..registry import Registry
 from ..types import Batch, ComponentSpec, Predictions, Report
 from ._operating_point import SELECT
-from .definitions import metric_definitions
+from .definitions import Metric, MetricObject, bind, definitions_for
 from .metrics import UndefinedMetric, operating_point, recall_at_1pct_fpr
 from .segments import Segments, segment_table
 
 
-def _scalar(entry, component, batch, predictions, positive_class, threshold) -> Report:
-    name = entry.options["input"]
+def _scalar(entry: Metric, batch, predictions, positive_class, threshold) -> Report:
+    name = entry.input
+    component = entry.function
     values = predictions.probabilities if name == "probabilities" else predictions.fields.get(name)
     if values is None:
         raise ValueError(f"Missing prediction field {name}")
@@ -39,7 +40,7 @@ def _scalar(entry, component, batch, predictions, positive_class, threshold) -> 
         return Report({}, undefined={entry.name: str(exc)})
 
 
-def _score(batch, predictions, metrics, registry, positive_class, threshold=SELECT) -> Report:
+def _score(batch, predictions, metrics, positive_class, threshold=SELECT) -> Report:
     scores, tables, undefined = {}, {}, {}
     counts = {"rows": len(batch.keys)}
     sparse = None
@@ -48,16 +49,16 @@ def _score(batch, predictions, metrics, registry, positive_class, threshold=SELE
     elif batch.sample_weight is not None and not (batch.sample_weight > 0).any():
         sparse = "zero total weight"
     for item in metrics:
-        entry = registry.lookup("evaluation", item.name)
-        if sparse and entry.symbol is not recall_at_1pct_fpr:
-            outputs = [entry.name] if entry.kind == "metric" else entry.symbol.produces
+        scalar = isinstance(item, Metric)
+        if sparse and not (scalar and item.function is recall_at_1pct_fpr):
+            outputs = [item.name] if scalar else item.produces
             undefined.update(dict.fromkeys(outputs, sparse))
             continue
-        component = entry.create(**item.parameters)
-        if entry.kind == "metric":
-            report = _scalar(entry, component, batch, predictions, positive_class, threshold)
-            expected = {entry.name}
+        if scalar:
+            report = _scalar(item, batch, predictions, positive_class, threshold)
+            expected = {item.name}
         else:
+            component = item.create()
             if batch.sample_weight is not None and not component.supports_sample_weight:
                 raise ValueError(f"{item.name} does not support scoring weights")
             fields = set(predictions.fields)
@@ -90,7 +91,7 @@ def _score(batch, predictions, metrics, registry, positive_class, threshold=SELE
 def evaluate(
     batch: Batch,
     predictions: Predictions,
-    metrics: tuple[ComponentSpec, ...],
+    metrics: tuple[ComponentSpec | MetricObject, ...],
     *,
     registry: Registry | None = None,
     positive_class: int | str | None = None,
@@ -119,17 +120,18 @@ def evaluate(
     ):
         raise ValueError("Expected finite nonnegative scoring weights with positive total")
     registry = registry or Registry()
-    overall = _score(batch, predictions, metrics, registry, positive_class, threshold)
+    bound = tuple(bind(item, registry) for item in metrics)
+    overall = _score(batch, predictions, bound, positive_class, threshold)
     if segments is None:
         return overall
     if "segments" in overall.tables:
         raise ValueError("Duplicate evaluation output segments")
-    definitions = metric_definitions(metrics, registry)
+    definitions = definitions_for(bound)
     if any("policy" in definition for definition in definitions.values()):
         threshold = overall.tables["operating_points"].at[0, "threshold"]
 
     def score(subset, selected):
-        return _score(subset, selected, metrics, registry, positive_class, threshold)
+        return _score(subset, selected, bound, positive_class, threshold)
 
     table = segment_table(batch, predictions, segments, definitions, overall, score)
     tables = {**overall.tables, "segments": table}

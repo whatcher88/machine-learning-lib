@@ -86,4 +86,5 @@ def train(adapter, model, batch, context):
                 break
     if best is not None:
         model.load_state_dict(best)
+        adapter.best_iteration = best_step
     return history

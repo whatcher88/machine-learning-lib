@@ -4,8 +4,11 @@ from functools import cached_property
 
 import pandas as pd
 
-from ..evaluation import evaluate
-from ..training import Trainer
+from ..contracts.tasks import trainer_batches
+from ..evaluation.pipeline import score_predictions
+from ..pipeline import Pipeline
+from ..training import FitResult, Trainer
+from ..types import Diagnostics, TrainingData
 
 
 class LocalTaskContext:
@@ -43,6 +46,31 @@ class LocalTaskContext:
         self._pipeline = self.project.build_pipeline(self.request)
         return self._pipeline
 
+    def fit(self, data: TrainingData) -> tuple[Pipeline, Diagnostics]:
+        """Fit a new task-owned pipeline and bind that exact predictor for scoring."""
+        model = self.new_pipeline()
+        # Project trainers may implement the original fit -> diagnostics protocol.
+        # The built-in trainer owns a fresh model, so it needs no second copy.
+        if self.request.trainer.name:
+            fit = self.trainer.fit
+            batches = trainer_batches(
+                fit, stopping=data.stopping, calibration=data.calibration, correction=data.correction
+            )
+            result = fit(model, data.train, **batches)
+        else:
+            result = self.trainer.fit_in_place(
+                model,
+                train_data=data.train,
+                stopping_data=data.stopping,
+                calibration_data=data.calibration,
+                correction_data=data.correction,
+            )
+        fitted = result.pipeline if isinstance(result, FitResult) else model
+        if fitted.output_schema is None:
+            raise ValueError("A trainer must return a fitted pipeline or fit the supplied pipeline")
+        self._pipeline = fitted
+        return fitted, result
+
     def scoring_data(self, split):
         if split != self.options.score_on:
             raise ValueError(f"Only {self.options.score_on} scoring was requested")
@@ -56,14 +84,12 @@ class LocalTaskContext:
 
     def evaluate(self, batch, predictions):
         schema = (self.predictor or self._pipeline).output_schema
-        if schema.classes and not batch.y.isin(schema.classes).all():
-            raise ValueError("Scored labels must be present in the fitted model's classes")
-        report = evaluate(
+        report = score_predictions(
+            schema,
             batch,
             predictions,
             self.request.evaluation,
             registry=self.project.registry,
-            positive_class=schema.positive_class,
             segments=self.request.segments if self.options.outputs.get("segments") else None,
             **self._frozen_scoring,
         )

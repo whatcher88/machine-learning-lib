@@ -6,6 +6,7 @@ This plan turns [the behavior design](design.md) into a Python package. [Compone
 |---|---|
 | [1 · Local execution](#milestone-1--configuration-local-train-and-reload) | Resolve a project recipe, train, evaluate, save and reload a verified pipeline |
 | [2 · Models](#milestone-2--model-families-and-output-correction) | Train several model families, calibrate probabilities, correct forecasts and replay segment reports |
+| [2.5 · Native Python](#milestone-25--native-python-composition) | Compose and evaluate independent model instances and verify parity with managed YAML runs |
 | [3 · Experiments](#milestone-3--search-shared-ranking-and-agents) | Share one fold executor, select by validation, rank comparable results and support agent workflows |
 | [4 · Cloud](#milestone-4--aws-packaging-and-cloud-parity) | Package CPU and GPU images and prove parity between local execution and AWS |
 
@@ -54,10 +55,9 @@ Keep the [prediction stages](design.md#what-belongs-in-the-pipeline) together. T
 
 ```text
 src/machine_learning_lib/pipeline/
-  base.py                       # Shared fit, transform and predict lifecycle
-  binary.py                     # Positive class and two-class target
-  multiclass.py                 # Ordered class axis
-  regression.py                 # Finite numeric target
+  base.py                       # One Pipeline for Python, YAML and archive reload
+  problems.py                   # Target rules, class order, positive class and units
+  binary.py, multiclass.py, regression.py   # Earlier constructor names
   columns.py                    # Fit groups, validate schemas, preserve lineage
   preprocessors/                # Imputation, scaling, rare levels and encoding
   estimators/
@@ -80,7 +80,7 @@ src/machine_learning_lib/pipeline/
       networks/                 # Composed torch.nn.Module classes
   calibrators/platt.py
   postprocessors/unit_bias.py
-  factory.py                    # Problem selection and project catalog binding
+  factory.py                    # Resolve the problem and stages for the same Pipeline
   state.py                      # Stage state, identities, schemas and legacy reload
 ```
 
@@ -170,6 +170,7 @@ The lead tests each ready branch against the latest integration commit before me
 | Milestone | Can proceed together | Shared dependency or final check |
 |---|---|---|
 | 2 · Models | CatBoost adapter, multiclass and regression metrics, synthetic composite predictor | Establish the common estimator round-trip tests before adding the MLP. Freeze the composite predictor’s raw outputs before testing learned correction |
+| 2.5 · Native Python | Object composition, single-fit results, independent scoring and notebooks | Preserve the managed agent workflow and demonstrate equal keyed predictions, metrics and reload on a shared recipe |
 | 3 · Experiments | CV executor, ranking on fixed summaries, W&B adapter and local result queries | Land one fold executor before splitting tuning, curves and feature selection. Publish the summary schema before comparing rankings. Exercise agent workflows once the JSON CLI is stable |
 | 4 · Cloud | Image build, S3 store and SageMaker lifecycle using local test doubles | Agree on request and completion manifests first. Combine the verified image, store, tracker and backend for one explicitly authorized parity job |
 
@@ -264,6 +265,17 @@ See the [local model guide](models.md) for the runnable interfaces and the [publ
 3. Fit the optional correction on strictly earlier, fully observed raw forecasts from the same frozen pipeline. Compare global, grouped and uncorrected paths on subsequent validation periods. Use a separate leaderboard version if the correction policy is fixed differently. A new version needs prospective evidence of improvement. Retain the identity path for rollback.
 
 **Exit criteria.** A model can predict without importing training-only evaluators or installing their optional dependencies. Optional correction is reproducible after reload and uses no labels at inference. Changing only a segment report leaves the fitted model and original score intact.
+
+## Milestone 2.5 — Native Python composition
+
+Agents use YAML and structured CLI commands for reproducible experiments. Developers use the [same components directly](python.md) to try a fit, write an extension or compare models in a notebook. Project registration is needed when publishing an extension for discovery and managed execution.
+
+- Let each problem pipeline accept stage instances and typed column groups. Share preprocessing, fit order and output validation with the project factory. Keep native frameworks optional and Torch networks modular.
+- Return a fitted private copy and per-fit diagnostics from `Trainer.fit` for both constructor styles. Offer explicit `fit_in_place` for an owned recipe. Preserve registered trainers returning diagnostics on the supplied fitted model. Share one score implementation for metric objects, registered scalar functions and business evaluators. Preserve the public `Evaluator` contract.
+- Reuse the verified archive, lock and stage codecs for explicit standalone files. Require independent trust and direct authors of custom inference stages to the managed wheel workflow.
+- Run the [CatBoost notebook](../examples/train_catboost.ipynb), [manual comparison](../examples/compare_models.ipynb) and [custom component handoff](../examples/project_component.ipynb). Compare the CLI and Python fits on identical sessions in the [visits fixture](../tests/fixtures/visits/templates/visits.yaml).
+
+**Exit criteria.** Discover, validate, train, inspect and replay through the CLI. The [parity tests](../tests/api/test_native_parity.py) must reproduce keyed predictions, scores and fitted behavior after reload. Run both installed-wheel suites before starting experiment work. See [the evidence](checkpoint.md#milestone-25-native-python-checks).
 
 ## Milestone 3 — Search, shared ranking and agents
 
