@@ -1,3 +1,4 @@
+import json
 import sys
 from dataclasses import replace
 
@@ -8,7 +9,7 @@ from sklearn.linear_model import LogisticRegression as NativeLogisticRegression
 from machine_learning_lib import Batch, Postprocessor, Predictions, register
 from machine_learning_lib.contracts import Trainer as TrainerContract
 from machine_learning_lib.pipeline import build_pipeline, load_pipeline
-from machine_learning_lib.sklearn import LogisticRegression
+from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, Pipeline, PipelineSpec
 
@@ -67,6 +68,28 @@ def test_fresh_fits(example_request, example_batches, transforms):
     pd.testing.assert_frame_equal(first.predict_all(X).fields, initial.fields)
     with pytest.raises(RuntimeError, match="fresh"):
         trainer.fit(first, train)
+
+
+def test_reload_original_logistic_regression_path(example_request, example_batches, memory_files):
+    model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
+    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    model.save(memory_files)
+    state = json.loads(memory_files.read_bytes("pipeline.json"))
+    assert state["estimator"]["implementation"].startswith(
+        "machine_learning_lib.pipeline.estimators.sklearn."
+    )
+
+    state["estimator"]["implementation"] = "machine_learning_lib.sklearn.LogisticRegression"
+    memory_files.members["pipeline.json"] = json.dumps(state).encode()
+    X = example_batches["test"].X
+    restored = load_pipeline(memory_files)
+    pd.testing.assert_series_equal(restored.predict_proba(X), model.predict_proba(X), check_exact=True)
+
+    class OtherEstimator(LogisticRegression):
+        pass
+
+    with pytest.raises(ValueError, match="Unexpected implementation"):
+        load_pipeline(memory_files, estimators={"logistic_regression": OtherEstimator})
 
 
 def test_train_and_inference_boundaries(example_request, example_batches, monkeypatch):

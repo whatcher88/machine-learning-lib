@@ -42,7 +42,13 @@ A decorator attaches an immutable declaration to the original class or function 
 3. Index by kind and declared name. Reject collisions with built-ins and other implementations. Metrics and evaluators share the `evaluation.metrics` lookup, so reject ambiguous names across those two categories too. Show both Python paths in errors. An unknown name should suggest the expected import file.
 4. Keep the validated catalog on the project handle. Resolve fresh instances for each fit. Record selected objects by kind, name, module, qualified symbol and package digest. On reload verify the required prediction components against that manifest. Avoid importing training-only categories during inference.
 
-Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. For example, importing `machine_learning_lib.torch.TorchEstimator` must work without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
+Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. For example, importing the proposed `machine_learning_lib.pipeline.estimators.torch.TorchEstimator` must work without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
+
+## Pipeline components
+
+The library groups [prediction stages](design.md#what-belongs-in-the-pipeline) under `machine_learning_lib.pipeline`. Import `build_pipeline` and `load_pipeline` from that package. The built-in `LogisticRegression` adapter lives in `machine_learning_lib.pipeline.estimators.sklearn`. Its YAML name is `logistic_regression`.
+
+Project authors keep their own implementations in the categories of `components.package`, such as `example_ml.postprocessors`. The registry resolves them for the pipeline builder. Each pipeline owns its fitted instances. Shared base classes such as `Estimator` and `Postprocessor` remain available from `machine_learning_lib`.
 
 ## Estimator
 
@@ -101,7 +107,7 @@ The base class is for implementing a new model family. Adapters implement the me
 ```python
 # src/pcfactory_ml/estimators/forest.py
 from machine_learning_lib import register
-from machine_learning_lib.sklearn import SklearnEstimator
+from machine_learning_lib.pipeline.estimators.sklearn import SklearnEstimator
 
 @register.estimator("forest")
 class SalesForest(SklearnEstimator):

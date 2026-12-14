@@ -23,7 +23,8 @@ Use the run ID returned by the second command in place of `example-001`. The fir
 | `types` and `contracts` | Typed batches, prediction fields, result records, public base classes and errors | Standard library and declared core data types |
 | `config` and `registry` | Project discovery, inheritance, validation, category imports, normalized plans | Contracts and decorated project exports |
 | `data` | Readers, expression compilation, keys, manifests, partition plans and fold checks | Contracts and validated data specifications |
-| `pipeline` and `training` | Fitted transforms, estimator adapters, trainer, calibrators and postprocessors | Contracts and resolved factories |
+| `pipeline` | Build, run and restore the ordered prediction stages and their fitted state | Contracts and resolved component factories |
+| `training` | Fit policy, row selection, stage-specific training splits and diagnostics | Batches and the pipeline fit interface |
 | `evaluation` and `tasks` | Scalars, segment reports, task orchestration, fold and sweep aggregation | Data and training through task context |
 | `artifacts` and `results` | Model codecs, checksums, DuckDB schema, migrations, persistence and sync | Typed result records |
 | `runtime` | Environment checks, private environment cache, inference workers and release verification | Verified artifacts, runtime locks and prediction contracts |
@@ -33,6 +34,23 @@ Use the run ID returned by the second command in place of `example-001`. The fir
 Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Keep package initialization free of project discovery, SDK connections, environment mutation and dataset reads.
 
 **Proposed Python floor is 3.11.** Use this version for the first training and inference fixtures.
+
+### Pipeline layout
+
+Keep built-in [prediction stages](design.md#what-belongs-in-the-pipeline) together. Group estimator adapters by framework inside `pipeline/estimators/`. Add the planned directories as their first built-in implementations land.
+
+```text
+src/machine_learning_lib/pipeline/
+  __init__.py                   # Public builder, loader and pipeline exports
+  binary.py                     # Binary pipeline composition and state
+  preprocessors/                # Planned column transforms
+  estimators/
+    sklearn/logistic_regression.py
+  calibrators/                  # Planned probability mappings
+  postprocessors/               # Planned built-in output transforms
+```
+
+The current binary pipeline already runs fixed postprocessors supplied by a project. Keep their source in the consumer wheel. The pipeline records the class and parameters needed to restore each step. When moving a built-in, test reload with its previous recorded path and continue rejecting unrelated implementations.
 
 ### Execution sequence
 
@@ -76,7 +94,7 @@ Paths below are relative to `src/machine_learning_lib/`. Each owner also writes 
 |---|---|---|
 | Project | `config/`, `registry/` | [Resolve](#project-and-component-resolution) the inherited fixture to the agreed request. Reject a missing profile and duplicate component aliases |
 | Data | `data/` | Given the sample data spec, return the expected [partition keys and batches](#data-and-fitting). Shuffling rows preserves membership and no label crosses its cutoff |
-| Fit | `pipeline/`, `training/`, `sklearn/` | Fit logistic regression on fixture batches and apply the custom transform. Round-trip [estimator state](components.md#estimator) through the in-memory reader/writer and reproduce keyed predictions |
+| Fit | `pipeline/`, `training/` | Fit logistic regression on fixture batches and apply the custom transform. Round-trip [estimator state](components.md#estimator) through the in-memory reader/writer and reproduce keyed predictions |
 | Score | `evaluation/`, `tasks/train.py` | Reproduce the hand-checked metric from fixed predictions. Run [TrainTask](design.md#what-a-training-task-runs) with a test context and return a `TaskResult` without writing to storage |
 | Bundle | `artifacts/` | Build the [whole consumer wheel](#building-and-restoring-a-consumer-wheel), write and verify an archive with sample fitted state, and reject changed bytes before importing project code |
 | Store | `results/`, including all database migrations | [Persist](#persistence-and-read-api) a sample result and opaque archive bytes. Verify request retries, chunk integrity, export and metadata-only inspection without loading the model |

@@ -6,9 +6,11 @@ from typing import Self
 
 from pandas import DataFrame
 
-from .. import register
-from ..contracts import Estimator
-from ..types import Batch, Capabilities, FitContext, ModelReader, ModelWriter, Predictions
+from machine_learning_lib import register
+from machine_learning_lib.contracts import Estimator
+from machine_learning_lib.types import (
+    Batch, Capabilities, FitContext, ModelReader, ModelWriter, Predictions,
+)
 
 
 @register.estimator("logistic_regression")

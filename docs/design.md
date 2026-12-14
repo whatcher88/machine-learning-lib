@@ -690,6 +690,21 @@ For 900 majority and 100 minority rows after training filters, this keeps 200 ma
 
 This extends Fortify’s existing fit-before-sampling behavior by moving the training filter after preprocessing. Put an exclusion in `dataset.filters` if those rows must be invisible to every learned step. Translate Fortify’s `filters.evaluation` to `filters.eval`. To compare samplers, freeze both filters in a reference template and allow only `trainer.sampling` and the model name to vary. Changing the evaluation population creates a different leaderboard.
 
+### What belongs in the pipeline
+
+**Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict_all` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
+
+| Stage | Input and output | Phase 1 support |
+|---|---|---|
+| Preprocessors | Transform input columns into the estimator’s ordered features using state learned on the training fold | Pass features through unchanged |
+| Estimator | Produce keyed scores, probabilities or values from transformed features | Binary logistic regression |
+| Calibration | Map raw scores to probabilities using a mapping fitted on held-out predictions | Planned |
+| Postprocessors | Use predictions and declared inference context to add outputs such as forecast units | Ordered fixed transforms. Learned correction is planned |
+
+The library owns the outer pipeline. For scikit-learn models, the planned preprocessing stage can group columns with `ColumnTransformer` and chain compatible transforms with [scikit-learn’s Pipeline](https://scikit-learn.org/stable/modules/generated/sklearn.pipeline.Pipeline.html). Its intermediate steps must transform their inputs. A classifier produces probabilities through `predict_proba`, so the estimator adapter passes those predictions to calibration and postprocessing explicitly. This also gives other model families the same prediction interface.
+
+The trainer controls which rows each stage may fit on. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
+
 ### What a training task runs
 
 A user calls `ml.run`. The library builds a request for the selected task. The following Python sketch shows the proposed boundary between the built-in training task and the shared services. These imports belong to a task author. The [notebook example](#using-python-directly) uses the public convenience API.
@@ -995,7 +1010,7 @@ The built-in `tabular_mlp` and project networks use the same `TorchEstimator` ad
 ```python
 # src/pcfactory_ml/estimators/sales_net.py
 from machine_learning_lib import register
-from machine_learning_lib.torch import TorchEstimator
+from machine_learning_lib.pipeline.estimators.torch import TorchEstimator
 
 @register.estimator("sales_net")
 class SalesNet(TorchEstimator):
