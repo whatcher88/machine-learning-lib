@@ -131,8 +131,13 @@ class Platt(Calibrator):
         calibrated = np.empty_like(raw)
         counts = Counter()
         for rows, mapping in routes(scores.index, self.context_fields, context, self.state, counts):
-            x = raw[rows] / mapping["scale"] - mapping["center"]
-            logits = mapping["slope"] * x + mapping["intercept"]
+            # Extreme finite scores can saturate the sigmoid. A constant calibration
+            # sample has zero slope and needs no division by the fitted scale.
+            logits = mapping["intercept"]
+            if mapping["slope"]:
+                with np.errstate(over="ignore"):
+                    x = raw[rows] / mapping["scale"] - mapping["center"]
+                    logits = mapping["slope"] * x + logits
             calibrated[rows] = np.exp(-np.logaddexp(0, -logits))
         self.fallback_counts = dict(counts)
         return Series(calibrated, index=scores.index, name="probability")
