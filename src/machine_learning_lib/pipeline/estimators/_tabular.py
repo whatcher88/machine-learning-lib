@@ -43,7 +43,7 @@ class Layout:
         categories = self.categorical
         return pd.DataFrame(
             {
-                name: pd.Categorical(X[name], categories=self.schema.vocabularies[name]).codes
+                name: pd.Index(self.schema.vocabularies[name]).get_indexer(X[name])
                 if name in categories else X[name].to_numpy(dtype=float, na_value=np.nan)
                 for name in X
             },
