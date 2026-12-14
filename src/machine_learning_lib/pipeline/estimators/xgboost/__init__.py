@@ -73,7 +73,9 @@ class XGBoost(BoostingEstimator):
     def _deserialize(self, data):
         import xgboost as xgb
 
-        model = xgb.Booster()
-        model.load_model(bytearray(data))
+        # The native loader can spawn OpenMP workers before reading booster settings.
+        with xgb.config_context(nthread=1):
+            model = xgb.Booster()
+            model.load_model(bytearray(data))
         model.set_param({"nthread": 1})
         return model
