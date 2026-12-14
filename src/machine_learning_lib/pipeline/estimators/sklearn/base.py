@@ -131,7 +131,10 @@ class SklearnEstimator(Estimator):
             raise TypeError("The joblib codec requires a verified archive")
         import joblib
 
-        adapter = joblib.load(BytesIO(reader.read_bytes("estimator.joblib")))
+        return cls._from_joblib(joblib.load(BytesIO(reader.read_bytes("estimator.joblib"))))
+
+    @classmethod
+    def _from_joblib(cls, adapter) -> Self:
         if type(adapter) is not cls:
             raise ValueError("Unexpected estimator implementation")
         return adapter

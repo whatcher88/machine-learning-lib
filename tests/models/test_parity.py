@@ -11,11 +11,24 @@ import pytest
 from machine_learning_lib import Batch
 from machine_learning_lib.artifacts import ArchiveWriter, verify_archive
 from machine_learning_lib.pipeline import archive_metadata, build_pipeline, load_pipeline
+from machine_learning_lib.pipeline.estimators.catboost import CatBoostClassifier, CatBoostRegressor
+from machine_learning_lib.pipeline.estimators.lightgbm import LightGBMClassifier, LightGBMRegressor
+from machine_learning_lib.pipeline.estimators.sklearn import (
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
+from machine_learning_lib.pipeline.estimators.xgboost import XGBoostClassifier, XGBoostRegressor
+from machine_learning_lib.registry import Registry
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, PipelineSpec, PreprocessorSpec, TrainerSpec
 
 BOOSTERS = ("catboost", "lightgbm", "xgboost")
-MODELS = (*BOOSTERS, "random_forest")
+MODELS = {
+    "catboost": (CatBoostClassifier, CatBoostRegressor),
+    "lightgbm": (LightGBMClassifier, LightGBMRegressor),
+    "xgboost": (XGBoostClassifier, XGBoostRegressor),
+    "random_forest": (RandomForestClassifier, RandomForestRegressor),
+}
 CLASSES = {"binary": ("accept", "reject"), "multiclass": ("zinc", "amber", "blue")}
 POLICY = TrainerSpec(seed=17, optimize="loss", direction="min")
 DIAGNOSTICS = frozenset({"training_history", "feature_importance"})
@@ -70,10 +83,48 @@ def restore(model):
         "packages": {"machine-learning-lib": {"version": "1", "sha256": "a" * 64}},
     }
     data = writer.finish(
-        components_package=None, wheel=None, environment_lock=json.dumps(lock).encode(),
+        components_package=None,
+        wheel=None,
+        environment_lock=json.dumps(lock).encode(),
         **archive_metadata(model),
     )
     return load_pipeline(verify_archive(data, trusted_sha256=sha256(data).hexdigest()))
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_variant_contracts_without_optional_imports(name):
+    catalog = Registry()
+    entries = {e.name: e for e in catalog.components("estimator")}
+    classifier, regressor = MODELS[name]
+    assert entries[f"{name}_classifier"].symbol is classifier
+    assert entries[f"{name}_regressor"].symbol is regressor
+    assert classifier.capabilities.problems == {"binary", "multiclass"}
+    assert classifier.capabilities.prediction_fields == {"probability", "probabilities"}
+    assert regressor.capabilities.problems == {"regression"}
+    assert regressor.capabilities.prediction_fields == {"value"}
+    for problem in ("binary", "multiclass", "regression"):
+        expected = regressor if problem == "regression" else classifier
+        assert entries[catalog.estimator_name(name, problem)].symbol is expected
+
+
+def check_native_objective(model, name, problem):
+    native = model.estimator._model
+    if name == "catboost":
+        losses = {"binary": "Logloss", "multiclass": "MultiClass", "regression": "RMSE"}
+        assert native.get_param("loss_function") == losses[problem]
+    elif name == "lightgbm":
+        assert native.params["objective"] == problem
+    elif name == "xgboost":
+        losses = {
+            "binary": "binary:logistic",
+            "multiclass": "multi:softprob",
+            "regression": "reg:squarederror",
+        }
+        assert json.loads(native.save_config())["learner"]["objective"]["name"] == losses[problem]
+    else:
+        from sklearn import ensemble
+
+        assert type(native) is getattr(ensemble, type(model.estimator).__name__)
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -83,9 +134,13 @@ def test_cpu_round_trip(name, problem):
         pytest.importorskip(name)
     spec = recipe(name, problem)
     model = build_pipeline(spec, problem=problem)
+    variant = "regressor" if problem == "regression" else "classifier"
+    explicit = replace(spec, estimator=replace(spec.estimator, name=f"{name}_{variant}"))
+    assert type(build_pipeline(explicit, problem=problem).estimator) is type(model.estimator)
     train = sample(problem)
     stopping = sample(problem, 200, 36) if name in BOOSTERS else None
     fit = Trainer(POLICY, diagnostics=DIAGNOSTICS).fit(model, train, stopping=stopping)
+    check_native_objective(model, name, problem)
     assert model.input_schema.vocabularies["region"] == ("east", "west")
     X = sample(problem, 301, 9).X.iloc[::-1].copy()
     X["brand"] = "unseen"
@@ -186,8 +241,10 @@ def test_catboost_matches_weighted_native_model(tmp_path, monkeypatch):
     )
     assert model.estimator._model.get_cat_feature_indices() == [1, 3]
     np.testing.assert_allclose(
-        model.predict_proba(train.X), reference.predict_proba(transformed)[:, 0],
-        rtol=1e-12, atol=1e-12,
+        model.predict_proba(train.X),
+        reference.predict_proba(transformed)[:, 0],
+        rtol=1e-12,
+        atol=1e-12,
     )
     assert not (tmp_path / "catboost_info").exists()
 
@@ -203,10 +260,94 @@ def test_inner_stopping_retains_best_iteration(name):
     Trainer(replace(POLICY, patience=2)).fit(model, train, stopping=stopping)
     history = model.estimator.training_history()
     assert history[history.split == "stopping"].step.tolist() == [1, 2, 3]
-    one = replace(spec, estimator=ComponentSpec(name, {**spec.estimator.parameters, "iterations": 1}))
+    one = replace(
+        spec, estimator=ComponentSpec(name, {**spec.estimator.parameters, "iterations": 1})
+    )
     best = build_pipeline(one, problem="binary")
     Trainer(POLICY).fit(best, train)
     np.testing.assert_allclose(model.predict_proba(train.X), best.predict_proba(train.X))
+
+
+@pytest.mark.parametrize("name", BOOSTERS)
+@pytest.mark.parametrize(
+    "problem,metric,native_metrics",
+    [
+        ("binary", "auc", ("AUC:use_weights=true", "auc", "auc")),
+        ("binary", "log_loss", ("Logloss", "binary_logloss", "logloss")),
+        ("multiclass", "log_loss", ("MultiClass", "multi_logloss", "mlogloss")),
+        ("regression", "rmse", ("RMSE", "rmse", "rmse")),
+        ("regression", "mae", ("MAE", "l1", "mae")),
+    ],
+)
+def test_explicit_variant_stops_on_weighted_metric(name, problem, metric, native_metrics):
+    pytest.importorskip(name)
+    spec = recipe(name, problem)
+    variant = "regressor" if problem == "regression" else "classifier"
+    params = {**spec.estimator.parameters, "eval_metric": metric, "depth": 1}
+    spec = replace(spec, estimator=ComponentSpec(f"{name}_{variant}", params))
+    model = build_pipeline(spec, problem=problem)
+    train = sample(problem)
+    stopping = sample(problem, 200, 48)
+    if metric == "auc":
+        # Only the validation split is weighted. The flipped rows change its AUC.
+        train = replace(train, sample_weight=None)
+        flipped = stopping.y.iloc[::4].map({"accept": "reject", "reject": "accept"})
+        stopping.y.iloc[::4] = flipped
+        stopping.sample_weight.iloc[::4] = 11.0
+    Trainer(replace(POLICY, patience=2)).fit(model, train, stopping=stopping)
+    check_native_objective(model, name, problem)
+    restored = restore(model)
+    assert restored.estimator.eval_metric == metric
+    history = restored.estimator.training_history()
+    native = native_metrics[BOOSTERS.index(name)]
+    scores = history.loc[(history.split == "stopping") & (history.metric == native), "value"]
+    prediction = restored.predict(stopping.X)
+    weights = stopping.sample_weight
+    if metric == "auc":
+        from sklearn.metrics import roc_auc_score
+
+        expected = roc_auc_score(
+            stopping.y.eq("accept"), prediction.probability, sample_weight=weights
+        )
+        assert scores.max() == pytest.approx(expected)
+        return
+    if problem == "binary":
+        probs = prediction.probability
+        errors = -np.log(np.where(stopping.y.eq("accept"), probs, 1 - probs))
+    elif problem == "multiclass":
+        probs = prediction.probabilities
+        actual = probs.columns.get_indexer(stopping.y)
+        errors = -np.log(probs.to_numpy()[np.arange(len(actual)), actual])
+    else:
+        errors = (prediction.value - stopping.y).abs()
+        if metric == "rmse":
+            errors = errors**2
+    expected = np.average(errors, weights=weights)
+    if metric == "rmse":
+        expected = np.sqrt(expected)
+    assert scores.min() == pytest.approx(expected, abs=2e-6)
+
+
+@pytest.mark.parametrize("name", BOOSTERS)
+def test_eval_metric_is_problem_specific(name):
+    classifier, regressor = MODELS[name]
+    with pytest.raises(ValueError, match="eval_metric"):
+        classifier(eval_metric="rmse")
+    with pytest.raises(ValueError, match="eval_metric"):
+        classifier.validate_parameters("multiclass", {"eval_metric": "auc"})
+    with pytest.raises(ValueError, match="eval_metric"):
+        regressor.validate_parameters("regression", {"eval_metric": "log_loss"})
+
+
+@pytest.mark.parametrize("name", BOOSTERS)
+def test_auc_requires_positive_weight_for_both_classes(name):
+    pytest.importorskip(name)
+    spec = replace(recipe(name, "binary"), estimator=ComponentSpec(name, {"eval_metric": "auc"}))
+    model = build_pipeline(spec, problem="binary")
+    stopping = sample("binary", 200, 48)
+    stopping.sample_weight.loc[stopping.y.eq("accept")] = 0.0
+    with pytest.raises(ValueError, match="both classes"):
+        Trainer(POLICY).fit(model, sample("binary"), stopping=stopping)
 
 
 @pytest.mark.parametrize("name", BOOSTERS)
@@ -221,6 +362,9 @@ def test_undeclared_stopping_class_and_inconsistent_saved_layout(name, memory_fi
     model = build_pipeline(spec, problem="binary")
     Trainer(POLICY).fit(model, train)
     model.save(memory_files)
+    _, regressor = MODELS[name]
+    with pytest.raises(ValueError, match="problem"):
+        regressor.load(memory_files)
     state = json.loads(memory_files.read_bytes("estimator.json"))
     state["layout"]["schema"]["vocabularies"]["region"].reverse()
     memory_files.write_bytes("estimator.json", json.dumps(state).encode())
