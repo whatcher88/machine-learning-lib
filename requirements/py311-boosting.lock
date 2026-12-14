@@ -1,0 +1,4 @@
+# CPU model libraries, installed alongside py311-test.lock
+catboost==1.2.10
+lightgbm==4.7.0
+xgboost==3.2.0

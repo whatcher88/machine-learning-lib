@@ -13,7 +13,7 @@ def _parser():
         prog="ml", description="Train, inspect and export a local model"
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("components", "validate", "run", "inspect", "export"):
+    for command in ("components", "validate", "run", "inspect", "export", "table"):
         sub = commands.add_parser(command)
         sub.add_argument("--project", type=Path)
         sub.add_argument("--json", action="store_true", help="Write machine-readable output")
@@ -26,14 +26,21 @@ def _parser():
             sub.add_argument("--request-id")
             sub.add_argument("--source", help="Frozen model URI or run ID for evaluate")
             sub.add_argument(
+                "--source-run-id", help="Replay the training run's pinned scoring plan"
+            )
+            sub.add_argument("--segments-file", type=Path, help="New report definitions for replay")
+            sub.add_argument(
                 "--no-leaderboard", dest="log_to_leaderboard", action="store_false", default=None
             )
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
         if command == "run":
             sub.add_argument("--retry-failed", action="store_true")
-        if command in ("inspect", "export"):
+        if command in ("inspect", "export", "table"):
             sub.add_argument("run_id")
+        if command == "table":
+            sub.add_argument("name")
+            sub.add_argument("--dimension")
         if command == "export":
             sub.add_argument("name", nargs="?", default="model")
             sub.add_argument("--path", type=Path)
@@ -66,6 +73,12 @@ def _execute(command, kwargs):
         return api.describe(api.run(**kwargs))
     if command == "inspect":
         return api.inspect_run(**kwargs)
+    if command == "table":
+        run = api.get_run(kwargs["run_id"], project=kwargs["project"])
+        frame = run.table(kwargs["name"], dimension=kwargs["dimension"])
+        if kwargs["name"] != "segments":
+            frame = frame.reset_index()
+        return json.loads(frame.to_json(orient="records", date_format="iso", double_precision=15))
     if command == "export":
         return {"path": str(api.export(**kwargs))}
     raise ValueError(f"Unknown command {command}")

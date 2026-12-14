@@ -9,6 +9,8 @@ from pydantic import TypeAdapter
 from ..artifacts.archive import _VerifiedArchive
 from ..backends.local import dispatch
 from ..config import Project, open_project
+from ..config._schema import SegmentReport
+from ..config._yaml import Document, read_yaml
 from ..runtime import load_verified
 from ..types import ResolvedRequest, RunResult
 from .locations import resolve_archive, result_store
@@ -39,6 +41,48 @@ def _source(project, source, read_object):
     return resolve_archive(source, project, read_object=read_object)
 
 
+def _evaluation_inputs(
+    project, model, task, profile, source, source_run_id, segments_file, read_object
+):
+    if segments_file is not None and source_run_id is None:
+        if not isinstance(source, str) or "/" in source:
+            raise ValueError("A segments file requires a source run ID")
+        source_run_id, source = source, None
+    if source_run_id is None:
+        return {"source": _source(project, source, read_object)}
+    if task != "evaluate" or source is not None:
+        raise ValueError("Use source_run_id only for evaluate and without a separate source")
+    store = result_store(project)
+    previous = store.get_run(source_run_id)
+    if previous.status != "completed" or previous.model_uri is None or previous.template != model:
+        raise ValueError("Select a completed training run of the same template")
+    if profile and profile != previous.profile:
+        raise ValueError("Reporting uses the source run's profile")
+    segments = None
+    if segments_file is not None:
+        path = project.root / segments_file
+        raw, _ = read_yaml(path)
+        if set(raw) == {"evaluation"}:
+            raw = raw["evaluation"]
+        segments = Document(path, raw).validate(SegmentReport).segments
+    scoring = {}
+    if "operating_points" in previous.artifacts:
+        points = previous.table("operating_points")
+        if len(points) != 1 or points.at[0, "metric"] != "recall_at_1pct_fpr":
+            raise ValueError("Expected the original global binary operating point")
+        scoring["threshold"] = points.at[0, "threshold"]
+    return {
+        "source": resolve_archive(previous.model_uri, project),
+        "replay": {
+            "run_id": previous.run_id,
+            "plan": store.get_plan(previous.run_id),
+            "metrics": previous.metrics,
+            "segments": segments,
+            "scoring": scoring,
+        },
+    }
+
+
 def validate(
     model,
     *,
@@ -50,6 +94,8 @@ def validate(
     cache_dir=None,
     log_to_leaderboard=None,
     source=None,
+    source_run_id=None,
+    segments_file=None,
     read_object=None,
 ) -> dict:
     """Return the same effective plan as run without reserving or fitting."""
@@ -64,7 +110,9 @@ def validate(
         frame=frame,
         cache_dir=cache_dir,
         log_to_leaderboard=log_to_leaderboard,
-        source=_source(handle, source, read_object),
+        **_evaluation_inputs(
+            handle, model, task, profile, source, source_run_id, segments_file, read_object
+        ),
     )
 
 
@@ -85,6 +133,8 @@ def run(
     cache_dir=None,
     log_to_leaderboard=None,
     source=None,
+    source_run_id=None,
+    segments_file=None,
     read_object=None,
 ) -> RunResult:
     handle = _project(project)
@@ -99,7 +149,9 @@ def run(
         frame=frame,
         cache_dir=cache_dir,
         log_to_leaderboard=log_to_leaderboard,
-        source=_source(handle, source, read_object),
+        **_evaluation_inputs(
+            handle, model, task, profile, source, source_run_id, segments_file, read_object
+        ),
     )
 
 

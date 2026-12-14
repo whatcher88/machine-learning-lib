@@ -299,9 +299,17 @@ class ResultStore:
             ).fetchall()
             return {key: json.loads(descriptor) for key, descriptor in rows}
 
-    def read_table(self, run_id: str, key: str):
+    def read_table(self, run_id: str, key: str, *, dimension: str | None = None):
         with self._connection() as db:
-            return _tables.read_table(db, run_id, key)
+            frame = _tables.read_table(db, run_id, key)
+        if dimension is None:
+            return frame
+        if key != "segments" or "dimension" not in frame:
+            raise ValueError("Only segment reports can be filtered by dimension")
+        keep = frame["dimension"].eq(dimension)
+        if not keep.any():
+            raise KeyError(f"Unknown dimension {dimension!r}")
+        return frame.loc[keep]
 
     def trusted_digest(self, run_id: str) -> str:
         return self.get_run(run_id).artifacts["model"].sha256

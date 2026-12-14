@@ -11,13 +11,14 @@ from .train import EvaluateTask, TrainTask
 
 
 class LocalTaskContext:
-    def __init__(self, project, request, dataset, *, predictor=None):
+    def __init__(self, project, request, dataset, *, predictor=None, frozen_scoring=None):
         self.project = project
         self.request = request
         self.options = request.options
         self._dataset = dataset
         self._pipeline = None
         self.predictor = predictor
+        self._frozen_scoring = frozen_scoring or {}
         diagnostics = frozenset(
             key
             for key in ("training_history", "feature_importance")
@@ -57,6 +58,8 @@ class LocalTaskContext:
             self.request.evaluation,
             registry=self.project.registry,
             positive_class=schema.positive_class,
+            segments=self.request.segments if self.options.outputs.get("segments") else None,
+            **self._frozen_scoring,
         )
         objective = self.request.trainer.optimize
         if objective not in report.scalars:

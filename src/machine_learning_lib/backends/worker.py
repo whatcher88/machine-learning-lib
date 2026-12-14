@@ -55,12 +55,21 @@ def _execute(work: Path, control) -> None:
         (work / "plan.json").write_text(json.dumps(entries))
         return
 
-    resolution = project.plan(
-        inputs["model"],
-        task=inputs["task"],
-        profile=inputs["profile"],
-        request_id=inputs["request_id"],
-    )
+    replay = inputs.get("replay")
+    if replay:
+        resolution = project.replay_plan(
+            replay["plan"],
+            package_digest=wheel.sha256 if wheel else None,
+            request_id=inputs["request_id"],
+            segments=replay["segments"],
+        )
+    else:
+        resolution = project.plan(
+            inputs["model"],
+            task=inputs["task"],
+            profile=inputs["profile"],
+            request_id=inputs["request_id"],
+        )
     request = resolution.request
     if request.backend != "local" and inputs["action"] == "run":
         raise ValueError(f"Unsupported execution backend {request.backend!r} for a local run")
@@ -95,8 +104,17 @@ def _execute(work: Path, control) -> None:
         calibration_days=policy.calibration_days,
         train_filters=policy.train_filters,
         score_only=request.options.score_on if request.task == "evaluate" else None,
+        replay=replay["plan"]["partitions"] if replay else None,
     )
     plan = resolution.execution_plan(dataset, package_digest=wheel.sha256 if wheel else None)
+    if replay:
+        original = replay["plan"]
+        if original["snapshot"] != plan["snapshot"]:
+            raise ValueError("The source snapshot changed since training")
+        if original["fingerprints"]["scoring"] != plan["fingerprints"]["scoring"]:
+            raise ValueError("The original scoring population or metric policy changed")
+        plan["source_run_id"] = replay["run_id"]
+        plan["frozen_scoring"] = replay["scoring"]
     plan["runtime_digest"] = sha256(lock).hexdigest()
     plan["sources"] = {k: str(v) for k, v in resolution.sources.items()}
     plan["parent_digests"] = {str(k): v for k, v in resolution.parent_digests.items()}
@@ -108,6 +126,7 @@ def _execute(work: Path, control) -> None:
                 plan["fingerprints"]["run"],
                 plan["runtime_digest"],
                 plan.get("source_sha256"),
+                plan.get("source_run_id"),
                 plan["leaderboard"],
             ],
             sort_keys=True,
@@ -133,7 +152,21 @@ def _execute(work: Path, control) -> None:
                     cache_dir=Path(inputs["cache_dir"]),
                 )
             )
-        result = run_task(LocalTaskContext(project, request, dataset, predictor=predictor))
+        result = run_task(
+            LocalTaskContext(
+                project,
+                request,
+                dataset,
+                predictor=predictor,
+                frozen_scoring=replay["scoring"] if replay else None,
+            )
+        )
+        if replay:
+            if result.metrics != replay["metrics"]:
+                raise ValueError("Report replay changed the original score")
+            result = replace(
+                result, diagnostics={**result.diagnostics, "source_run_id": replay["run_id"]}
+            )
         if inputs["source_sha256"]:
             result = replace(
                 result, diagnostics={**result.diagnostics, "source_sha256": inputs["source_sha256"]}

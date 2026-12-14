@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 from ..artifacts import build_wheel, verify_archive
 from ..config import ConfigError, Project
 from ..runtime import default_cache_dir, environment_lock, prepare_environment
+from ..runtime.predictor import _consumer
 from ..types import ResolvedRequest
 from .exchange import read_result
 
@@ -65,6 +66,7 @@ def dispatch(
     retry_failed=False,
     kind=None,
     source=None,
+    replay=None,
     frame=None,
     cache_dir=None,
     log_to_leaderboard=None,
@@ -78,13 +80,18 @@ def dispatch(
     if action != "components" and (task == "evaluate") != (source is not None):
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
-    wheel = build_wheel(
-        project.root,
-        project.registry.package,
-        cache_dir=cache / "wheels",
-        templates_dir=project.templates,
-    )
-    lock = environment_lock(wheel)
+    if replay is not None:
+        wheel = _consumer(source)
+        lock = source.read_bytes("environment.lock")
+    else:
+        extras = project.model_extras(model) if action != "components" else ()
+        wheel = build_wheel(
+            project.root,
+            project.registry.package,
+            cache_dir=cache / "wheels",
+            templates_dir=project.templates,
+        )
+        lock = environment_lock(wheel, extras=extras)
     python = prepare_environment(lock, wheel, cache_dir=cache)
     with TemporaryDirectory(prefix="ml-task-") as directory:
         work = Path(directory)
@@ -109,6 +116,7 @@ def dispatch(
             "wheel": wheel.filename if wheel else None,
             "no_leaderboard": log_to_leaderboard is False,
             "source_sha256": source.sha256 if source is not None else None,
+            "replay": replay,
         }
         (work / "input.json").write_text(json.dumps(inputs))
         (work / "environment.lock").write_bytes(lock)

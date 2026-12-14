@@ -32,3 +32,39 @@ jobs:
           cd "$RUNNER_TEMP"
           ml --help
           python -I -W error -m pytest -q tests
+
+  optional-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [boosting, torch]
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements/py311-*.lock
+      - name: Install model dependencies and build the wheel
+        run: |
+          python -m pip install -r requirements/py311-test.lock
+          if [ "${{ matrix.family }}" = torch ]; then
+            python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements/py311-torch.lock
+          else
+            python -m pip install -r requirements/py311-boosting.lock
+          fi
+          python -m hatchling build -t wheel
+          python -m pip install --no-index --no-deps dist/*.whl
+          python -m pip check
+      - name: Exercise model and worker contracts outside the checkout
+        env:
+          PIP_NO_INDEX: "1"
+        run: |
+          cp -R tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py

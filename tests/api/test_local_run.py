@@ -176,6 +176,7 @@ model_name: example.mixed
 profile: local
 dataset:
   source: {name: frame}
+  label: {units: items}
   features: [visits, price, city]
   scoring_weight_column: volume
   weight_column: importance
@@ -194,7 +195,8 @@ trainer:
     eval: ["volume > 0"]
   strategy: {optimize: mae, direction: min}
 evaluation:
-  metrics: [{name: mae}]
+  metrics: [{name: mae}, {name: mse}]
+  segments: [city]
 tasks:
   train:
     outputs: {predictions: true, feature_importance: true, training_history: true}
@@ -210,6 +212,7 @@ tasks:
     rows.loc[rows.id == "r03", "price"] = float("nan")
     trained = project.run(model, frame=rows)
     assert trained.status == "completed"
+    assert set(trained.table("segments").unit) == {"items", "items²"}
     assert trained.diagnostics["feature_importance"]["status"] == "unavailable"
     assert trained.diagnostics["training_history"]["status"] == "unavailable"
     predicted = trained.table("predictions")

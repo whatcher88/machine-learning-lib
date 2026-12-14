@@ -21,6 +21,7 @@ class PartitionManifest:
     split_method: str = "time_based"
     split_seed: int | None = None
     groups: dict[str, tuple] = field(default_factory=dict)
+    windows: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _canonical(value) -> str:
@@ -193,6 +194,12 @@ def plan_partitions(
     groups = {}
 
     def finish():
+        ranges = {}
+        if days is not None:
+            for role, selected in partitions.items():
+                chosen = days.loc[days.index.isin(selected)]
+                if not chosen.empty:
+                    ranges[role] = {"first": str(chosen.min()), "last": str(chosen.max())}
         result = PartitionManifest(
             partitions=dict(reversed(partitions.items())),
             excluded=keys(excluded),
@@ -203,9 +210,13 @@ def plan_partitions(
             split_method=split_method,
             split_seed=seed,
             groups=groups,
+            windows=ranges,
         )
         if replay is not None:
             expected, actual = replay, asdict(result)
+            if "windows" not in replay:
+                # Older manifests retained the keys without the derived date ranges.
+                actual.pop("windows")
             if score_only:
                 # A frozen evaluation can omit every other partition at its source.
                 expected = replay["partitions"][score_only]

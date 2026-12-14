@@ -1,0 +1,4 @@
+# Use the CPU build on Linux, and the native macOS wheel on Apple Silicon.
+torch==2.15.0+cpu ; sys_platform == "linux" and platform_machine == "x86_64"
+torch==2.15.0 ; sys_platform != "linux" or platform_machine != "x86_64"
+setuptools==84.2.1

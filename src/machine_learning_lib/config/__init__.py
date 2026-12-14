@@ -8,8 +8,9 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
+from ..evaluation import metric_definitions
 from ..registry import Registry
-from ..types import ResolvedRequest
+from ..types import ResolvedRequest, TaskOptions
 from ._identity import Resolution
 from ._resolve import Selection
 from ._schema import Marker, Template
@@ -102,6 +103,35 @@ class Project:
 
         return build_pipeline(request.pipeline, problem=request.problem, registry=self.registry)
 
+    def replay_plan(self, plan: dict, *, package_digest, request_id, segments=None) -> Resolution:
+        """Rebuild a report from a trusted training plan without consulting mutable YAML."""
+        original = self.restore_request(plan, package_digest=package_digest)
+        if original.task != "train":
+            raise ConfigError("A frozen report needs a training run")
+        entries = {
+            path: self.registry.lookup(item["kind"], item["name"])
+            for path, item in plan["components"].items()
+        }
+        entries["task"] = self.registry.lookup("task", "evaluate")
+        if segments is None:
+            segments = original.segments
+        outputs = {"segments": True} if segments else {}
+        request = replace(
+            original,
+            task="evaluate",
+            request_id=request_id,
+            segments=tuple(segments) if isinstance(segments, list) else segments,
+            options=TaskOptions(score_on=original.options.score_on, outputs=outputs),
+        )
+        return Resolution(
+            request,
+            plan.get("sources", {}),
+            plan.get("parent_digests", {}),
+            entries,
+            None,
+            metric_definitions(request.evaluation, self.registry),
+        )
+
     def load_pipeline(self, reader):
         from ..pipeline import load_pipeline
 
@@ -172,7 +202,12 @@ class Project:
             segments=tuple(segments) if isinstance(segments, list) else segments,
         )
         return Resolution(
-            request, doc.sources, doc.parent_digests, selection.entries, template.leaderboard
+            request,
+            doc.sources,
+            doc.parent_digests,
+            selection.entries,
+            template.leaderboard,
+            metric_definitions(metrics, self.registry),
         )
 
     def resolve(

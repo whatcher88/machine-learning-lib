@@ -9,13 +9,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from test_parity import CLASSES, DIAGNOSTICS, POLICY, recipe, restore, sample
 
 from machine_learning_lib.pipeline import build_pipeline, load_pipeline
 from machine_learning_lib.registry import Registry
 from machine_learning_lib.training import Trainer
 from machine_learning_lib.types import ComponentSpec, PipelineSpec
-
-from test_parity import CLASSES, DIAGNOSTICS, POLICY, recipe, restore, sample
 
 TRAINING = replace(POLICY, max_epochs=8, learning_rate=0.025, batch_size=23, patience=2)
 

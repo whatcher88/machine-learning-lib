@@ -207,13 +207,17 @@ class Metric(Component):
     policy: Literal["nearest"] | None = None
 
 
+Conditions = Annotated[dict[Text, Text], Field(min_length=1)]
+Segments = Names | Annotated[dict[Text, Conditions], Field(min_length=1)]
+
+
 class SegmentReport(Schema):
-    segments: Names | dict[Text, dict[Text, Text]]
+    segments: Segments
 
 
 class Evaluation(Schema):
     metrics: list[Metric] = Field(min_length=1)
-    segments: Names | dict[Text, dict[Text, Text]] | None = None
+    segments: Segments | None = None
     weight_by: Text | None = None
 
 
