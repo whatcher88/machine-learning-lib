@@ -33,16 +33,15 @@ class BasePipeline(ABC):
 
     @classmethod
     def check_estimator(cls, caps: Capabilities, *, calibration: bool = False) -> None:
-        if cls.problem not in caps.problems:
-            raise ValueError(f"Estimator does not support problem {cls.problem!r}")
+        fields = caps.fields_for(cls.problem)
         if calibration:
             if (
                 not cls.supports_calibration
-                or "score" not in caps.prediction_fields
-                or "probability" in caps.prediction_fields
+                or "score" not in fields
+                or "probability" in fields
             ):
                 raise ValueError("Calibration requires an uncalibrated score estimator")
-        elif cls.required_output not in caps.prediction_fields:
+        elif cls.required_output not in fields:
             raise ValueError(f"{cls.problem} requires estimator output {cls.required_output!r}")
 
     def __init__(
@@ -63,7 +62,7 @@ class BasePipeline(ABC):
         self.calibrator = calibrator
         self.postprocessors = postprocessors
         self.output_schema: PredictionSchema | None = None
-        fields = set(estimator.capabilities.prediction_fields)
+        fields = set(estimator.capabilities.fields_for(self.problem))
         if calibrator is not None:
             fields.add("probability")
         for step in postprocessors:
@@ -169,7 +168,7 @@ class BasePipeline(ABC):
         batch = Batch(self.transform(X))
         predictions = self.estimator.predict(batch)
         predictions.check_keys(batch)
-        declared = self.estimator.capabilities.prediction_fields
+        declared = self.estimator.capabilities.fields_for(self.problem)
         fields = set(predictions.fields)
         if "probabilities" in fields:
             raise ValueError("Expected a separate ordered class probability matrix")

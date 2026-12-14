@@ -111,6 +111,14 @@ class TrainerSpec:
     inner_validation_days: int = 0
     calibration_days: int = 0
     correction_days: int = 0
+    patience: int = 10
+    max_epochs: int = 20
+    batch_size: int = 256
+    shuffle: bool = True
+    loss: str | None = None
+    optimizer: str = "adamw"
+    learning_rate: float = 0.001
+    device: str = "cpu"
 
 
 @dataclass(frozen=True)
@@ -244,6 +252,14 @@ class FitContext:
     positive_class: int | str | None = None
     stopping: Batch | None = None
     diagnostics: frozenset[str] = frozenset()
+    patience: int = 10
+    max_epochs: int = 20
+    batch_size: int = 256
+    shuffle: bool = True
+    loss: str | None = None
+    optimizer: str = "adamw"
+    learning_rate: float = 0.001
+    device: str = "cpu"
 
 
 @dataclass(frozen=True)
@@ -256,6 +272,17 @@ class Capabilities:
     stopping: bool = False
     training_history: bool = False
     feature_importance: bool = False
+
+    def fields_for(self, problem: str) -> frozenset[str]:
+        """A multi-problem adapter advertises the union of its possible outputs."""
+        if problem not in self.problems:
+            raise ValueError(f"Estimator does not support problem {problem!r}")
+        if len(self.problems) == 1:
+            return self.prediction_fields
+        primary = {"binary": "probability", "multiclass": "probabilities", "regression": "value"}
+        return self.prediction_fields.difference(
+            field for name, field in primary.items() if name != problem
+        )
 
 
 TrainingHistory = DataFrame

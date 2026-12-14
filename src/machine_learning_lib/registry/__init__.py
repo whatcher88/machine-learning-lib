@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.util import find_spec
+from pkgutil import iter_modules
 
 from .. import register
 from ..types import Capabilities
@@ -86,7 +87,6 @@ _BUILTINS = (
 
 # A family exports its own public adapters. Keep framework imports inside adapter methods.
 _MODULES = {
-    "estimator": ("pipeline.estimators.sklearn",),
     "preprocessor": ("pipeline.preprocessors",),
     "metric": ("evaluation.metrics",),
     "sampler": ("training.samplers",),
@@ -101,6 +101,13 @@ class Registry:
         self._catalog: dict[str, dict[str, Entry]] = {}
 
     def _exports(self, kind: str):
+        if kind == "estimator":
+            from ..pipeline import estimators
+
+            for family in iter_modules(estimators.__path__):
+                if family.ispkg and not family.name.startswith("_"):
+                    module = import_module(f"{estimators.__name__}.{family.name}")
+                    yield from self._collect(module, kind, True)
         for path in _MODULES.get(kind, ()):
             yield from self._collect(import_module(f"machine_learning_lib.{path}"), kind, True)
         if not self.package:

@@ -199,7 +199,7 @@ class Selection:
                 for j, step in enumerate(group.steps)
             )
             groups.append(PreprocessorSpec(tuple(group.columns), transforms))
-        available = set(caps.prediction_fields)
+        available = set(caps.fields_for(template.problem))
         calibration = None
         if template.pipeline.calibration:
             _, calibration = self.component(
