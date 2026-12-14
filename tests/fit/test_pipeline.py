@@ -1,6 +1,7 @@
 import json
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -38,7 +39,7 @@ def test_fit_and_reload(example_request, example_batches, transforms, memory_fil
 
     native = NativeLogisticRegression(C=1.0, random_state=42).fit(train.X, train.y)
     expected = native.predict_proba(X)[:, 1]
-    result = pipeline.predict_all(X)
+    result = pipeline.predict(X)
     pd.testing.assert_index_equal(result.keys, X.index)
     assert result.probability.tolist() == pytest.approx(expected)
     assert result.value.tolist() == pytest.approx(expected * 2)
@@ -46,7 +47,7 @@ def test_fit_and_reload(example_request, example_batches, transforms, memory_fil
 
     pipeline.save(memory_files)
     restored: Pipeline = load_pipeline(memory_files, postprocessors=transforms)
-    pd.testing.assert_frame_equal(result.fields, restored.predict_all(X).fields, check_exact=True)
+    pd.testing.assert_frame_equal(result.fields, restored.predict(X).fields, check_exact=True)
     assert sys.modules.get("example_ml.evaluators") is evaluator_before
 
 
@@ -60,12 +61,12 @@ def test_fresh_fits(example_request, example_batches, transforms):
     train = example_batches["train"]
     X = example_batches["validation"].X
     with pytest.raises(RuntimeError, match="fitted"):
-        first.predict_all(X)
+        first.predict(X)
     trainer.fit(first, train)
-    initial = first.predict_all(X)
+    initial = first.predict(X)
     trainer.fit(second, replace(train, y=1 - train.y))
     assert not second.predict_proba(X).equals(initial.probability)
-    pd.testing.assert_frame_equal(first.predict_all(X).fields, initial.fields)
+    pd.testing.assert_frame_equal(first.predict(X).fields, initial.fields)
     with pytest.raises(RuntimeError, match="fresh"):
         trainer.fit(first, train)
 
@@ -73,12 +74,13 @@ def test_fresh_fits(example_request, example_batches, transforms):
 def test_reload_original_logistic_regression_path(example_request, example_batches, memory_files):
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
     Trainer(example_request.trainer).fit(model, example_batches["train"])
-    model.save(memory_files)
-    state = json.loads(memory_files.read_bytes("pipeline.json"))
-    assert state["estimator"]["implementation"].startswith(
-        "machine_learning_lib.pipeline.estimators.sklearn."
-    )
-
+    fixture = json.loads((Path(__file__).parents[1] / "fixtures/binary-v1.json").read_text())
+    expected = fixture.pop("expected")
+    for name, state in fixture.items():
+        memory_files.write_bytes(name, json.dumps(state).encode())
+    X = example_batches["test"].X
+    assert load_pipeline(memory_files).predict(X).probability.tolist() == pytest.approx(expected)
+    state = fixture["pipeline.json"]
     state["estimator"]["implementation"] = "machine_learning_lib.sklearn.LogisticRegression"
     memory_files.members["pipeline.json"] = json.dumps(state).encode()
     X = example_batches["test"].X
@@ -114,8 +116,9 @@ def test_train_and_inference_boundaries(example_request, example_batches, monkey
         return original_predict(self, batch)
 
     class Multiply(Postprocessor):
-        requires = {"probability"}
-        produces = {"value"}
+        context_fields = ("factor",)
+        requires = frozenset({"probability"})
+        produces = frozenset({"value"})
 
         def transform(self, predictions, context):
             pd.testing.assert_frame_equal(context, inference)
@@ -124,13 +127,14 @@ def test_train_and_inference_boundaries(example_request, example_batches, monkey
 
     monkeypatch.setattr(LogisticRegression, "fit", fit)
     monkeypatch.setattr(LogisticRegression, "predict", predict)
-    spec = replace(example_request.pipeline, postprocessors=(ComponentSpec("multiply"),))
+    spec = replace(example_request.pipeline, postprocessors=(ComponentSpec("multiply"),),
+                   inference_context=("factor",))
     model = build_pipeline(spec, postprocessors={"multiply": Multiply})
     Trainer(example_request.trainer).fit(model, train)
-    result = model.predict_all(test.X, context=inference)
+    result = model.predict(test.X, context=inference)
     assert result.value.equals(result.probability * inference.factor)
     with pytest.raises(ValueError, match="keys"):
-        model.predict_all(test.X, context=inference.iloc[::-1])
+        model.predict(test.X, context=inference.iloc[::-1])
 
 
 @pytest.mark.parametrize("stage", ["estimator", "postprocessor"])
@@ -151,7 +155,7 @@ def test_reject_reordered_predictions(
             lambda p, c: Predictions(transform(p, c).fields.iloc[::-1]),
         )
     with pytest.raises(ValueError, match="keys"):
-        model.predict_all(example_batches["test"].X)
+        model.predict(example_batches["test"].X)
 
 
 def test_reject_schema_changes_and_missing_inputs(example_request, example_batches):
@@ -165,9 +169,9 @@ def test_reject_schema_changes_and_missing_inputs(example_request, example_batch
         trainer.fit(model, train, calibration=example_batches["validation"])
     trainer.fit(model, train)
     with pytest.raises(ValueError, match="features"):
-        model.predict_all(train.X.assign(units=train.context.units))
+        model.predict(train.X.assign(units=train.context.units))
     with pytest.raises(ValueError, match="features"):
-        model.predict_all(train.X.iloc[:, ::-1])
+        model.predict(train.X.iloc[:, ::-1])
 
 
 @pytest.mark.parametrize("positive", [0, "buy"])
@@ -217,7 +221,7 @@ def test_reject_missing_or_overwritten_outputs(
     X = example_batches["test"].X
     monkeypatch.setattr(step, "transform", lambda self, p, c: p)
     with pytest.raises(ValueError, match="omitted"):
-        model.predict_all(X)
+        model.predict(X)
 
     def overwrite(self, predictions, context):
         predictions.fields["probability"] = 0
@@ -225,7 +229,7 @@ def test_reject_missing_or_overwritten_outputs(
 
     monkeypatch.setattr(step, "transform", overwrite)
     with pytest.raises(ValueError, match="preserve"):
-        model.predict_all(X)
+        model.predict(X)
 
 
 def test_reject_different_implementation(
@@ -268,7 +272,7 @@ def test_saved_transform_uses_original_parameters(
     parameters["units_per_sale"] = 10.0
     model.save(memory_files)
     restored = load_pipeline(memory_files, postprocessors=transforms)
-    predictions = restored.predict_all(example_batches["test"].X)
+    predictions = restored.predict(example_batches["test"].X)
     assert predictions.value.equals(predictions.probability * 3.5)
 
 

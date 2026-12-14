@@ -1,6 +1,8 @@
 # machine-learning-lib
 
-Design proposal for a declarative Python ML framework shared by Fortify and PC Factory.
+A declarative Python ML framework in development for Fortify and PC Factory.
+
+- [Architecture checkpoint](docs/checkpoint.md) — tested capabilities, remaining work and parallel handoffs
 
 - [Library design](docs/design.md) — configuration, training, evaluation, leaderboards and agent workflows
 - [Component contracts](docs/components.md) — interfaces for custom estimators, neural networks and project extensions

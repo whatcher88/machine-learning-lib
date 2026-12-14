@@ -1,0 +1,268 @@
+"""Shared fit and prediction lifecycle for every problem and estimator family."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import asdict, replace
+from typing import ClassVar
+
+import numpy as np
+from pandas import DataFrame, Series
+
+from ..contracts import Calibrator, Estimator, LearnedPostprocessor, Postprocessor
+from ..types import (
+    Batch,
+    Capabilities,
+    FeatureSchema,
+    FitContext,
+    ModelWriter,
+    PipelineSpec,
+    Predictions,
+    PredictionSchema,
+)
+from .columns import ColumnGroup, ColumnTransformer
+
+PIPELINE_VERSION = 2
+
+
+class BasePipeline(ABC):
+    problem: ClassVar[str]
+    required_output: ClassVar[str]
+    label_sources: ClassVar[frozenset[str]]
+    target_kind: ClassVar[str]
+    supports_calibration = False
+
+    @classmethod
+    def check_estimator(cls, caps: Capabilities, *, calibration: bool = False) -> None:
+        if cls.problem not in caps.problems:
+            raise ValueError(f"Estimator does not support problem {cls.problem!r}")
+        if calibration:
+            if (
+                not cls.supports_calibration
+                or "score" not in caps.prediction_fields
+                or "probability" in caps.prediction_fields
+            ):
+                raise ValueError("Calibration requires an uncalibrated score estimator")
+        elif cls.required_output not in caps.prediction_fields:
+            raise ValueError(f"{cls.problem} requires estimator output {cls.required_output!r}")
+
+    def __init__(
+        self,
+        spec: PipelineSpec,
+        *,
+        preprocessors: tuple[ColumnGroup, ...],
+        estimator: Estimator,
+        calibrator: Calibrator | None,
+        postprocessors: tuple[Postprocessor, ...],
+    ):
+        self.spec = spec
+        self.preprocessors = preprocessors
+        self._columns = ColumnTransformer(
+            preprocessors, categorical=estimator.capabilities.categorical
+        )
+        self.estimator = estimator
+        self.calibrator = calibrator
+        self.postprocessors = postprocessors
+        self.output_schema: PredictionSchema | None = None
+        fields = set(estimator.capabilities.prediction_fields)
+        if calibrator is not None:
+            fields.add("probability")
+        for step in postprocessors:
+            if not set(step.context_fields) <= set(spec.inference_context):
+                raise ValueError("Missing declared postprocessor context fields")
+            if missing := step.requires - fields:
+                raise ValueError(f"Missing postprocessor inputs: {sorted(missing)}")
+            if duplicates := step.produces & fields:
+                raise ValueError(f"Postprocessor would overwrite fields: {sorted(duplicates)}")
+            fields.update(step.produces)
+        self.fields = tuple(sorted(fields))
+
+    @property
+    def input_schema(self) -> FeatureSchema:
+        if self._columns.schema is None:
+            raise RuntimeError("Pipeline is not fitted")
+        return self._columns.schema
+
+    @property
+    def schema(self) -> dict:
+        if self.output_schema is None:
+            raise RuntimeError("Pipeline is not fitted")
+        return {
+            "inputs": asdict(self.input_schema),
+            "outputs": asdict(self.output_schema),
+            "inference_context": self.spec.inference_context,
+        }
+
+    def transform(self, X: DataFrame) -> DataFrame:
+        return self._columns.transform(X)
+
+    @abstractmethod
+    def _fit_context(self, target: Series, context: FitContext) -> FitContext:
+        """Validate the target and supply problem-specific fit metadata."""
+
+    def fit(
+        self,
+        batch: Batch,
+        *,
+        context: FitContext,
+        select: Callable[[Batch], Batch] | None = None,
+        calibration: Batch | None = None,
+        correction: Batch | None = None,
+    ) -> None:
+        if self.output_schema is not None:
+            raise RuntimeError("Expected a fresh pipeline for each fit")
+        if context.problem != self.problem:
+            raise ValueError(f"Expected a {self.problem} fit context")
+        learned = any(isinstance(step, LearnedPostprocessor) for step in self.postprocessors)
+        if (self.calibrator is None) != (calibration is None):
+            raise ValueError("Expected calibration rows exactly when a calibrator is configured")
+        if learned != (correction is not None):
+            raise ValueError("Expected correction rows exactly when a learned step is configured")
+        seen = batch.keys
+        for part in (context.stopping, calibration, correction):
+            if part is not None:
+                if not seen.intersection(part.keys).empty:
+                    raise ValueError("Fit partitions must have disjoint keys")
+                seen = seen.append(part.keys)
+                _target(part)
+        if batch.sample_weight is not None and not self.estimator.capabilities.sample_weight:
+            raise ValueError("Estimator does not support sample weights")
+        if context.stopping is not None and not self.estimator.capabilities.stopping:
+            raise ValueError("Estimator does not support stopping rows")
+
+        X = self._columns.fit_transform(batch.X, _target(batch))
+        train = Batch(X, batch.y, batch.sample_weight)
+        if select is not None:
+            train = select(train)
+        stopping = context.stopping
+        if stopping is not None:
+            stopping = Batch(self.transform(stopping.X), stopping.y, stopping.sample_weight)
+        context = self._fit_context(
+            _target(train),
+            replace(
+                context,
+                schema=self.input_schema,
+                stopping=stopping,
+            ),
+        )
+        self.estimator.fit(train, context=context)
+        output = PredictionSchema(
+            self.problem,
+            self.fields,
+            tuple(context.class_mapping),
+            context.positive_class,
+            self.spec.units,
+            self.spec.scale,
+            self.calibrator is not None,
+        )
+        if calibration is not None:
+            if not set(calibration.y) <= set(output.classes):
+                raise ValueError("Unexpected calibration classes")
+            raw = self._estimate(calibration.X, output)
+            self.calibrator.fit(
+                raw.fields["score"], calibration.y.eq(output.positive_class).astype(int)
+            )
+        if correction is not None:
+            self._predict(correction.X, correction.inference_context, output, correction=correction)
+        self.output_schema = output
+
+    def _estimate(self, X: DataFrame, output: PredictionSchema) -> Predictions:
+        batch = Batch(self.transform(X))
+        predictions = self.estimator.predict(batch)
+        predictions.check_keys(batch)
+        declared = self.estimator.capabilities.prediction_fields
+        fields = set(predictions.fields)
+        if "probabilities" in fields:
+            raise ValueError("Expected a separate ordered class probability matrix")
+        if predictions.probabilities is not None:
+            fields.add("probabilities")
+        if fields != declared:
+            raise ValueError("Estimator omitted declared prediction fields or added unknown fields")
+        _validate_predictions(predictions, output)
+        return predictions
+
+    def _predict(
+        self,
+        X: DataFrame,
+        context: DataFrame | None,
+        output: PredictionSchema,
+        *,
+        correction: Batch | None = None,
+    ) -> Predictions:
+        batch = Batch(X, inference_context=context)
+        if (() if context is None else tuple(context)) != self.spec.inference_context:
+            raise ValueError(f"Expected inference context fields: {self.spec.inference_context}")
+        result = self._estimate(X, output)
+        if self.calibrator is not None:
+            probability = self.calibrator.transform(result.fields["score"].copy())
+            if not isinstance(probability, Series) or not probability.index.equals(batch.keys):
+                raise ValueError("Calibrator must preserve prediction keys")
+            result = Predictions(result.fields.assign(probability=probability))
+            _validate_predictions(result, output)
+
+        for step in self.postprocessors:
+            previous = result.fields.copy()
+            matrix = None if result.probabilities is None else result.probabilities.copy()
+            inputs = context[list(step.context_fields)] if step.context_fields else None
+            if correction is not None and isinstance(step, LearnedPostprocessor):
+                observed = correction.y
+                if step.observed_field is not None:
+                    if correction.context is None or step.observed_field not in correction.context:
+                        raise ValueError(f"Missing observed outcome {step.observed_field!r}")
+                    observed = correction.context[step.observed_field]
+                step.fit(result, observed, inputs)
+            result = step.transform(result, inputs)
+            result.check_keys(batch)
+            if set(result.fields) != set(previous) | step.produces:
+                raise ValueError(
+                    "Postprocessor omitted declared prediction fields or added unknown fields"
+                )
+            if (
+                not previous.equals(result.fields[previous.columns])
+                or (matrix is not None and not matrix.equals(result.probabilities))
+                or (matrix is None and result.probabilities is not None)
+            ):
+                raise ValueError("Postprocessor must preserve previous prediction fields")
+            _validate_predictions(result, output)
+        return result
+
+    def predict(self, X: DataFrame, *, context: DataFrame | None = None) -> Predictions:
+        if self.output_schema is None:
+            raise RuntimeError("Pipeline is not fitted")
+        return self._predict(X, context, self.output_schema)
+
+    # Compatibility with the original fitted-pipeline protocol.
+    predict_all = predict
+
+    def save(self, writer: ModelWriter) -> None:
+        from .state import save_pipeline
+
+        save_pipeline(self, writer)
+
+
+def _target(batch: Batch) -> Series:
+    if batch.y is None or batch.y.empty or batch.y.isna().any():
+        raise ValueError("Expected a non-null target for every training row")
+    return batch.y
+
+
+def _validate_predictions(result: Predictions, output: PredictionSchema) -> None:
+    for name in ("score", "value", "probability"):
+        if name in result.fields:
+            values = result.fields[name]
+            if (
+                values.dtype.kind not in "iuf"
+                or values.isna().any()
+                or not np.isfinite(values).all()
+            ):
+                raise ValueError(f"Expected finite numeric {name} values")
+    if "probability" in result.fields and not result.probability.between(0, 1).all():
+        raise ValueError("Expected probability in [0, 1]")
+    if "label" in result.fields and not result.fields["label"].isin(output.classes).all():
+        raise ValueError("Unexpected predicted class label")
+    matrix = result.probabilities
+    if matrix is not None:
+        if tuple(matrix) != output.classes:
+            raise ValueError("Unexpected probability class order")
+        values = matrix.to_numpy(dtype=float)
+        if not ((values >= 0) & (values <= 1)).all() or not np.allclose(values.sum(axis=1), 1):
+            raise ValueError("Invalid class probabilities")

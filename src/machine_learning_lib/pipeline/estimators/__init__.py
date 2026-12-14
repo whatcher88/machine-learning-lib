@@ -1,1 +1,1 @@
-"""Built-in estimator adapters grouped by framework."""
+"""Estimator families. Each framework exports its own registered adapters."""

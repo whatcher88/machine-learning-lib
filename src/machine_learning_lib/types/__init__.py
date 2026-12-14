@@ -1,10 +1,12 @@
-"""Shared records for the binary training fixture."""
+"""Shared records for configuration, training, prediction and results."""
 
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
+import numpy as np
 from pandas import DataFrame, Index, Series
 
 Direction = Literal["min", "max"]
@@ -21,7 +23,7 @@ class DatasetSpec:
     key: tuple[str, ...]
     features: tuple[str, ...]
     context: tuple[str, ...]
-    label_condition: str
+    label_condition: str | None
     horizon_days: int
     train_period: str
     test_period: str
@@ -29,6 +31,31 @@ class DatasetSpec:
     time_col: str
     validation_start: str
     filters: tuple[str, ...] = ()
+    label_column: str | None = None
+    inference_context: tuple[str, ...] = ()
+    label_kind: Literal["numeric", "class"] = "numeric"
+    outcomes_through: str | None = None
+    weight_column: str | None = None
+    outcomes: tuple[str, ...] = ()
+
+
+class _Parameters(Mapping):
+    """Snapshot constructor inputs. Each component receives private nested values."""
+
+    def __init__(self, values):
+        self._data = deepcopy(dict(values))
+
+    def __getitem__(self, key):
+        return deepcopy(self._data[key])
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __deepcopy__(self, memo):
+        return deepcopy(self._data, memo)
 
 
 @dataclass(frozen=True)
@@ -36,11 +63,27 @@ class ComponentSpec:
     name: str
     parameters: Mapping[str, object] = field(default_factory=dict)
 
+    def __post_init__(self):
+        object.__setattr__(self, "parameters", _Parameters(self.parameters))
+
+
+@dataclass(frozen=True)
+class PreprocessorSpec:
+    columns: tuple[str, ...]
+    steps: tuple[ComponentSpec, ...]
+
 
 @dataclass(frozen=True)
 class PipelineSpec:
     estimator: ComponentSpec
     postprocessors: tuple[ComponentSpec, ...] = ()
+    preprocessors: tuple[PreprocessorSpec, ...] = ()
+    calibration: ComponentSpec | None = None
+    inference_context: tuple[str, ...] = ()
+    classes: tuple[int | str, ...] = ()
+    positive_class: int | str | None = None
+    units: str | None = None
+    scale: str = "original"
 
 
 @dataclass(frozen=True)
@@ -48,6 +91,8 @@ class TrainerSpec:
     seed: int
     optimize: str
     direction: Direction
+    train_filters: tuple[str, ...] = ()
+    sampling: ComponentSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +127,11 @@ def _check_frame(frame: DataFrame) -> None:
         raise ValueError("Expected unique field names")
 
 
+def validate_numeric_target(target: Series) -> None:
+    if target.dtype.kind not in "iuf" or target.isna().any() or not np.isfinite(target).all():
+        raise ValueError("Expected a finite numeric target for every row")
+
+
 @dataclass(frozen=True)
 class Batch:
     """All inputs use X's index as their ordered row keys, including composite keys."""
@@ -110,6 +160,7 @@ class TrainingData:
     validation: Batch | None = None
     calibration: Batch | None = None
     correction: Batch | None = None
+    stopping: Batch | None = None
 
 
 @dataclass(frozen=True)
@@ -117,9 +168,14 @@ class Predictions:
     """Named outputs share one index. Binary probability refers to the positive class."""
 
     fields: DataFrame
+    probabilities: DataFrame | None = None
 
     def __post_init__(self) -> None:
         _check_frame(self.fields)
+        if self.probabilities is not None:
+            _check_frame(self.probabilities)
+            if not self.keys.equals(self.probabilities.index):
+                raise ValueError("Class probabilities must match prediction keys in order")
 
     @property
     def keys(self) -> Index:
@@ -145,6 +201,18 @@ class FeatureSchema:
     generated_names: tuple[str, ...]
     source_columns: Mapping[str, str]
     vocabularies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    generated_types: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PredictionSchema:
+    problem: str
+    fields: tuple[str, ...]
+    classes: tuple[int | str, ...] = ()
+    positive_class: int | str | None = None
+    units: str | None = None
+    scale: str = "original"
+    calibrated: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,8 +220,8 @@ class FitContext:
     seed: int
     schema: FeatureSchema
     problem: str
-    class_mapping: Mapping[int | str, int]
-    positive_class: int | str = 1
+    class_mapping: Mapping[int | str, int] = field(default_factory=dict)
+    positive_class: int | str | None = None
     stopping: Batch | None = None
     diagnostics: frozenset[str] = frozenset()
 
@@ -196,7 +264,7 @@ class VerifiedArchive(ModelReader, Protocol):
 
 
 class Pipeline(Protocol):
-    def predict_all(self, X: DataFrame, *, context: DataFrame | None = None) -> Predictions: ...
+    def predict(self, X: DataFrame, *, context: DataFrame | None = None) -> Predictions: ...
 
 
 @dataclass(frozen=True)

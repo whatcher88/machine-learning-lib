@@ -3,13 +3,21 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..pipeline.factory import pipeline_class, problem_type
 from ..registry import Entry, ParameterError, Registry, RegistryError
-from ..types import ComponentSpec, DatasetSpec, PipelineSpec, TaskOptions, TrainerSpec
+from ..types import (
+    ComponentSpec,
+    DatasetSpec,
+    PipelineSpec,
+    PreprocessorSpec,
+    TaskOptions,
+    TrainerSpec,
+)
 from ._schema import Component, Dataset, Options, Template
 from ._yaml import Document
 
 
-def dataset_spec(root: Path, data: Dataset) -> DatasetSpec:
+def dataset_spec(root: Path, data: Dataset, problem: str) -> DatasetSpec:
     return DatasetSpec(
         source=data.source.name,
         uri=(root / data.source.uri).resolve(),
@@ -17,6 +25,12 @@ def dataset_spec(root: Path, data: Dataset) -> DatasetSpec:
         features=tuple(data.features),
         context=tuple(data.context or ()),
         label_condition=data.label.condition,
+        label_column=data.label.column,
+        label_kind=problem_type(problem).target_kind if data.label.column else "numeric",
+        inference_context=tuple(data.inference_context or ()),
+        outcomes=tuple(data.outcomes or ()),
+        weight_column=data.weight_column,
+        outcomes_through=data.outcomes_through,
         horizon_days=data.label.horizon_days,
         train_period=data.train_period,
         test_period=data.test_period,
@@ -58,22 +72,92 @@ class Selection:
         return TaskOptions(score_on=options.score_on, outputs=options.outputs)
 
     def pipeline(self, template: Template) -> tuple[PipelineSpec, set[str]]:
-        entry, estimator = self.component("pipeline.estimator", "estimator", template.pipeline.estimator)
+        entry, estimator = self.component(
+            "pipeline.estimator", "estimator", template.pipeline.estimator
+        )
         caps = entry.capabilities
-        if template.problem not in caps.problems:
-            raise self.document.error(
-                "problem", template.problem, f"{entry.path} supports {sorted(caps.problems)}"
+        try:
+            pipeline = pipeline_class(
+                template.problem,
+                caps,
+                calibration=template.pipeline.calibration is not None,
             )
+        except ValueError as exc:
+            raise self.document.error(
+                "problem", template.problem, f"{entry.path} supports {sorted(caps.problems)}. {exc}"
+            ) from exc
 
+        label = template.dataset.label
+        sources = label.model_dump(include={"condition", "column"}, exclude_none=True)
+        if len(sources) != 1 or not set(sources) <= pipeline.label_sources:
+            choices = " or ".join(f"dataset.label.{k}" for k in sorted(pipeline.label_sources))
+            raise self.document.error(
+                "dataset.label", sources, f"Expected exactly one of {choices}"
+            )
+        if template.dataset.weight_column and not caps.sample_weight:
+            raise self.document.error(
+                "dataset.weight_column",
+                template.dataset.weight_column,
+                "Estimator does not support sample weights",
+            )
+        if label.column and label.column in (template.dataset.inference_context or ()):
+            raise self.document.error(
+                "dataset.inference_context", label.column, "An outcome cannot be an inference input"
+            )
+        groups = []
+        remaining = set(template.dataset.features)
+        for i, group in enumerate(template.pipeline.preprocessors or ()):
+            key = f"pipeline.preprocessors.{i}"
+            if not set(group.columns) <= remaining or len(set(group.columns)) != len(group.columns):
+                raise self.document.error(
+                    key + ".columns",
+                    group.columns,
+                    "Expected distinct unused features",
+                )
+            remaining.difference_update(group.columns)
+            transforms = tuple(
+                self.component(f"{key}.steps.{j}", "preprocessor", step)[1]
+                for j, step in enumerate(group.steps)
+            )
+            groups.append(PreprocessorSpec(tuple(group.columns), transforms))
         available = set(caps.prediction_fields)
+        calibration = None
+        if template.pipeline.calibration:
+            _, calibration = self.component(
+                "pipeline.calibration",
+                "calibrator",
+                template.pipeline.calibration,
+            )
+            available.add("probability")
         steps = []
         for index, step in enumerate(template.pipeline.postprocessors or ()):
             key = f"pipeline.postprocessors.{index}"
             entry, spec = self.component(key, "postprocessor", step)
             self._require(key, entry, entry.symbol.requires, available)
+            self._require(
+                key,
+                entry,
+                set(entry.symbol.context_fields),
+                set(template.dataset.inference_context or ()),
+            )
+            observed = getattr(entry.symbol, "observed_field", None)
+            if observed and observed not in (template.dataset.context or ()):
+                raise self.document.error(key, step.name, f"Expected observed context {observed}")
+            if available.intersection(entry.symbol.produces):
+                raise self.document.error(key, step.name, "Would overwrite prediction fields")
             available.update(entry.symbol.produces)
             steps.append(spec)
-        return PipelineSpec(estimator, tuple(steps)), available
+        return PipelineSpec(
+            estimator,
+            postprocessors=tuple(steps),
+            preprocessors=tuple(groups),
+            calibration=calibration,
+            inference_context=tuple(template.dataset.inference_context or ()),
+            positive_class=label.positive_class,
+            classes=tuple(label.classes or ()),
+            units=label.units,
+            scale=label.scale,
+        ), available
 
     def _require(self, key: str, entry: Entry, required: set[str], available: set[str]):
         missing = required - available
@@ -100,21 +184,27 @@ class Selection:
                 required, produced = entry.symbol.requires, entry.symbol.produces
             self._require(key, entry, required, available)
             if metric.input is not None and metric.input not in required:
-                raise self.document.error(key + ".input", metric.input, f"expected {sorted(required)}")
+                raise self.document.error(
+                    key + ".input", metric.input, f"expected {sorted(required)}"
+                )
             if metric.direction and set(produced.values()) != {metric.direction}:
                 raise self.document.error(
                     key + ".direction", metric.direction, f"declared directions: {produced}"
                 )
             for score, direction in produced.items():
                 if score in directions:
-                    raise self.document.error(key + ".name", entry.name, f"duplicate score {score!r}")
+                    raise self.document.error(
+                        key + ".name", entry.name, f"duplicate score {score!r}"
+                    )
                 directions[score] = direction
             metrics.append(spec)
 
         strategy = template.trainer.strategy
         if strategy.optimize not in directions:
             raise self.document.error(
-                "trainer.strategy.optimize", strategy.optimize, f"expected one of {sorted(directions)}"
+                "trainer.strategy.optimize",
+                strategy.optimize,
+                f"expected one of {sorted(directions)}",
             )
         direction = directions[strategy.optimize]
         if strategy.direction and strategy.direction != direction:
@@ -123,4 +213,19 @@ class Selection:
                 strategy.direction,
                 f"expected {direction!r} for {strategy.optimize}",
             )
-        return tuple(metrics), TrainerSpec(template.trainer.seed, strategy.optimize, direction)
+        sampling = None
+        if template.trainer.sampling:
+            if template.dataset.weight_column:
+                raise self.document.error(
+                    "trainer.sampling",
+                    template.trainer.sampling.name,
+                    "Sampling and weights require explicit alignment",
+                )
+            _, sampling = self.component("trainer.sampling", "sampler", template.trainer.sampling)
+        return tuple(metrics), TrainerSpec(
+            template.trainer.seed,
+            strategy.optimize,
+            direction,
+            tuple(template.trainer.filters.train),
+            sampling,
+        )

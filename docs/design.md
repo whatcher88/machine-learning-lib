@@ -1,6 +1,6 @@
 # A shared declarative ML library
 
-**Design proposal for review · v0.12**
+**Design proposal for review · v0.13**
 
 The examples specify the proposed public API. [Implementation plan](implementation.md) covers the delivery sequence and acceptance tests. [Component contracts](components.md) defines what each extension implements.
 
@@ -426,7 +426,7 @@ For example, after editing a custom transform, a notebook can still score a batc
 
 ```python
 with ml.load(previous_run.model_uri, isolated=True) as predictor:
-    predictions = predictor.predict_all(batch.X, context=batch.inference_context)
+    predictions = predictor.predict(batch.X, context=batch.inference_context)
     print(predictor.input_schema)
 ```
 
@@ -594,6 +594,7 @@ Use one condition language for `dataset.label.condition`, dataset and trainer fi
 
 ```yaml
 dataset:
+  outcomes: [next14d_cantidad]
   label:
     condition: "next14d_cantidad > stock_bodega"
   filters:
@@ -601,7 +602,7 @@ dataset:
     - "(precio_publico > 0 and stock_bodega > 0) or is_pan == 1"
 ```
 
-The label compares two columns on the same row. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
+The label compares two columns on the same row. Declaring `outcomes` separates future sales from current stock. Without this declaration the reader protects every label input. Use `dataset.inference_context` for fields available when predicting. Keep observed values in evaluation context. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
 
 For the five sample rows below, the filter runs on input columns and the label is derived on eligible rows.
 
@@ -692,16 +693,20 @@ This extends Fortify’s existing fit-before-sampling behavior by moving the tra
 
 ### What belongs in the pipeline
 
-**Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict_all` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
+**Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
 
-| Stage | Input and output | Phase 1 support |
+The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipeline`. Their shared `BasePipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
+
+| Stage | Input and output | Current checkpoint |
 |---|---|---|
-| Preprocessors | Transform input columns into the estimator’s ordered features using state learned on the training fold | Pass features through unchanged |
-| Estimator | Produce keyed scores, probabilities or values from transformed features | Binary logistic regression |
-| Calibration | Map raw scores to probabilities using a mapping fitted on held-out predictions | Planned |
-| Postprocessors | Use predictions and declared inference context to add outputs such as forecast units | Ordered fixed transforms. Learned correction is planned |
+| Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
+| Estimator | Transformed features to keyed predictions | Built-in logistic and linear regression, project-defined classifiers including a three-class fixture, raw score fixture |
+| Calibration | Held-out scores and targets to a fitted probability mapping | Custom binary score mapping with separate rows. Production and grouped calibrators belong to Milestone 2 |
+| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered fixed transforms and held-out fitted corrections. Preserve upstream fields |
 
-The library owns the outer pipeline. For scikit-learn models, the planned preprocessing stage can group columns with `ColumnTransformer` and chain compatible transforms with [scikit-learn’s Pipeline](https://scikit-learn.org/stable/modules/generated/sklearn.pipeline.Pipeline.html). Its intermediate steps must transform their inputs. A classifier produces probabilities through `predict_proba`, so the estimator adapter passes those predictions to calibration and postprocessing explicitly. This also gives other model families the same prediction interface.
+Call `predictions = model.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification pipelines also offer `predict_proba`.
+
+The library owns the outer pipeline. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
 
 The trainer controls which rows each stage may fit on. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
 
@@ -723,7 +728,7 @@ class TrainTask(Task):
             correction=data.correction,
         )
         scored = ctx.scoring_data(ctx.options.score_on)
-        predictions = pipeline.predict_all(scored.X, context=scored.inference_context)
+        predictions = pipeline.predict(scored.X, context=scored.inference_context)
         report = ctx.evaluate(scored, predictions)
         return TaskResult(
             model=pipeline,
@@ -735,7 +740,7 @@ class TrainTask(Task):
 
 1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The trainer carves any early-stopping data from the remaining fit rows.
 2. `new_pipeline()` constructs unfitted components. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. It returns per-fit diagnostics. The fitted pipeline can now serve predictions.
-3. `scoring_data()` checks the selected split and evaluation filters. `predict_all` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
+3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
 
 ### Calibration by dimension
@@ -809,12 +814,12 @@ import machine_learning_lib as ml
 
 spec = ml.resolve("sales14.trees")
 data = ml.load_dataset(spec, splits=["train", "calibration", "validation"])
-model = ml.build_pipeline(spec.pipeline)
+model = ml.build_pipeline(spec.pipeline, problem=spec.problem)
 trainer = ml.Trainer(spec.trainer)
 fit = trainer.fit(model, data.train, calibration=data.calibration)
 
 validation = data.validation
-predictions = model.predict_all(validation.X, context=validation.inference_context)
+predictions = model.predict(validation.X, context=validation.inference_context)
 report = ml.evaluate(predictions, validation, spec.evaluation, filters=spec.trainer.filters.eval)
 print(report.scalars["auc_pr"], report.scalars["units_mae"])
 ```
@@ -1374,7 +1379,7 @@ The design draws on these local checkouts. Paths are relative to their respectiv
 
 ## Build checklist
 
-These are capabilities and acceptance criteria for the subsequent implementation design.
+The [checkpoint ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) assigns each area a delivery milestone and a test. Check off an area only after its end-to-end criteria pass.
 
 - [ ] **Package and API.** Publishable Python package, typed configuration, marker discovery, template inheritance, task selection and resource overrides, project registries, decorators and explicit category imports, validation, shared CLI/Python entry point and optional dependencies for AWS, W&B, boosting and Torch.
 - [ ] **Data.** Existing snapshots, read-only DuckDB, manifest hashing, split policies, filters, samplers, row weights and leakage tests. Check expression parity between readers, including nulls, nested logic and column comparisons. Verify preprocessing sees the full training fold and sampling affects only estimator rows. Prove local and S3 mirrors produce the same partitions.

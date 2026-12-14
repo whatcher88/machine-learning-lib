@@ -22,6 +22,12 @@ def quote(name: str) -> str:
 class Column:
     name: str
     kind: str
+    floating: bool = False
+
+    def sql(self) -> str:
+        name = quote(self.name)
+        # Treat IEEE NaN like pandas missing values, including under NOT.
+        return f"NULLIF({name}, 'NaN'::DOUBLE)" if self.floating else name
 
 
 Scalar = str | int | float | bool | date
@@ -43,7 +49,7 @@ class Comparison:
         return {self.column.name, *(v.name for v in self.values if isinstance(v, Column))}
 
     def to_sql(self) -> tuple[str, list[Scalar]]:
-        lhs = quote(self.column.name)
+        lhs = self.column.sql()
         if self.op in (ast.Is, ast.IsNot):
             return f"{lhs} IS {'NOT ' if self.op is ast.IsNot else ''}NULL", []
         params = [v for v in self.values if not isinstance(v, Column)]
@@ -52,7 +58,7 @@ class Comparison:
             op = "IN" if self.op is ast.In else "NOT IN"
             return f"{lhs} {op} ({placeholders})", params
         value = self.values[0]
-        rhs = quote(value.name) if isinstance(value, Column) else "?"
+        rhs = value.sql() if isinstance(value, Column) else "?"
         return f"{lhs} {_OPERATORS[self.op][0]} {rhs}", params
 
     def evaluate(self, frame: pd.DataFrame) -> pd.Series:
@@ -141,7 +147,7 @@ def _column(node: ast.expr, schema: Mapping[str, str]) -> Column:
     if kind in {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
                 "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE"}:
         kind = "number"
-    return Column(node.id, kind)
+    return Column(node.id, kind, schema[node.id] in {"FLOAT", "DOUBLE"})
 
 
 def _literal(node: ast.expr, column: Column) -> Scalar:

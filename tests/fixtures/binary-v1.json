@@ -1,0 +1,60 @@
+{
+  "estimator.json": {
+    "version": 1,
+    "C": 1.0,
+    "seed": 42,
+    "features": [
+      "visits",
+      "price"
+    ],
+    "classes": [
+      0,
+      1
+    ],
+    "class_mapping": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "positive_class": 1,
+    "dtype": "float64",
+    "coefficients": [
+      [
+        0.9311359028129397,
+        -0.5559298472528706
+      ]
+    ],
+    "intercept": [
+      -1.1068753138785625
+    ],
+    "iterations": [
+      13
+    ]
+  },
+  "pipeline.json": {
+    "version": 1,
+    "features": [
+      "visits",
+      "price"
+    ],
+    "estimator": {
+      "name": "logistic_regression",
+      "parameters": {
+        "C": 1.0
+      },
+      "implementation": "machine_learning_lib.pipeline.estimators.sklearn.logistic_regression.LogisticRegression"
+    },
+    "postprocessors": []
+  },
+  "expected": [
+    0.04948244610278619,
+    0.3688422013422227,
+    0.9666919382755074,
+    0.7210907941438611
+  ]
+}

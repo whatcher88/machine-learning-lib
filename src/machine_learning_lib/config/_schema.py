@@ -76,8 +76,13 @@ class Source(Schema):
 
 
 class Label(Schema):
-    condition: Text
+    condition: Text | None = None
+    column: Text | None = None
     horizon_days: NonNegativeInt
+    classes: list[str | int] | None = None
+    positive_class: str | int | None = None
+    units: Text | None = None
+    scale: Text = "original"
 
 
 class Split(Schema):
@@ -96,13 +101,17 @@ class Dataset(Schema):
     key: Names
     features: Names
     context: list[Text] | None = None
+    inference_context: list[Text] | None = None
+    weight_column: Text | None = None
+    outcomes: Names | None = None
+    outcomes_through: Text | None = None
     label: Label
     train_period: Text
     test_period: Text
     split: Split
     filters: list[Text] | None = None
 
-    @field_validator("key", "features", "context")
+    @field_validator("key", "features", "context", "inference_context")
     @classmethod
     def unique_columns(cls, names):
         if names and len(set(names)) != len(names):
@@ -115,7 +124,14 @@ class Component(Schema):
     parameters: dict[Text, JsonValue] = Field(default_factory=dict)
 
 
+class ColumnGroup(Schema):
+    columns: Names
+    steps: Annotated[list[Component], Field(min_length=1)]
+
+
 class Pipeline(Schema):
+    preprocessors: list[ColumnGroup] | None = None
+    calibration: Component | None = None
     estimator: Component
     postprocessors: list[Component] | None = None
 
@@ -125,7 +141,13 @@ class Strategy(Schema):
     direction: Direction | None = None
 
 
+class Filters(Schema):
+    train: list[Text] = Field(default_factory=list)
+
+
 class Trainer(Schema):
+    filters: Filters = Field(default_factory=Filters)
+    sampling: Component | None = None
     seed: Annotated[int, Field(ge=0, lt=2**32)]
     strategy: Strategy
 
@@ -147,7 +169,7 @@ class Options(Schema):
 
 
 class Recipe(Schema):
-    problem: Literal["binary"]
+    problem: Text
     dataset: Dataset
     pipeline: Pipeline
     trainer: Trainer

@@ -8,7 +8,7 @@ Proposed API for implementers of [the shared ML library](design.md). Start with 
 |---|---|---|
 | `Batch` | Unique row keys, ordered feature frame, optional target, optional sample weights, context | All arrays have identical keys and order. A sampled batch retains source IDs or identifies synthetic rows |
 | `FeatureSchema` | Ordered input names, logical types, generated names, original column mapping, categorical vocabularies | Derived from fit rows and frozen on transform |
-| `FitContext` | Seed, schema, problem, class mapping, optional inner stopping batch, requested diagnostics | No shared test labels or future outcome columns |
+| `FitContext` | Seed, schema, problem, classification metadata when applicable, optional inner stopping batch, requested diagnostics | No shared test labels or future outcome columns |
 | `Predictions` | Row keys plus declared fields such as `score`, `probability`, `label`, `value` and named intermediate outputs | Exactly one output row per input row. Preserve raw and corrected values separately |
 | `Report` | Scalar map, named tables, counts and undefined reasons | Metric names, inputs, units and directions match declarations |
 | `TaskResult` | Scalar map, tables, diagnostics, selected point and optional fitted pipeline | Carries data in memory. A task cannot create its own leaderboard entry |
@@ -46,9 +46,30 @@ Loading a category executes its public imports together. Keep network constructi
 
 ## Pipeline components
 
-The library groups [prediction stages](design.md#what-belongs-in-the-pipeline) under `machine_learning_lib.pipeline`. Import `build_pipeline` and `load_pipeline` from that package. The built-in `LogisticRegression` adapter lives in `machine_learning_lib.pipeline.estimators.sklearn`. Its YAML name is `logistic_regression`.
+The [prediction stages](design.md#what-belongs-in-the-pipeline) live under `machine_learning_lib.pipeline`. Use the project handle so the same registry resolves project and built-in implementations during construction and reload.
 
-Project authors keep their own implementations in the categories of `components.package`, such as `example_ml.postprocessors`. The registry resolves them for the pipeline builder. Each pipeline owns its fitted instances. Shared base classes such as `Estimator` and `Postprocessor` remain available from `machine_learning_lib`.
+```python
+from machine_learning_lib.config import open_project
+from machine_learning_lib.data import load_dataset
+from machine_learning_lib.training import Trainer
+
+project = open_project("tests/fixtures/example")
+request = project.resolve("example.regression")
+dataset = load_dataset(request.dataset)
+model = project.build_pipeline(request)
+trainer = Trainer(request.trainer, registry=project.registry)
+trainer.fit(model, dataset.training_data().train)
+test = dataset.scoring_data("test")
+predictions = model.predict(test.X, context=test.inference_context)
+```
+
+The example assumes the fixture package is importable. Project authors export implementations from category packages such as `example_ml.preprocessors`. Import their base classes from `machine_learning_lib`. For low-level tests, `build_pipeline` and `load_pipeline` also accept a registry directly.
+
+**Column transforms.** A `Preprocessor` fits on a feature frame and aligned labels. It returns a keyed frame with identical row order from `transform`. Override `source_columns(inputs)` when generating names. Return a mapping in output order from each generated name to its immediate source. The pipeline composes those mappings back to raw inputs. Override `vocabularies()` for learned categories. The built-in one-hot encoder preserves missing values with an indicator. Unseen values produce all zeros by default or fail with `handle_unknown: error`. Numeric widths are compatible. A change between string, numeric and boolean logical types fails. Native categorical adapters receive training levels, with unseen categories represented as missing.
+
+**State and context.** A `Preprocessor`, `Calibrator` or `LearnedPostprocessor` stores JSON-compatible fitted values in `self.state` or overrides `save(writer)` and `restore(reader)` together. Each instance receives an independent path. Increment its serializer version when the representation changes. Declare `context_fields` on a postprocessor. For learned correction, set `observed_field` to read an observed value from correction context during fitting. By default the fit target is the correction batch label. The estimator receives features alone at prediction time.
+
+**Saving.** Call `model.save(writer)` and pass `**archive_metadata(model)` from `machine_learning_lib.pipeline` to `ArchiveWriter.finish` alongside the retained wheel, component package and runtime lock. Restore through `project.load_pipeline(verified_archive)`. Built-in linear and logistic adapters retain their JSON codecs. The default project sklearn codec requires a trusted, verified archive before loading joblib bytes.
 
 ## Estimator
 
@@ -92,7 +113,7 @@ class Estimator(ABC):
 
 Constructor arguments describe the recipe and must have declared types, defaults and constraints. Instantiate from validated parameters for each fold or trial. The registry holds declarations and their classes or callables. Never reuse a fitted instance between folds. An adapter may use the native library’s clone protocol when it preserves this behavior.
 
-**Predictions.** Binary output contains one probability per row for the named positive class. Multiclass output preserves the class axis. Regression output includes units and target scale. A score-only model declares that capability. Validate requested fields before training. The public fitted pipeline implements `predict_proba` by selecting the probability output. The underlying estimator implements a single prediction contract.
+**Predictions.** Binary output contains one probability per row for the named positive class. Multiclass output preserves the class axis. Regression output includes units and target scale. A score-only model declares that capability. Validate requested fields before training. The public pipeline returns keyed `Predictions` from `predict`. Classification pipelines expose `predict_proba` for the probability output. The underlying estimator implements a single prediction contract.
 
 **Capabilities.** Each estimator declares supported problems, prediction fields, sample weights, categorical inputs, stopping support, training history, native importance and serializer version. Reject requests that change fitting semantics when unsupported, such as ignoring weights. A missing optional diagnostic is recorded as unavailable with a reason. A promised diagnostic that fails records a warning and preserves a usable model.
 
@@ -102,7 +123,7 @@ Constructor arguments describe the recipe and must have declared types, defaults
 
 ## Adapters and neural networks
 
-The base class is for implementing a new model family. Adapters implement the methods common to a family, including persistence and prediction normalization. A new sklearn-compatible estimator can use the proposed `SklearnEstimator` adapter with a constructor for an unfitted native model. The adapter forwards only declared fit options and takes the positive column using `classes_`.
+The base class is for implementing a new model family. Adapters implement the methods common to a family, including persistence and prediction normalization. A new sklearn-compatible estimator can use the `SklearnEstimator` adapter with a constructor for an unfitted native model. The adapter forwards only declared fit options and takes the positive column using `classes_`.
 
 ```python
 # src/pcfactory_ml/estimators/forest.py
@@ -113,7 +134,6 @@ from machine_learning_lib.pipeline.estimators.sklearn import SklearnEstimator
 class SalesForest(SklearnEstimator):
     problem = "binary"
     supports_sample_weight = True
-    importance_method = "impurity_decrease"
 
     def __init__(self, trees: int = 200):
         super().__init__()
@@ -125,7 +145,7 @@ class SalesForest(SklearnEstimator):
         return RandomForestClassifier(n_estimators=self.trees, random_state=context.seed)
 ```
 
-Only the adapter author imports the native dependency. The adapter converts `feature_importances_` to named features, validates its length and declares the resulting capabilities. An estimator with custom importance semantics can override `feature_importance()`.
+Only the adapter author imports the native dependency. The planned importance extension will map `feature_importances_` to named features and validate its length. An estimator with custom importance semantics can override `feature_importance()`.
 
 Export both implementations from the same category. A template selects `forest` or `sales_net` by its decorator name.
 
@@ -159,7 +179,7 @@ A hidden width sweep creates new instances of one registered class. A different 
 | `LearnedPostprocessor` | Additionally `fit(predictions, observed, context)` and state persistence | Independent correction rows, frozen upstream version and deterministic replay |
 | `Metric` or decorated function | `(actual, predicted) -> float` plus direction, unit and input | Aligned target and prediction types. Require explicit support for weighting |
 | `Evaluator` | `evaluate(batch, predictions) -> Report` plus required fields and named scores | Unique output names, units, segment coverage and missing values |
-| `Trainer` | `fit(pipeline, train, *, calibration=None, correction=None)` | One fitted pipeline plus diagnostics, no evaluation side effects |
+| `Trainer` | `fit(pipeline, train, *, calibration=None, correction=None, stopping=None)` | One fitted pipeline plus diagnostics, no evaluation side effects |
 | `Task` | `run(ctx) -> TaskResult` plus declared options and output schema | Split access, result validation, one publication and artifact policy |
 
 Custom stateful components follow the same reader/writer contract as the estimator, either directly or through an adapter. Store fitted parameters, class identity, format version and required runtime dependencies. Do not serialize an open connection, tracker, training dataset or temporary path. On reload, resolve project functions and classes from the [bundled consumer wheel](design.md#serving-a-model-with-custom-components) installed in the prepared runtime. Record the Python import path separately from the wheel distribution name, version and SHA-256. Require both the recorded implementation and the matching fitted state. A short name or version alone cannot identify the training code.

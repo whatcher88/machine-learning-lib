@@ -1,12 +1,12 @@
 # Implementation plan
 
-This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. All milestones are proposed. No Python package, AWS resources or agent skills have been installed by this proposal.
+This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. The first Project, Data, Fit and Bundle assignments have landed. Milestone 1 remains open. The [architecture checkpoint](checkpoint.md) records evidence and remaining ownership.
 
-**For multiple coding sessions, start with the [parallel development plan](#parallel-development-plan).** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
+**For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
 ## First working release
 
-Start with a small binary classification project. The first working path resolves an inherited YAML template, reads a frozen Parquet fixture, fits a CPU model, computes a custom business metric, stores a model and results in DuckDB, and reloads the model from a new process. The same fixture exercises the CLI and Python API.
+Keep the original binary example as a compatibility fixture. Also run the mixed-column, regression and project-defined multiclass checks before sharing a new baseline. The first working path resolves an inherited YAML template, reads a frozen Parquet fixture, fits a CPU model, computes a custom business metric, stores a model and results in DuckDB, and reloads the model from a new process. The same fixture exercises the CLI and Python API.
 
 ```bash
 ml validate example.baseline --project projects/example --show-resolved
@@ -37,20 +37,25 @@ Export the small public API from the library root. Keep optional dependencies be
 
 ### Pipeline layout
 
-Keep built-in [prediction stages](design.md#what-belongs-in-the-pipeline) together. Group estimator adapters by framework inside `pipeline/estimators/`. Add the planned directories as their first built-in implementations land.
+Keep the [prediction stages](design.md#what-belongs-in-the-pipeline) together. The problem determines the target and output contracts. The framework determines which adapter constructs the native estimator.
 
 ```text
 src/machine_learning_lib/pipeline/
-  __init__.py                   # Public builder, loader and pipeline exports
-  binary.py                     # Binary pipeline composition and state
-  preprocessors/                # Planned column transforms
-  estimators/
-    sklearn/logistic_regression.py
-  calibrators/                  # Planned probability mappings
-  postprocessors/               # Planned built-in output transforms
+  base.py                       # Shared fit, transform and predict lifecycle
+  binary.py                     # Positive class and two-class target
+  multiclass.py                 # Ordered class axis
+  regression.py                 # Finite numeric target
+  columns.py                    # Fit groups, validate schemas, preserve lineage
+  preprocessors/                # Imputation, standardization and one-hot encoding
+  estimators/sklearn/
+    base.py                     # Native fit, prediction normalization and default codec
+    logistic_regression.py
+    linear_regression.py
+  factory.py                    # Problem selection and project catalog binding
+  state.py                      # Stage state, identities, schemas and legacy reload
 ```
 
-The current binary pipeline already runs fixed postprocessors supplied by a project. Keep their source in the consumer wheel. The pipeline records the class and parameters needed to restore each step. When moving a built-in, test reload with its previous recorded path and continue rejecting unrelated implementations.
+Project calibrators and postprocessors already run through the common pipeline. Add built-in `calibrators/` and `postprocessors/` when their first production implementations land. Each estimator family owns its category exports. The registry collects the decorated exports and enforces name uniqueness. Keep adapter-specific imports outside shared code. Preserve migration tests when changing recorded paths.
 
 ### Execution sequence
 
@@ -77,6 +82,8 @@ The integration session goes first on `codex/m1-integration`. Include the design
 
 ### First four sessions
 
+These are the original bootstrap assignments. See [current ownership](checkpoint.md#remaining-ownership-and-acceptance-criteria) before moving contributors to the next assignments.
+
 | Session | Start from the shared commit | Next assignment |
 |---|---|---|
 | 1 · Integration | **Project** — configuration and registry | **Integration** — wire the Python API, CLI and local backend as pieces land |
@@ -94,7 +101,7 @@ Paths below are relative to `src/machine_learning_lib/`. Each owner also writes 
 |---|---|---|
 | Project | `config/`, `registry/` | [Resolve](#project-and-component-resolution) the inherited fixture to the agreed request. Reject a missing profile and duplicate component aliases |
 | Data | `data/` | Given the sample data spec, return the expected [partition keys and batches](#data-and-fitting). Shuffling rows preserves membership and no label crosses its cutoff |
-| Fit | `pipeline/`, `training/` | Fit logistic regression on fixture batches and apply the custom transform. Round-trip [estimator state](components.md#estimator) through the in-memory reader/writer and reproduce keyed predictions |
+| Fit | `pipeline/`, `training/` | Pass [checks A–E](checkpoint.md#evidence-required-before-parallel-work) with Data, Project and Bundle. Require mixed features, multiple problems, sampled and held-out stages, custom components and exact replay |
 | Score | `evaluation/`, `tasks/train.py` | Reproduce the hand-checked metric from fixed predictions. Run [TrainTask](design.md#what-a-training-task-runs) with a test context and return a `TaskResult` without writing to storage |
 | Bundle | `artifacts/` | Build the [whole consumer wheel](#building-and-restoring-a-consumer-wheel), write and verify an archive with sample fitted state, and reject changed bytes before importing project code |
 | Store | `results/`, including all database migrations | [Persist](#persistence-and-read-api) a sample result and opaque archive bytes. Verify request retries, chunk integrity, export and metadata-only inspection without loading the model |
@@ -219,7 +226,7 @@ Start with one migration for run metadata, scalar metrics, table descriptors, ar
 
 ## Milestone 2 — Model families and output correction
 
-1. Add the CatBoost adapter, calibrated probabilities, multiclass and regression paths, optional per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
+1. Expand the tested multiclass and regression contracts with CatBoost, LightGBM, XGBoost, production calibration, per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
 2. Use a synthetic composite predictor with frozen downstream assets. Check key alignment, routing and prediction parity after reload in both modes.
 3. Fit the optional correction on strictly earlier, fully observed raw forecasts from the same frozen pipeline. Compare global, grouped and uncorrected paths on subsequent validation periods. Use a separate leaderboard version if the correction policy is fixed differently. A new version needs prospective evidence of improvement. Retain the identity path for rollback.
 

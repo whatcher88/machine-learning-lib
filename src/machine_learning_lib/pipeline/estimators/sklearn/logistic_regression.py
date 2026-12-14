@@ -2,63 +2,35 @@
 
 import json
 from math import isfinite
-from typing import Self
+from typing import Annotated, Self
 
-from pandas import DataFrame
+from pydantic import Field
 
 from machine_learning_lib import register
-from machine_learning_lib.contracts import Estimator
 from machine_learning_lib.types import (
-    Batch, Capabilities, FitContext, ModelReader, ModelWriter, Predictions,
+    FitContext,
+    ModelReader,
+    ModelWriter,
 )
+
+from .base import SklearnEstimator
 
 
 @register.estimator("logistic_regression")
-class LogisticRegression(Estimator):
-    capabilities = Capabilities(
-        problems=frozenset({"binary"}),
-        prediction_fields=frozenset({"probability"}),
-        serializer_version=1,
-        sample_weight=True,
-    )
+class LogisticRegression(SklearnEstimator):
+    problem = "binary"
+    supports_sample_weight = True
 
-    def __init__(self, C: float = 1.0):
+    def __init__(self, C: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0):
         if isinstance(C, bool) or not isinstance(C, (int, float)) or not isfinite(C) or C <= 0:
             raise ValueError("C must be a finite positive number")
         self.C = C
-        self._model = None
+        super().__init__()
 
-    def fit(self, batch: Batch, *, context: FitContext) -> Self:
+    def build_estimator(self, context: FitContext):
         from sklearn.linear_model import LogisticRegression as Classifier
 
-        if self._model is not None:
-            raise RuntimeError("Expected a fresh estimator")
-        if context.problem != "binary" or context.stopping is not None:
-            raise ValueError("Logistic regression supports binary fits without stopping rows")
-        if not all(isinstance(name, str) for name in batch.X.columns):
-            raise ValueError("Expected string feature names")
-        if tuple(batch.X.columns) != context.schema.generated_names:
-            raise ValueError("Training features must match the fit schema")
-        if batch.y is None or batch.y.isna().any():
-            raise ValueError("Expected a non-null target for every training row")
-        if set(batch.y.unique()) != set(context.class_mapping) or len(context.class_mapping) != 2:
-            raise ValueError("Expected two target classes matching the class mapping")
-        if context.positive_class not in context.class_mapping:
-            raise ValueError("Positive class missing from training targets")
-
-        model = Classifier(C=self.C, random_state=context.seed)
-        model.fit(batch.X, batch.y, sample_weight=batch.sample_weight)
-        self._model = model
-        self._positive_class = context.positive_class
-        self._class_mapping = dict(context.class_mapping)
-        return self
-
-    def predict(self, batch: Batch) -> Predictions:
-        if self._model is None:
-            raise RuntimeError("Estimator is not fitted")
-        column = self._model.classes_.tolist().index(self._positive_class)
-        probability = self._model.predict_proba(batch.X)[:, column]
-        return Predictions(DataFrame({"probability": probability}, index=batch.keys))
+        return Classifier(C=self.C, random_state=context.seed)
 
     def save(self, writer: ModelWriter) -> None:
         """Write only the parameters and native fitted attributes needed for replay."""

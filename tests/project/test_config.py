@@ -14,6 +14,35 @@ from machine_learning_lib.types import TaskOptions
 MODEL = "example.baseline"
 
 
+def test_inherited_regression_with_column_steps(project):
+    request = project.resolve("example.regression")
+    assert request.dataset.label_column == "units"
+    assert request.dataset.label_condition is None
+    assert request.pipeline.estimator.name == "linear_regression"
+    assert request.pipeline.estimator.parameters == {}
+    assert request.pipeline.postprocessors == ()
+    group, = request.pipeline.preprocessors
+    assert group.columns == ("visits", "price")
+    assert [s.name for s in group.steps] == ["imputer", "standard_scaler"]
+    assert group.steps[0].parameters == {"strategy": "median"}
+
+
+@pytest.mark.parametrize(("old", "new", "pattern"), [
+    ("    condition: null", "", "dataset.label.column"),
+    ("column: units", "column: null", "dataset.label.column"),
+    ("name: linear_regression", "name: linear_regression\n    parameters: {fit_intercept: 1}",
+     "fit_intercept"),
+    ("[visits, price]", "[visits, units]", "preprocessors.0.columns.*units"),
+    ("[visits, price]", "[price, price]", "preprocessors.0.columns.*price"),
+    ("strategy: median", "strategy: bogus", "preprocessors.0.steps.0.parameters.strategy"),
+])
+def test_invalid_regression_template(project, old, new, pattern):
+    path = project.templates / "example.regression.yaml"
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(ConfigError, match=pattern):
+        project.resolve("example.regression")
+
+
 def test_real_template_matches_contract(project, example_request, monkeypatch):
     monkeypatch.chdir(project.root / "src" / "example_ml")
     monkeypatch.delenv("ML_PROJECT", raising=False)
@@ -211,3 +240,41 @@ pipeline:
 """)
     with pytest.raises(ConfigError, match="override.yaml.*pipeline.estimator.parameters.C.*-3.*greater"):
         project.resolve("override")
+
+
+def test_plan_identity_and_scored_population(project):
+    import json
+
+    from machine_learning_lib.data import load_dataset
+
+    before = project.plan(MODEL)
+    path = project.templates / "base.yaml"
+    path.write_text(path.read_text().replace("units > 0", "((units > 0))")
+                    .replace("    parameters:\n      C: 1.0\n", ""))
+    after = project.plan(MODEL)
+    dataset = load_dataset(before.request.dataset)
+    first = before.execution_plan(dataset, package_digest="wheel")
+    second = after.execution_plan(dataset, package_digest="wheel")
+    assert first["fingerprints"] == second["fingerprints"]
+    assert first["components"]["pipeline.estimator.name"]["path"].endswith("LogisticRegression")
+    assert first["partitions"]["partitions"]["train"] == dataset.training_data().train.keys.tolist()
+    assert json.loads(json.dumps(second)) == second
+    restored = project.restore_request(second, package_digest="wheel")
+    assert restored.pipeline.estimator.parameters["C"] == 1.0
+    assert restored.dataset == before.request.dataset
+    assert project.build_pipeline(restored).problem == "binary"
+    with pytest.raises(ValueError, match="identity"):
+        project.restore_request(second, package_digest="other")
+
+    def fingerprints(data):
+        return before.execution_plan(data, package_digest="wheel")["fingerprints"]
+
+    original = fingerprints(dataset)
+    other_folds = fingerprints(load_dataset(before.request.dataset, inner_validation_days=1))
+    assert other_folds["membership"] != original["membership"]
+    assert other_folds["scoring"] == original["scoring"]
+    scored = dataset.scoring_data("test")
+    for change in ({"y": 1 - scored.y}, {"sample_weight": scored.y + 1},
+                   {"context": scored.context.assign(units=scored.context.units + 1)}):
+        changed = replace(dataset, batches={**dataset.batches, "test": replace(scored, **change)})
+        assert fingerprints(changed)["scoring"] != original["scoring"]

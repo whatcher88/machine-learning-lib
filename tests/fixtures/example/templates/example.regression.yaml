@@ -1,0 +1,19 @@
+schema_version: 1
+extends: base.yaml
+model_name: example.regression
+profile: local
+problem: regression
+dataset:
+  label:
+    condition: null
+    column: units
+pipeline:
+  preprocessors:
+    - columns: [visits, price]
+      steps:
+        - name: imputer
+          parameters: {strategy: median}
+        - name: standard_scaler
+  estimator:
+    name: linear_regression
+  postprocessors: []

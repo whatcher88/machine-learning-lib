@@ -1,9 +1,12 @@
 """Project-bound resolution with no execution, storage, or environment mutation."""
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
+
+from pydantic import TypeAdapter
 
 from ..registry import Registry
 from ..types import ResolvedRequest
@@ -53,6 +56,29 @@ class Project:
     def results_path(self) -> Path:
         return (self.root / self.marker.results.path).resolve()
 
+    def restore_request(self, plan: dict, *, package_digest: str | None = None) -> ResolvedRequest:
+        """Rebind a previously trusted execution plan without reading mutable templates."""
+        if (plan.get("schema_version") != 1 or plan.get("project_name") != self.marker.project_name
+                or plan.get("components_package") != self.registry.package
+                or plan.get("package_digest") != package_digest
+                or (self.registry.package and not package_digest)):
+            raise ValueError("Incompatible project or wheel identity for execution plan")
+        for component in plan["components"].values():
+            entry = self.registry.lookup(component["kind"], component["name"])
+            if entry.path != component["path"]:
+                raise ValueError(f"Unexpected component implementation for {entry.name}")
+        return TypeAdapter(ResolvedRequest).validate_json(json.dumps(plan), strict=True)
+
+    def build_pipeline(self, request: ResolvedRequest):
+        from ..pipeline import build_pipeline
+
+        return build_pipeline(request.pipeline, problem=request.problem, registry=self.registry)
+
+    def load_pipeline(self, reader):
+        from ..pipeline import load_pipeline
+
+        return load_pipeline(reader, registry=self.registry)
+
     def plan(
         self,
         model: str,
@@ -92,7 +118,7 @@ class Project:
             resources=compute.model_dump(exclude={"backend"}),
             components_package=self.registry.package,
             problem=template.problem,
-            dataset=dataset_spec(self.root, template.dataset),
+            dataset=dataset_spec(self.root, template.dataset, template.problem),
             pipeline=pipeline,
             trainer=trainer,
             evaluation=metrics,
