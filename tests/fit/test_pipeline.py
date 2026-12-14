@@ -72,20 +72,27 @@ def test_fresh_fits(example_request, example_batches, transforms):
 
 
 def test_reload_original_logistic_regression_path(example_request, example_batches, memory_files):
-    model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
     fixture = json.loads((Path(__file__).parents[1] / "fixtures/binary-v1.json").read_text())
     expected = fixture.pop("expected")
     for name, state in fixture.items():
         memory_files.write_bytes(name, json.dumps(state).encode())
     X = example_batches["test"].X
-    assert load_pipeline(memory_files).predict(X).probability.tolist() == pytest.approx(expected)
+    current = load_pipeline(memory_files).predict_proba(X)
+    assert current.tolist() == pytest.approx(expected, abs=1e-12)
+
+    # Only the recorded import path changes. Both loaders must reproduce the same probabilities.
     state = fixture["pipeline.json"]
     state["estimator"]["implementation"] = "machine_learning_lib.sklearn.LogisticRegression"
-    memory_files.members["pipeline.json"] = json.dumps(state).encode()
-    X = example_batches["test"].X
-    restored = load_pipeline(memory_files)
-    pd.testing.assert_series_equal(restored.predict_proba(X), model.predict_proba(X), check_exact=True)
+    memory_files.write_bytes("pipeline.json", json.dumps(state).encode())
+    legacy = load_pipeline(memory_files).predict_proba(X)
+    pd.testing.assert_series_equal(legacy, current, check_exact=True)
+
+    # An independent fit can round differently across platforms.
+    fresh = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
+    Trainer(example_request.trainer).fit(fresh, example_batches["train"])
+    pd.testing.assert_series_equal(
+        fresh.predict_proba(X), current, check_exact=False, rtol=0, atol=1e-12
+    )
 
     class OtherEstimator(LogisticRegression):
         pass
