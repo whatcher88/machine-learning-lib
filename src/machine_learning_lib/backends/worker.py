@@ -49,6 +49,11 @@ def _execute(work: Path, control) -> None:
                 "name": e.name,
                 "path": e.path,
                 "builtin": e.builtin,
+                **(
+                    {"problems": sorted(e.capabilities.problems), "family": e.options.get("family")}
+                    if e.kind == "estimator"
+                    else {}
+                ),
             }
             for e in project.registry.components(inputs["kind"])
         ]

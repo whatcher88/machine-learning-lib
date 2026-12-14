@@ -61,24 +61,28 @@ class Selection:
     registry: Registry
     entries: dict[str, Entry] = field(default_factory=dict)
 
-    def select(self, key: str, kind: str, name: str) -> Entry:
+    def select(self, key: str, kind: str, name: str, *, problem=None) -> Entry:
         try:
-            entry = self.registry.lookup(kind, name)
+            entry = self.registry.lookup(kind, name, problem=problem)
         except RegistryError as exc:
             raise self.document.error(key, name, str(exc)) from exc
         self.entries[key] = entry
         return entry
 
-    def component(self, key: str, kind: str, item: Component) -> tuple[Entry, ComponentSpec]:
-        entry = self.select(key + ".name", kind, item.name)
+    def component(
+        self, key: str, kind: str, item: Component, *, problem=None
+    ) -> tuple[Entry, ComponentSpec]:
+        entry = self.select(key + ".name", kind, item.name, problem=problem)
         try:
             params = entry.validate(item.parameters)
+            if kind == "estimator":
+                entry.symbol.validate_parameters(problem, params)
         except ParameterError as exc:
             field_path = f"{key}.parameters.{exc.name}"
             raise self.document.error(field_path, item.parameters[exc.name], str(exc)) from exc
-        except RegistryError as exc:
+        except ValueError as exc:
             raise self.document.error(key + ".parameters", item.parameters, str(exc)) from exc
-        return entry, ComponentSpec(item.name, params)
+        return entry, ComponentSpec(entry.name, params)
 
     def options(self, task: str, *, segments=None) -> TaskOptions:
         entry = self.select("task", "task", task)
@@ -154,7 +158,7 @@ class Selection:
 
     def pipeline(self, template: Template) -> tuple[PipelineSpec, set[str]]:
         entry, estimator = self.component(
-            "pipeline.estimator", "estimator", template.pipeline.estimator
+            "pipeline.estimator", "estimator", template.pipeline.estimator, problem=template.problem
         )
         caps = entry.capabilities
         calibration = None
@@ -360,6 +364,8 @@ class Selection:
                     "Sampling and weights require explicit alignment",
                 )
         policy = template.trainer
+        if policy.name:
+            self.select("trainer.name", "trainer", policy.name)
         calibration = template.pipeline.calibration
         calibration_days = (
             calibration.window_days if calibration else None
@@ -417,6 +423,7 @@ class Selection:
             calibration_days=calibration_days,
             correction_days=correction_days,
             tie_break=tuple(strategy.tie_break),
+            name=policy.name,
             patience=policy.patience,
             max_epochs=policy.max_epochs,
             batch_size=policy.loader.batch_size,

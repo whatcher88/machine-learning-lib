@@ -15,6 +15,7 @@ from ..types import (
     PreprocessorSpec,
 )
 from .base import PIPELINE_VERSION, BasePipeline
+from .compatibility import estimator_path
 from .factory import components
 
 
@@ -182,7 +183,18 @@ def verify_components(state, spec, classes, reader):
             if original != f"{resolved['module']}.{resolved['qualname']}":
                 raise ValueError(f"Unexpected implementation for {saved['name']}")
     elif identities != state["components"]:
-        raise ValueError("Unexpected implementation or serializer version")
+        saved = state["components"]
+        old = saved.get("estimator", {})
+        path = f"{old.get('module')}.{old.get('qualname')}"
+        migrated = estimator_path(spec.estimator.name, state["problem"], path)
+        module, _, qualname = migrated.rpartition(".")
+        expected = {**old, "module": module, "qualname": qualname}
+        if (
+            old.get("version") != 1
+            or path == migrated
+            or identities != {**saved, "estimator": expected}
+        ):
+            raise ValueError("Unexpected implementation or serializer version")
     manifest = getattr(reader, "manifest", None)
     # Older custom corrections predate the optional binding. For a verified archive,
     # reuse its already checked digests instead of reading large model files twice.

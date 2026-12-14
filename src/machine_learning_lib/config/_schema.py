@@ -187,6 +187,7 @@ class Loader(Schema):
 
 
 class Trainer(Schema):
+    name: Text | None = None
     patience: PositiveInt = 10
     max_epochs: PositiveInt = 20
     optimization: Optimization = Field(default_factory=Optimization)

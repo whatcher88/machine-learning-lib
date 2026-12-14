@@ -45,8 +45,12 @@ def _fields(value) -> bool:
 
 
 _BASES = {
-    "estimator": Estimator, "evaluator": Evaluator, "postprocessor": Postprocessor,
-    "preprocessor": Preprocessor, "calibrator": Calibrator, "task": Task,
+    "estimator": Estimator,
+    "evaluator": Evaluator,
+    "postprocessor": Postprocessor,
+    "preprocessor": Preprocessor,
+    "calibrator": Calibrator,
+    "task": Task,
 }
 # For extension points without a shared ABC, check the documented call shape.
 _METHODS = {
@@ -70,6 +74,12 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
     if not isinstance(name, str) or not re.fullmatch(r"[\w-]+", name):
         raise RegistryError(f"{path}: expected a short component name, got {name!r}")
     allowed = {"dependency"}
+    if kind == "estimator":
+        allowed.add("family")
+        if "family" in options and (
+            not isinstance(options["family"], str) or not re.fullmatch(r"[\w-]+", options["family"])
+        ):
+            raise RegistryError(f"{path}: expected a short estimator family name")
     if kind == "metric":
         allowed.update({"input", "direction", "unit"})
     if set(options) - allowed or not all(isinstance(v, str) and v for v in options.values()):
@@ -93,6 +103,8 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
     base = _BASES.get(kind, object)
     if not inspect.isclass(symbol) or not issubclass(symbol, base) or inspect.isabstract(symbol):
         raise RegistryError(f"{path}: expected a concrete {base.__name__} class for {kind}")
+    if kind == "trainer":
+        _bind(symbol, None, registry=None, diagnostics=frozenset())
     for method, count in _METHODS[kind].items():
         func = getattr(symbol, method, None)
         if not callable(func):

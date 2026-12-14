@@ -96,3 +96,41 @@ def test_binary_metric_respects_a_named_positive_class(example_batches, example_
         batch, example_predictions, (ComponentSpec("brier_score"),), positive_class="yes"
     )
     assert scores.scalars["brier_score"] == pytest.approx((1 + 0.25**2 + 0.5**2 + 0.75**2) / 4)
+
+
+def test_project_trainer_selected_only_for_fit(project):
+    trainers = project.root / "src/example_ml/trainers"
+    trainers.mkdir()
+    (trainers / "__init__.py").write_text("from .custom import CustomTrainer\n")
+    (trainers / "custom.py").write_text("""
+from machine_learning_lib import register
+from machine_learning_lib.training import Trainer
+
+@register.trainer("custom")
+class CustomTrainer(Trainer):
+    instances = 0
+    fits = 0
+
+    def __init__(self, spec, **kwargs):
+        super().__init__(spec, **kwargs)
+        type(self).instances += 1
+
+    def fit(self, pipeline, train, **kwargs):
+        type(self).fits += 1
+        return super().fit(pipeline, train, **kwargs)
+""")
+    with (project.templates / "example.baseline.yaml").open("a") as stream:
+        stream.write("trainer: {name: custom}\n")
+    plan = project.plan("example.baseline")
+    policy = plan.components["trainer.name"].symbol
+    assert policy.instances == 0
+    dataset = load_dataset(plan.request.dataset)
+    result = run_task(LocalTaskContext(project, plan.request, dataset))
+    assert policy.fits == policy.instances == 1
+    report = run_task(
+        LocalTaskContext(
+            project, replace(plan.request, task="evaluate"), dataset, predictor=result.model
+        )
+    )
+    assert policy.instances == 1
+    assert report.metrics == result.metrics

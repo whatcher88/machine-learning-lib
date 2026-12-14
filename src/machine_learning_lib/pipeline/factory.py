@@ -43,14 +43,18 @@ def components(spec: PipelineSpec):
         yield f"postprocessors/{i}", "postprocessor", step
 
 
-def _resolve(spec, registry, estimators, postprocessors):
+def _resolve(spec, registry, estimators, postprocessors, problem):
     catalog = registry or Registry()
     # Explicit class maps support existing low-level callers and isolated adapter tests.
     overrides = {"estimator": estimators or {}, "postprocessor": postprocessors or {}}
-    return {
-        key: overrides.get(kind, {}).get(item.name) or catalog.lookup(kind, item.name).symbol
-        for key, kind, item in components(spec)
-    }
+    classes = {}
+    for key, kind, item in components(spec):
+        implementation = overrides.get(kind, {}).get(item.name)
+        if implementation is None:
+            name = catalog.estimator_name(item.name, problem) if kind == "estimator" else item.name
+            implementation = catalog.lookup(kind, name).symbol
+        classes[key] = implementation
+    return classes
 
 
 def _construct(
@@ -102,7 +106,7 @@ def build_pipeline(
     estimators: Mapping[str, type[Estimator]] | None = None,
     postprocessors: Mapping[str, type[Postprocessor]] | None = None,
 ) -> BasePipeline:
-    return _construct(spec, problem, _resolve(spec, registry, estimators, postprocessors))
+    return _construct(spec, problem, _resolve(spec, registry, estimators, postprocessors, problem))
 
 
 def load_pipeline(
@@ -115,7 +119,7 @@ def load_pipeline(
     from .state import read_state, restore_schema, verify_components
 
     state, spec = read_state(reader)
-    classes = _resolve(spec, registry, estimators, postprocessors)
+    classes = _resolve(spec, registry, estimators, postprocessors, state["problem"])
     verify_components(state, spec, classes, reader)
     pipeline = _construct(spec, state["problem"], classes, reader)
     restore_schema(pipeline, state)
