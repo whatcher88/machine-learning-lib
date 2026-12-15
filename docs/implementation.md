@@ -290,6 +290,8 @@ The [local walkthrough](experiments.md#compare-the-search-with-training) uses on
 
 ## Milestone 4 — AWS packaging and cloud parity
 
+See the [offline rehearsal and parallel assignments](cloud.md) for the implemented boundaries and remaining work. The commands below describe the target interfaces.
+
 ### How consumer code reaches SageMaker
 
 The shared library publishes a CPU base image and a compatible GPU variant. Each consumer builds a thin image containing its own wheel and pinned dependencies. The container starts with the resolved project configuration, including `components.package`. It imports the same category exports as local Python. Publish the image to ECR and pass the resulting image URI to SageMaker. [AWS custom training containers](https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-training-algo-dockerfile.html)
