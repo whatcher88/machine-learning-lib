@@ -142,6 +142,7 @@ def sync(
     project=None,
     source=None,
     from_project=None,
+    profile=None,
     run_id=None,
     template=None,
     task=None,
@@ -151,6 +152,14 @@ def sync(
     handle = _project(project)
     store = result_store(handle)
     provider = tracker_for(handle, tracker)
+    if profile is not None:
+        if source is not None or from_project is not None:
+            raise ValueError("Select only one source")
+        if bool(run_id) == bool(template) or (run_id and task):
+            raise ValueError("Select one run ID or a template with optional task")
+        from ..backends.cloud.workflow import source as cloud_source
+
+        source = cloud_source(handle, profile)
     if from_project is not None:
         if source is not None:
             raise ValueError("Select only one source")

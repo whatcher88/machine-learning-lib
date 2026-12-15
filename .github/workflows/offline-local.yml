@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: requirements/py311-test.lock
+          cache-dependency-path: requirements/py311-*.lock
       - name: Install locked test dependencies and the application wheel
         run: |
           python -m pip install -r requirements/py311-test.lock
@@ -33,6 +33,13 @@ jobs:
           cd "$RUNNER_TEMP"
           ml --help
           python -I -W error -m pytest -q tests
+
+      - name: Check AWS SDK requests with offline clients
+        run: |
+          python -m pip install -r requirements/py311-aws.lock
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          PIP_NO_INDEX=1 python -I -W error -m pytest -q tests/cloud/sagemaker/test_sdk.py
 
   optional-models:
     runs-on: ubuntu-latest

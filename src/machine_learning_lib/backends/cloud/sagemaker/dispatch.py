@@ -15,7 +15,7 @@ from ..objects import ArtifactStore, Inputs
 from ..request import Identifier
 
 
-def _validate(profile: SageMaker, image: ImageReceipt) -> None:
+def validate_resources(profile: SageMaker, image: ImageReceipt) -> None:
     # Each worker executes the whole fit and publishes one immutable manifest.
     if profile.instance_count != 1:
         raise ValueError("SageMaker currently requires one training instance")
@@ -62,7 +62,7 @@ class Dispatch:
         plan = inputs.read_plan(store)
         profile = SageMaker.model_validate({**plan["resources"], "backend": plan["backend"]})
         image = ImageReceipt.model_validate_json(json.dumps(plan["cloud"]))
-        _validate(profile, image)
+        validate_resources(profile, image)
         if (
             image.runtime_digest != job.runtime_digest
             or image.package_digest != job.package_digest

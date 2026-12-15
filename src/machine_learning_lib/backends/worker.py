@@ -75,8 +75,6 @@ def _execute(work: Path, control) -> None:
             request_id=inputs["request_id"],
         )
     request = resolution.request
-    if request.backend != "local" and inputs["action"] == "run":
-        raise ValueError(f"Unsupported execution backend {request.backend!r} for a local run")
     source = None
     if request.task == "evaluate":
         source = verify_archive(
@@ -119,13 +117,17 @@ def _execute(work: Path, control) -> None:
                 plan["log_to_leaderboard"],
                 plan.get("ranking_reference"),
                 inputs["metadata"],
-                *([plan["cloud"]] if "cloud" in plan else []),
+                *([plan["cloud"], plan.get("tracking")] if "cloud" in plan else []),
             ],
             sort_keys=True,
         ).encode()
     ).hexdigest()
     (work / "plan.json").write_text(json.dumps(plan, allow_nan=False))
     if inputs["action"] == "validate":
+        return
+
+    if request.backend == "sagemaker":
+        print("cloud", file=control, flush=True)
         return
 
     # The parent owns the store and acknowledges the reservation before any fit.

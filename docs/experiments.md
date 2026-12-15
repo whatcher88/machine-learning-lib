@@ -199,7 +199,7 @@ tracking:
 
 A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
 
-Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. With no `--from-project`, `ml sync --run-id RUN_ID --json` checks provider records already known locally. Cloud discovery and S3 import are planned for Milestone 4.
+Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. Use `ml sync --run-id RUN_ID --json` to reconcile provider records already known locally. To import from a [trusted cloud profile](cloud.md), run `ml sync --profile remote --run-id RUN_ID --json` or discover runs with `ml sync --profile remote --template example.baseline --task train --json`.
 
 ## Agent workflows
 

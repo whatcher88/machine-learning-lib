@@ -25,6 +25,10 @@ class SageMakerBackend:
                 raise ValueError("Provider client region differs from SageMaker profile")
         return JobHandle(dispatch, self.store, self.client, self.logs_client, self.clock)
 
+    def inspect(self, dispatch: Dispatch):
+        """Read and verify provider status without committing evidence during a preview."""
+        return self._handle(dispatch).status(record=False)
+
     def resume(self, project_name: str, run_id: str) -> JobHandle:
         """Reconnect from the trusted store without allocating or submitting a run."""
         handle = self._handle(Dispatch.load(self.store, project_name, run_id))

@@ -28,7 +28,9 @@ def arguments(command, sub):
         scope.add_argument("--template")
         sub.add_argument("--task")
     if command == "sync":
-        sub.add_argument("--from-project", type=Path, help="Trusted source project directory")
+        source = sub.add_mutually_exclusive_group()
+        source.add_argument("--profile", help="Sync from a trusted SageMaker profile")
+        source.add_argument("--from-project", type=Path, help="Trusted source project directory")
     if command == "runs":
         sub.add_argument("--experiment-label")
         sub.add_argument("--status", choices=("running", "completed", "failed"))

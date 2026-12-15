@@ -184,8 +184,16 @@ def environment_lock(wheel: ConsumerWheel | None = None, *, extras: tuple[str, .
     for name in _dependency_names(wheel, extras):
         payload = installed_payload(name)
         packages[name] = {"version": payload.version, "sha256": payload.digest()}
-    if missing := set(extras) - packages.keys():
-        raise ValueError(f"Unknown model dependencies: {sorted(missing)}")
+    # Extras are dependency groups. Their distribution names can differ (aws selects boto3).
+    if extras:
+        dist = _distribution(_LIBRARY)
+        if _editable(dist):
+            project = tomllib.loads((_SOURCE.parents[1] / "pyproject.toml").read_text())
+            groups = project["project"].get("optional-dependencies", {})
+        else:
+            groups = dist.metadata.get_all("Provides-Extra", [])
+        if missing := set(extras).difference(groups):
+            raise ValueError(f"Unknown model dependencies: {sorted(missing)}")
     lock = _json(
         {**_host(), "packages": packages, **({"extras": sorted(extras)} if extras else {})}
     )

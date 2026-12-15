@@ -1,0 +1,331 @@
+"""Drive the public front doors and real AWS adapters with offline provider doubles."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fake_training import Training
+
+import machine_learning_lib as ml
+
+MODEL = "example.baseline"
+ACCOUNT = "123456789012"
+
+
+class Services:
+    def __init__(self, client):
+        self.storage = client
+        self.training = Training()
+        self.account = ACCOUNT
+        self.versioning = "Enabled"
+        self.images = True
+        self.region = "us-east-1"
+        client.get_bucket_versioning = lambda **k: {"Status": self.versioning}
+        client.head_bucket = lambda **k: {"BucketRegion": self.region}
+
+    def client(self, name):
+        return {"s3": self.storage, "sagemaker": self.training}.get(name, self)
+
+    def get_caller_identity(self):
+        return {"Account": self.account}
+
+    def get_role(self, *, RoleName):
+        return {"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{RoleName}"}}
+
+    def describe_images(self, *, registryId, repositoryName, imageIds):
+        assert registryId == ACCOUNT and repositoryName == "example-cpu"
+        return {"imageDetails": imageIds if self.images else []}
+
+    def filter_log_events(self, **kwargs):
+        return {"events": [{"message": "synthetic event"}]}
+
+
+@pytest.fixture
+def services(client, monkeypatch):
+    from machine_learning_lib.backends.cloud import aws
+
+    test = Services(client)
+
+    def session(region):
+        assert region == "us-east-1"
+        return test
+
+    monkeypatch.setattr(aws, "session", session)
+    return test
+
+
+def cli(capsys, root, *args):
+    from machine_learning_lib.cli.commands import main
+
+    code = main([*args, "--project", str(root), "--json"])
+    output = capsys.readouterr()
+    assert code == 0, output.err
+    return json.loads(output.out)
+
+
+def test_job_and_retry_across_python_and_cli(cloud, services, capsys):
+    root, _, _ = cloud
+    args = ("submit", MODEL, "--profile", "remote", "--request-id", "joint")
+    check = cli(capsys, root, *args, "--dry-run")
+    assert check["account_id"] == ACCOUNT
+    assert not services.storage.versions and not services.training.creates
+    services.training.drop = True
+    first = cli(capsys, root, *args)
+    project = ml.project(root)
+    job = project.submit(MODEL, profile="remote", request_id="joint")
+    assert job.run_id == first["run_id"]
+    assert len(services.training.creates) == 1
+    resumed = ml.run_handle(job.run_id, project=root)
+    assert resumed.provider_job_id == first["provider_job_id"]
+    assert cli(capsys, root, "job", "status", job.run_id)["status"] == "InProgress"
+    assert cli(capsys, root, "job", "logs", job.run_id)[0]["message"] == "synthetic event"
+    assert cli(capsys, root, "job", "cancel", job.run_id)["status"] == "Stopping"
+    services.training.jobs[job.job_name]["TrainingJobStatus"] = "Stopped"
+    assert cli(capsys, root, "job", "wait", job.run_id)["status"] == "Stopped"
+    retry = cli(capsys, root, *args, "--retry-failed")
+    assert retry["run_id"] != first["run_id"]
+    assert retry["attempt"] == 2 and retry["retry_of"] == first["run_id"]
+    assert cli(capsys, root, *args)["run_id"] == retry["run_id"]
+    assert cli(capsys, root, *args, "--retry-failed")["run_id"] == retry["run_id"]
+    assert len(services.training.creates) == 2
+    assert not project.results_path.exists()
+
+
+def test_preflight_rejects_wrong_account_region_storage_or_digest(cloud, services, monkeypatch):
+    root, _, _ = cloud
+    plan = ml.validate(MODEL, project=root, profile="remote", request_id="checks")
+    from machine_learning_lib.backends.cloud.workflow import preflight
+
+    for key, changed, error in [
+        ("account", "456789012345", "account"),
+        ("region", "eu-west-1", "region"),
+        ("versioning", "Suspended", "versioning"),
+        ("images", False, "image"),
+    ]:
+        with monkeypatch.context() as m:
+            m.setattr(services, key, changed)
+            with pytest.raises(ValueError, match=error):
+                preflight(ml.project(root), plan)
+    assert not services.storage.versions and not services.training.creates
+    with pytest.raises(ValueError, match="one run ID"):
+        ml.sync(project=root, profile="remote", run_id="a", template=MODEL)
+    with pytest.raises(ValueError, match="only one source"):
+        ml.sync(project=root, profile="remote", run_id="a", from_project=root)
+    Path(plan["dataset"]["uri"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="snapshot"):
+        preflight(ml.project(root), plan)
+
+
+def test_container_entry_point_is_installed():
+    from machine_learning_lib.backends.cloud import container
+
+    with pytest.raises(SystemExit):
+        container.main(["invalid"])
+
+
+def test_dry_run_does_not_reconcile_or_reserve(cloud, services, capsys):
+    root, _, _ = cloud
+    opts = ("submit", MODEL, "--profile", "remote", "--request-id", "original")
+    job = cli(capsys, root, *opts)
+    services.training.jobs[job["job_name"]]["TrainingJobStatus"] = "Failed"
+    writes = len([call for call in services.storage.calls if call[0] == "put"])
+    preview = cli(capsys, root, *opts, "--retry-failed", "--dry-run")
+    assert preview["attempt"] == 2
+    assert len([call for call in services.storage.calls if call[0] == "put"]) == writes
+    assert len(services.training.creates) == 1
+
+
+def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, tmp_path):
+    import os
+    import subprocess
+    from base64 import b64decode, b64encode
+    from hashlib import sha256
+    from shutil import copyfile, copytree
+
+    import pandas as pd
+    import yaml
+
+    from machine_learning_lib.artifacts import build_wheel
+    from machine_learning_lib.runtime import (
+        default_cache_dir,
+        environment_lock,
+        prepare_environment,
+    )
+
+    root, _, receipt = cloud
+    cache = default_cache_dir()
+    wheel = build_wheel(root, "example_ml", cache_dir=cache / "wheels")
+    lock = environment_lock(wheel)
+    python = prepare_environment(lock, wheel)
+    receipt["runtime_digest"] = sha256(lock).hexdigest()
+    (root / "cpu.json").write_text(json.dumps(receipt))
+    baseline = ml.run(MODEL, project=root)
+    image = tmp_path / "image"
+    image.mkdir()
+    (tmp_path / "wheelhouse").mkdir()
+    (tmp_path / "wheelhouse" / wheel.filename).write_bytes(wheel.data)
+    (image / "environment.lock").write_bytes(lock)
+    (image / "target.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "device": "cpu",
+                "base_image": "example@" + receipt["base_digest"],
+                "wheels": {wheel.filename: wheel.sha256},
+                "consumer": {
+                    "package": "example_ml",
+                    "filename": wheel.filename,
+                    "catalog": receipt["catalog"],
+                },
+            }
+        )
+    )
+    # The SDK doubles are supplied by the test runner, outside the retained model runtime.
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_text())
+    config["tracking"] = {"provider": "wandb", "entity": "offline", "required": True}
+    marker.write_text(yaml.safe_dump(config))
+    fresh = copytree(root, tmp_path / "fresh", ignore=lambda *args: [".ml"])
+    tracker = Recorder()
+    services.training.drop = True
+    handle = ml.submit(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
+    body = services.training.jobs[handle.job_name]
+    copyfile(Path(__file__).with_name("fake_s3.py"), image / "fake_s3.py")
+    (image / "versions.json").write_text(
+        json.dumps(
+            [
+                [bucket, key, {v: b64encode(data).decode() for v, data in revisions.items()}]
+                for (bucket, key), revisions in services.storage.versions.items()
+            ]
+        )
+    )
+    (image / "launch.py").write_text(LAUNCH)
+    check = subprocess.run(
+        [str(python), "-I", "-B", "-W", "error", "launch.py"],
+        env={**os.environ, **body["Environment"]},
+        cwd=image,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert check.returncode == 0, check.stderr
+    assert [json.loads(line) for line in check.stdout.splitlines()] == [
+        {"run_id": handle.run_id, "tracking": "pending"}
+    ] * 2
+    for bucket, key, versions in json.loads((image / "versions.json").read_bytes()):
+        services.storage.versions[bucket, key] = {
+            v: b64decode(data) for v, data in versions.items()
+        }
+    body["TrainingJobStatus"] = "Completed"
+    assert handle.completion().template == MODEL
+    assert ml.project(root).run_handle(handle.run_id).wait().status == "Completed"
+    copied = ml.sync(run_id=handle.run_id, project=root, profile="remote", tracker=tracker)
+    assert copied[0]["tracking"]["status"] == "pending"
+    assert ml.publish(handle.run_id, project=root, tracker=tracker)["status"] == "confirmed"
+    restored = ml.run(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
+    assert restored.run_id == handle.run_id
+    assert len(services.training.creates) == 1
+    assert len(tracker.records) == 1
+    pd.testing.assert_frame_equal(restored.table("predictions"), baseline.table("predictions"))
+    assert restored.metrics == pytest.approx(baseline.metrics, abs=1e-12, rel=1e-12)
+    # A fresh project can sync by template without a local tracker, then query offline.
+    config.pop("tracking")
+    (fresh / "mlproject.yaml").write_text(yaml.safe_dump(config))
+    result = cli(
+        capsys, fresh, "sync", "--profile", "remote", "--template", MODEL, "--task", "train"
+    )
+    assert result[0]["status"] == "imported", result
+    assert (
+        ml.project(fresh).sync(profile="remote", run_id=handle.run_id)[0]["status"] == "refreshed"
+    )
+    with ml.load(restored.model_uri, project=fresh, isolated=True) as model:
+        features = pd.read_parquet(fresh / "data/rows.parquet").set_index("id")[["visits", "price"]]
+        assert model.predict(features).keys.equals(features.index)
+
+
+class Recorder:
+    def __init__(self):
+        self.records = {}
+
+    def lookup(self, project, run_id):
+        return self.records.get(run_id)
+
+    def write(self, row):
+        self.records[row["run_id"]] = row
+
+
+LAUNCH = """
+import json, runpy
+from base64 import b64encode, b64decode
+from pathlib import Path
+from machine_learning_lib.backends.cloud import container
+from machine_learning_lib.backends.cloud.build.installed import training_inputs
+
+client = runpy.run_path("fake_s3.py")["VersionedClient"]()
+for bucket,key,versions in json.loads(Path("versions.json").read_bytes()):
+    client.versions[bucket,key] = {v:b64decode(data) for v,data in versions.items()}
+class Services:
+    def client(self, name):
+        assert name == "s3"
+        return client
+class Unavailable:
+    def lookup(self, project, run_id):
+        raise ConnectionError("offline")
+container.aws.session = lambda region: Services()
+container.training_inputs = lambda: training_inputs(Path.cwd())
+container.WandbTracker = lambda **kwargs: Unavailable()
+assert container.main(["train"]) == 0
+def no_refit(*args, **kwargs):
+    raise AssertionError("training ran twice")
+container.execute = no_refit
+assert container.main(["train"]) == 0
+Path("versions.json").write_text(json.dumps([
+    [bucket, key, {v:b64encode(data).decode() for v,data in versions.items()}]
+    for (bucket,key),versions in client.versions.items()
+]))
+"""
+
+
+def test_tracking_unavailable_before_dispatch(cloud, services):
+    import yaml
+
+    root, _, _ = cloud
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_bytes())
+    config["tracking"] = {"provider": "wandb", "entity": "offline", "required": True}
+    marker.write_text(yaml.safe_dump(config))
+
+    class Offline:
+        def lookup(self, project, run_id):
+            raise ConnectionError("offline")
+
+    with pytest.raises(ValueError, match="tracking is unavailable"):
+        ml.submit(MODEL, project=root, profile="remote", tracker=Offline())
+    with pytest.raises(ValueError, match="missing wandb"):
+        ml.run(MODEL, project=root, profile="remote")
+    assert not services.storage.versions and not services.training.creates
+
+
+def test_temporary_publication_key(monkeypatch):
+    import os
+
+    from machine_learning_lib.backends.cloud.container import _credentials
+    from machine_learning_lib.config._schema import Tracking
+
+    secret = f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:wandb"
+    config = Tracking(provider="wandb", secret_arn=secret)
+
+    class Client:
+        def client(self, name):
+            assert name == "secretsmanager"
+            return self
+
+        def get_secret_value(self, *, SecretId):
+            assert SecretId == secret
+            return {"SecretString": "temporary\n"}
+
+    monkeypatch.setenv("WANDB_API_KEY", "previous")
+    with pytest.raises(ConnectionError), _credentials(Client(), config):
+        assert os.environ["WANDB_API_KEY"] == "temporary"
+        raise ConnectionError("offline")
+    assert os.environ["WANDB_API_KEY"] == "previous"

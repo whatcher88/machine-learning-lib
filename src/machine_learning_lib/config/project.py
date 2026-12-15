@@ -45,6 +45,21 @@ class Project:
 
         return run(model, project=self, **kwargs)
 
+    def submit(self, model: str, **kwargs):
+        from ..api import submit
+
+        return submit(model, project=self, **kwargs)
+
+    def run_handle(self, run_id: str, **kwargs):
+        from ..api import run_handle
+
+        return run_handle(run_id, project=self, **kwargs)
+
+    def sync(self, **kwargs):
+        from ..api import sync
+
+        return sync(project=self, **kwargs)
+
     def load(self, uri, **kwargs):
         from ..api import load
 

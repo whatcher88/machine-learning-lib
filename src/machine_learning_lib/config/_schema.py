@@ -70,6 +70,15 @@ class Tracking(Schema):
     provider: Literal["wandb"]
     entity: Text | None = None
     required: bool = False
+    secret_arn: Annotated[
+        Text,
+        Field(
+            pattern=(
+                r"^arn:aws(-cn|-us-gov)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:"
+                r"secret:[A-Za-z0-9/_+=.@-]+$"
+            )
+        ),
+    ] | None = None
 
 
 class Marker(Schema):

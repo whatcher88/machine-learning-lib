@@ -104,16 +104,16 @@ class JobHandle:
     def retry_of(self) -> str | None:
         return self._identity.retry_of
 
-    def _accept(self, response: dict) -> None:
+    def _accept(self, response: dict, *, record=True) -> None:
         if response.get("TrainingJobArn") != self.provider_job_id:
             raise ValueError("Unexpected SageMaker job ARN")
-        if not self._accepted:
+        if record and not self._accepted:
             ObjectRef.write(
                 self._store, self._root + "job.json", self._identity.model_dump_json().encode()
             )
             self._accepted = True
 
-    def status(self) -> JobStatus:
+    def status(self, *, record=True) -> JobStatus:
         """Verify provider ownership before trusting state or recording terminal evidence."""
         key = self._root + "terminal.json"
         saved = _optional(self._store, key)
@@ -129,11 +129,17 @@ class JobHandle:
         try:
             response = self._client.describe_training_job(TrainingJobName=self.job_name)
         except Exception as exc:
-            if error_code(exc) in {"ResourceNotFound", "ResourceNotFoundException"}:
+            # DescribeTrainingJob can use ValidationException for a missing name.
+            # All other validation failures must prevent a subsequent Create.
+            code = error_code(exc)
+            message = getattr(exc, "response", {}).get("Error", {}).get("Message")
+            if code in {"ResourceNotFound", "ResourceNotFoundException"} or (
+                code == "ValidationException" and message == "Requested resource not found."
+            ):
                 raise JobNotFound(self.job_name) from exc
             raise
         self._dispatch.verify_description(response)
-        self._accept(response)
+        self._accept(response, record=record)
         status = JobStatus(
             **self._identity.model_dump(),
             status=response["TrainingJobStatus"],
@@ -143,7 +149,7 @@ class JobHandle:
             started_at=_timestamp(response.get("TrainingStartTime")),
             ended_at=_timestamp(response.get("TrainingEndTime")),
         )
-        if status.terminal:
+        if record and status.terminal:
             ObjectRef.write(self._store, key, status.model_dump_json().encode())
         return status
 

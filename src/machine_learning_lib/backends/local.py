@@ -87,8 +87,6 @@ def dispatch(
     if any(not isinstance(v, str) or not v.strip() for v in metadata.values()):
         raise ConfigError("Run metadata must contain nonempty strings")
     store = ResultStore(project.results_path, project.marker.project_name)
-    if action == "run":
-        tracker = tracker_for(project, tracker)
     if action != "components" and (task == "evaluate") != (source is not None):
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
@@ -144,9 +142,18 @@ def dispatch(
                 if action == "validate":
                     preview(store, plan)
                 return plan
-            if process.stdout.readline().strip() != "planned":
+            state = process.stdout.readline().strip()
+            if state == "cloud":
+                from .cloud.workflow import run_remote
+
+                _finish(process, work)
+                plan = json.loads((work / "plan.json").read_text())
+                preview(store, plan)
+                return run_remote(project, plan, store, retry_failed=retry_failed, tracker=tracker)
+            if state != "planned":
                 _finish(process, work)
                 raise RuntimeError("Local worker exited before planning")
+            tracker = tracker_for(project, tracker)
             payload = (work / "plan.json").read_text()
             plan = json.loads(payload)
             request = TypeAdapter(ResolvedRequest).validate_json(payload, strict=True)

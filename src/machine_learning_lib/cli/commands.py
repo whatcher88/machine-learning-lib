@@ -6,17 +6,20 @@ import sys
 from pathlib import Path
 
 from .. import api
-from . import experiments
+from . import cloud, experiments
 
 
 def _parser():
     parser = argparse.ArgumentParser(
-        prog="ml", description="Train, inspect and export a local model"
+        prog="ml", description="Validate, train and inspect local or cloud models"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for command in (
         "components",
         "validate",
+        "submit",
+        "job",
+        "image",
         "run",
         "inspect",
         "export",
@@ -26,11 +29,12 @@ def _parser():
         sub = commands.add_parser(command)
         sub.add_argument("--project", type=Path)
         sub.add_argument("--json", action="store_true", help="Write machine-readable output")
+        cloud.arguments(command, sub)
         if command in experiments.COMMANDS:
             experiments.arguments(command, sub)
         if command == "components":
             sub.add_argument("--kind")
-        if command in ("validate", "run"):
+        if command in ("validate", "run", "submit"):
             sub.add_argument("model")
             sub.add_argument("--task", default="train")
             sub.add_argument("--profile")
@@ -53,7 +57,7 @@ def _parser():
             )
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
-        if command == "run":
+        if command in ("run", "submit"):
             sub.add_argument("--retry-failed", action="store_true")
         if command in ("inspect", "export", "table"):
             sub.add_argument("run_id")
@@ -69,6 +73,8 @@ def _parser():
 
 
 def _execute(command, kwargs):
+    if command in ("image", "job", "submit"):
+        return cloud.execute(command, kwargs)
     if command in experiments.COMMANDS:
         return experiments.execute(command, kwargs)
     if command == "components":

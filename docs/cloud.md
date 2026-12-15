@@ -1,12 +1,92 @@
 # Milestone 4 · Cloud execution
 
-## What works today
+A project can select SageMaker through the same YAML used by local training. Start with a [synthetic offline preview](#try-an-offline-preview) or [prepare a real rehearsal](#prepare-a-live-parity-check). The [installed-wheel test](../tests/cloud/s3/test_workflow.py) runs the training entry point with provider doubles, restores the outputs into a fresh project and checks the predictions. The live exit check remains open.
 
-A SageMaker profile can be validated with the JSON CLI and the Python API. The [offline rehearsal](../tests/cloud/test_worker.py) runs the same training and cross-validation code as the local backend in a separate interpreter. It uses a synthetic image receipt, a retained consumer wheel, one Parquet snapshot and an in-memory object store. It needs no AWS credentials.
+| Operation | Effect |
+|---|---|
+| `ml validate MODEL --profile remote --show-resolved --json` | Offline planning. Verifies one local Parquet file, the consumer distribution, image receipt and resource settings. |
+| `ml image build --profile remote --json` | Local Docker build with a reviewed lock and preloaded base. Saves inspection evidence in `.ml/images/`. |
+| `ml image push --profile remote --json` | Publishes to ECR and writes a receipt only after verifying the registry digest and image config. |
+| `ml submit MODEL --profile remote --request-id ID --dry-run --json` | Reads AWS identity, bucket owner, region and versioning, execution role, pinned ECR image and existing attempt. Checks the configured tracker. No staging, job creation or remote writes. |
+| `ml submit MODEL --profile remote --request-id ID --json` | Stages immutable inputs and submits or recovers one attempt. A new job incurs charges. |
+| `ml run MODEL --profile remote --request-id ID --json` | Submits, waits for completion and imports the result into DuckDB. |
+| `ml sync --profile remote --run-id RUN_ID --json` | Imports one verified result or reports pending. Use `--template MODEL --task train` instead of `--run-id` to scope discovery. |
 
-Cloud validation currently needs a single Parquet file. A profile must include the region, execution role, S3 prefix and concurrency limit shown in the [example configuration](design.md#project-discovery-and-compute-profiles). Update older SageMaker profiles with these fields before opening the project. The image receipt is checked when that profile is selected. Local projects without cloud settings continue to work unchanged.
+Use the same request ID and unchanged inputs to reconnect after a lost response. Record the returned run ID. Use `--retry-failed` with the original request ID only to start a new attempt after failure or cancellation. The new run records its parent. For a project with several remote profiles, always supply the intended profile when reconnecting.
 
-The rehearsal verifies the request, the installed runtime, the selected rows and the completed results. It does not build a Docker image, test IAM permissions, submit a SageMaker job or publish to W&B. The [remaining integration work](#parallel-assignments) covers those boundaries.
+## Prepare a live parity check
+
+Use Python 3.11. Install the library with the `aws` extra in a dedicated environment. For a checkout, install the [core lock](../requirements/py311-test.lock) first, then install the [AWS overlay](../requirements/py311-aws.lock) in a separate pip invocation. It selects the version of python-dateutil supported by botocore. Use the same versions to build the base.
+
+From the repository root, the following steps run **only a local fit**. Set `ACCOUNT_ID` to the intended 12-digit account ID. The [preparation script](../examples/cloud_parity.py) creates a new project, records a local reference in `.ml/baseline.json` and retains the consumer wheel. It never provisions infrastructure, sends data to AWS or fabricates an image receipt.
+
+```sh
+python -m pip install -r requirements/py311-test.lock
+python -m pip install -r requirements/py311-aws.lock
+python -m pip install --no-build-isolation --no-deps .
+python -m pip check
+export ML_PROJECT="$(mktemp -d)/parity"
+python examples/cloud_parity.py --project "$ML_PROJECT" prepare --account-id "$ACCOUNT_ID" --region us-east-1
+```
+
+Review `mlproject.yaml` before any provider operation. The proposed setup uses a separate versioned bucket, a dedicated execution role, private ECR repositories for the base and project images, one `ml.m5.large`, a 300-second runtime limit and concurrency one. The runtime limit does not set a monetary budget. Keep other projects' data and roles out of this rehearsal.
+
+1. Set `AWS_PROFILE` for SDK credentials on the submission host. The CLI's `--profile remote` selects YAML compute settings. The role account and bucket owner must match the caller. Ensure the execution role can read the staged inputs, pull the image and publish outputs and logs. The caller needs provider read access, staging and submission permissions and permission to pass the execution role. A dry run cannot prove write permissions, execution role access, quota availability or runtime compatibility.
+2. Prepare a trusted, preloaded Linux amd64 Python 3.11 [training base](../docker/README.md) with the pinned library, AWS SDK and their complete dependency closure. Obtain its real registry digest from the reviewed base release. Set `BASE_DIGEST` to that value including `sha256:`. Create and inspect the consumer lock before the offline Docker build.
+3. For tracking, include W&B in the image and install it on the submission host. Configure `tracking.provider: wandb`, the entity and a same-account, same-region Secrets Manager ARN in `tracking.secret_arn`. Required tracking checks access before staging and requires this reference. Give the execution role access to that secret. Its value is a raw W&B key. Keep the key out of YAML, images and request metadata. Tracking is disabled in the generated rehearsal.
+
+```sh
+python examples/cloud_parity.py --project "$ML_PROJECT" lock --base-digest "$BASE_DIGEST"
+ml image build --profile remote --json
+```
+
+**Publication requires registry write access.** After authorizing publication and authenticating Docker to the intended ECR registry, publish and check the exact digest. The generated project uses `images/cpu.lock.json` and `images/cpu.json`. Use `--target` for a different reviewed lock on both build and push. Build accepts `--wheelhouse` for dependencies outside the default `.ml/wheelhouse/`.
+
+```sh
+ml image push --profile remote --json
+ml validate example.baseline --profile remote --show-resolved --json
+ml submit example.baseline --profile remote --request-id parity-cloud --dry-run --json
+```
+
+**Paid test.** Review the dry-run identity and limits and obtain the job budget before proceeding. Submit once and set `RUN_ID` to the returned `run_id`. Use `ml job cancel "$RUN_ID" --profile remote --json` to stop a live attempt. A wait timeout leaves the provider job running.
+
+```sh
+ml submit example.baseline --profile remote --request-id parity-cloud --json
+ml job status "$RUN_ID" --profile remote --json
+ml job logs "$RUN_ID" --profile remote --json
+ml job wait "$RUN_ID" --profile remote --timeout 1200 --json
+ml sync --profile remote --run-id "$RUN_ID" --json
+python examples/cloud_parity.py --project "$ML_PROJECT" compare --run-id "$RUN_ID"
+```
+
+The comparison checks the snapshot, consumer package, metrics and keyed predictions against the local baseline at absolute and relative tolerance 1e-12. Check for `Completed` before sync and `imported` or `refreshed` before comparison. Repeat sync from a fresh copy of the project without its original database. Disconnect and inspect the saved run offline. Reload the model on a host matching the Linux training runtime and retained dependencies.
+
+## Python workflow
+
+```python
+import machine_learning_lib as ml
+
+project = ml.project()
+options = dict(profile="remote", request_id="parity-cloud")
+preview = project.submit("example.baseline", dry_run=True, **options)
+print(preview["account_id"], preview["image_uri"], preview["timeout_seconds"])
+```
+
+After approval, use either the CLI above or the equivalent Python calls.
+
+```python
+job = project.submit("example.baseline", **options)
+print(job.run_id, job.provider_job_id)
+status = project.run_handle(job.run_id, profile="remote").wait(timeout=1200)
+if status.status == "Completed":
+    row, = project.sync(profile="remote", run_id=job.run_id)
+    if row["status"] in {"imported", "refreshed"}:
+        print(project.get_run(job.run_id).metrics)
+```
+
+The module-level equivalents are `ml.submit`, `ml.run_handle`, `ml.sync` and `ml.get_run`. Use `ml.build_image(profile="remote")` and `ml.push_image(profile="remote")` for the separate build and release steps. Use `ml.run("example.baseline", **options)` to submit and wait in one call. The same profile supports `task="cross_validation"` with a separate request ID. Cloud evaluation of a frozen model remains unsupported. Use `--no-leaderboard` for remote experiments on a template with a local-only budget.
+
+The worker publishes a verified completion before contacting W&B. If publication fails, sync the run and use `ml publish RUN_ID --json` to recover tracking without another fit. A synchronous run with required tracking reports an error if the imported result still lacks confirmation.
 
 ## Try an offline preview
 
@@ -52,7 +132,7 @@ ml validate example.baseline --profile remote --task cross_validation --request-
 
 The result includes the target in `cloud.image_uri`, the image runtime and consumer wheel digests, the resource limits and two forward folds. The preview creates no run. In a real project the image builder must produce the receipt from the installed image. The synthetic values above exercise the contract only.
 
-## Boundaries shared by the parallel sessions
+## Contracts between the adapters
 
 | Boundary | Producer | Consumer and check |
 |---|---|---|
@@ -81,7 +161,7 @@ The store must be trusted independently of the file digests. A checksum alone ca
 
 ## Parallel assignments
 
-All three adapters started at `d87816a` and were combined on `codex/m4-integration`. Their tests use local doubles and the shared CPU fixture. The paths below are relative to `src/machine_learning_lib/backends/cloud/`. Follow the [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) for new PRs targeting `main`.
+The three adapters landed together on `main` in PR #16. Their tests use local doubles and the shared CPU fixture. The paths below are relative to `src/machine_learning_lib/backends/cloud/`. Follow the [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) for new PRs targeting `main`.
 
 | Branch | Implementation | Offline checks |
 |---|---|---|
@@ -89,9 +169,7 @@ All three adapters started at `d87816a` and were combined on `codex/m4-integrati
 | `codex/m4-s3` | `s3/` for the S3 implementation of `ArtifactStore`, discovery and versioned findings | The [storage tests](../tests/cloud/s3/) cover conditional replay, pinned revision reads, pagination, missing objects, interrupted uploads and late findings. |
 | `codex/m4-sagemaker` | `sagemaker/` for the SageMaker API adapter and durable handles | The [job tests](../tests/cloud/sagemaker/) check reconnection, job identity, concurrency, timeouts, logs and cancellation. |
 
-Run `python -I -W error -m pytest -q tests/contracts tests/cloud` against the installed wheel and copied tests. Return the branch, base and handoff commit, verification output and any shared interface needed by the adapter. Keep the synthetic overlay free of credentials. Use a local double for every provider operation in this stage.
-
-Integration owns configuration, public API, CLI, the shared worker and store contracts, optional dependencies, CI and the end-to-end rehearsal. Wire the adapters into `ml image`, `ml.submit`, `ml.run_handle` and scoped cloud sync. Verify provider access and tracking before dispatch. Test the container’s W&B publication and retry without a second fit. The existing competition budget supports local execution only. Use an explicit opt-out for cloud experiments on a local board.
+The [public workflow tests](../tests/cloud/s3/test_workflow.py) exercise the CLI, Python API, submission checks, training entry point, W&B recovery and verified sync. The [SDK checks](../tests/cloud/sagemaker/test_sdk.py) use botocore service models and stubbed responses. Run `python -I -W error -m pytest -q tests/contracts tests/cloud` with the installed wheel and copied tests outside the checkout.
 
 ### Why these boundaries
 
