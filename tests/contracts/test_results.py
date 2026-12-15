@@ -5,7 +5,12 @@ import pytest
 
 from machine_learning_lib.contracts import ResultStore
 from machine_learning_lib.types import (
-    Artifact, ModelReader, ModelWriter, ResolvedRequest, RunResult, TaskResult,
+    Artifact,
+    ModelReader,
+    ModelWriter,
+    ResolvedRequest,
+    RunResult,
+    TaskResult,
     VerifiedArchive,
 )
 
@@ -54,6 +59,7 @@ class MemoryStore:
             uri = f"memory://{run_id}/model"
         run = RunResult(
             run_id=run_id, request_id=request.request_id, project_name=request.project_name,
+            experiment_id=f"exp-{request.request_id}",
             template=request.model_name, task=request.task, profile=request.profile,
             backend=request.backend, status="completed", metrics=result.metrics,
             artifacts=artifacts, model_uri=uri, selected_point=result.selected_point,

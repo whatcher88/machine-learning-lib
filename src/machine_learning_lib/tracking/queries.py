@@ -1,5 +1,6 @@
 """Bounded local reads for both CLI and Python callers."""
 
+import json
 import math
 
 from ..results import ResultStore
@@ -41,6 +42,7 @@ def list_runs(
     run_id: str | None = None,
     template: str | None = None,
     task: str | None = None,
+    experiment_id: str | None = None,
     experiment_label: str | None = None,
     status: str | None = None,
     limit: int = 50,
@@ -52,6 +54,7 @@ def list_runs(
         return []
     conditions = {
         "run_id": run_id,
+        "experiment_id": experiment_id,
         "template": template,
         "task": task,
         "status": status,
@@ -59,17 +62,30 @@ def list_runs(
     }
     filters = {k: v for k, v in conditions.items() if v is not None}
     where = " AND ".join(f"{key}=?" for key in filters) or "true"
+    details = ""
+    if experiment_id is not None:
+        details = (
+            "attempt, retry_of, failure, json_extract_string(plan, '$.agent') AS agent, "
+            "json_extract_string(summary, '$.selected_point') AS selected_point, "
+            "json_extract(summary, '$.metrics') AS metrics, "
+            "json_extract(summary, '$.headline') AS headline, "
+        )
     with store._connection() as db:
         cursor = db.execute(
-            "SELECT run_id, request_id, template, task, status, backend, "
-            "json_extract_string(plan, '$.experiment_label') AS experiment_label, "
+            "SELECT run_id, request_id, experiment_id, template, task, status, backend, "
+            f"{details}json_extract_string(plan, '$.experiment_label') AS experiment_label, "
             "finished_at::VARCHAR AS completed_at, sync_state.last_success::VARCHAR AS last_sync, "
             "sync_state.last_error AS sync_error FROM runs LEFT JOIN sync_state USING (run_id) "
             f"WHERE {where} ORDER BY finished_at DESC NULLS LAST, run_id DESC LIMIT ?",
             [*filters.values(), limit],
         )
         columns = [field[0] for field in cursor.description]
-        return [dict(zip(columns, values)) for values in cursor.fetchall()]
+        rows = [dict(zip(columns, values)) for values in cursor.fetchall()]
+    if details:
+        for row in rows:
+            row["metrics"] = json.loads(row["metrics"]) if row["metrics"] else {}
+            row["headline"] = json.loads(row["headline"]) if row["headline"] else None
+    return rows
 
 
 def lookup_run(store: ResultStore, run_id: str) -> dict:

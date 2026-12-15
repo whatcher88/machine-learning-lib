@@ -107,6 +107,8 @@ def sync_runs(
                 )
             status = "pending"
         row = {"run_id": key, "status": status, "sync": store.sync_state(key)}
+        if status != "pending":
+            row["experiment_id"] = store.get_run(key).experiment_id
         if tracker is not None and status != "pending":
             row["tracking"] = reconcile(store, tracker, key)
             row["reports"] = [

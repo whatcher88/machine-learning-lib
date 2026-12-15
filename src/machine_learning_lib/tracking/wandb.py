@@ -13,6 +13,7 @@ def _summary(record: dict) -> dict:
         key: record[key]
         for key in (
             "request_id",
+            "experiment_id",
             "status",
             "failure",
             "selected_point",

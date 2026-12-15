@@ -66,7 +66,7 @@ ml components --kind task --json
 
 Here is a prompt for an agent with access to that shell and the [experiment skill](../.agents/skills/ml-experiment/SKILL.md).
 
-> Use the JSON CLI to run `example.search` in `ML_PROJECT` locally. Set `--agent walkthrough`, `--no-leaderboard` and a request ID of `demo-<task>` for each task. Validate each request first and check the backend and outputs. Stop on failure or if the backend is remote. Leave the source fixture unchanged.
+> Use the JSON CLI to run `example.search` in `ML_PROJECT` locally. Use `--experiment-id walkthrough-01` and `--hypothesis "How does the baseline behave across tasks?"` for all nine tasks. Set `--agent walkthrough`, `--no-leaderboard` and a request ID of `demo-<task>` for each task. Validate each request first and check the backend and outputs. Stop on failure or if the backend is remote. Leave the source fixture unchanged.
 >
 > Run `train` once, then `evaluate` with its run ID. Run `cross_validation`, `validation_curves`, `tune`, `learning_curves`, `time_learning_curves`, `feature_selection` and `adversarial_validation`. Return the run IDs, selected settings and metrics. Show which curve rows received test scores. Report the population diagnostic separately.
 
@@ -92,7 +92,8 @@ results="$(mktemp -d)"
     task=$1
     shift
     set -- example.search --task "$task" --request-id "demo-$task" \
-      --agent walkthrough --no-leaderboard --json "$@"
+      --agent walkthrough --experiment-id walkthrough-01 \
+      --hypothesis "How does the baseline behave across tasks?" --no-leaderboard --json "$@"
     ml validate "$@" --show-resolved > "$results/$task-plan.json"
     ml run "$@" > "$results/$task.json"
     python -c 'import json, sys
@@ -131,6 +132,8 @@ def run_task(task, **options):
         "example.search",
         task=task,
         agent="walkthrough",
+        experiment_id="walkthrough-01",
+        hypothesis="How does the baseline behave across tasks?",
         request_id=f"demo-{task}",
         log_to_leaderboard=False,
         **options,

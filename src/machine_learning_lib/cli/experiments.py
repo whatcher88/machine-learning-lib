@@ -8,6 +8,9 @@ from .. import api
 
 COMMANDS = {
     "runs": api.list_runs,
+    "experiments": api.list_experiments,
+    "experiment": api.get_experiment,
+    "finish-experiment": api.finish_experiment,
     "folds": api.fold_summary,
     "compare": api.compare_runs,
     "leaderboard": api.leaderboard,
@@ -31,7 +34,19 @@ def arguments(command, sub):
         source = sub.add_mutually_exclusive_group()
         source.add_argument("--profile", help="Sync from a trusted SageMaker profile")
         source.add_argument("--from-project", type=Path, help="Trusted source project directory")
+    if command in {"experiment", "finish-experiment"}:
+        sub.add_argument("experiment_id")
+    if command == "finish-experiment":
+        sub.add_argument("--status", choices=("completed", "abandoned"), default="completed")
+        sub.add_argument("--conclusion", required=True)
+        sub.add_argument("--best-run-id")
+        sub.add_argument("--next-experiment")
+    if command == "experiments":
+        sub.add_argument("--status", choices=("open", "completed", "abandoned"))
+    if command in {"experiments", "experiment"}:
+        sub.add_argument("--limit", type=int, default=50)
     if command == "runs":
+        sub.add_argument("--experiment-id")
         sub.add_argument("--experiment-label")
         sub.add_argument("--status", choices=("running", "completed", "failed"))
         sub.add_argument("--limit", type=int, default=50)

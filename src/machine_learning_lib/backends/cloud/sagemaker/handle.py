@@ -89,6 +89,10 @@ class JobHandle:
         return self._identity.run_id
 
     @property
+    def experiment_id(self) -> str:
+        return self._dispatch.experiment_id
+
+    @property
     def job_name(self) -> str:
         return self._identity.job_name
 

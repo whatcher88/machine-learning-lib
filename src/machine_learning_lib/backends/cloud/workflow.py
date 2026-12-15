@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from ...config._schema import SageMaker
+from ...results._experiments import default_id
 from ...results._tables import digest
 from ...tracking import sync_runs
 from ..publication import tracker_for
@@ -25,6 +26,7 @@ class Submission:
     backend: SageMakerBackend
     job: TrainingRequest
     snapshot: bytes
+    experiment_id: str
 
     def preview(self) -> dict:
         return {
@@ -36,6 +38,7 @@ class Submission:
             "image_uri": self.job.image_uri,
             "input_sha256": self.job.input_sha256,
             "run_id": self.job.run_id,
+            "experiment_id": self.experiment_id,
             "job_name": self.job.job_name,
             "attempt": self.job.attempt,
             "retry_of": self.job.retry_of,
@@ -110,7 +113,8 @@ def preflight(project, plan, *, retry_failed=False, tracker=None) -> Submission:
         except Exception as exc:
             if plan["tracking"]["required"]:
                 raise ValueError("Required W&B tracking is unavailable") from exc
-    return Submission(account, profile, backend, job, snapshot)
+    experiment_id = plan.get("experiment_id", default_id(job.request_id))
+    return Submission(account, profile, backend, job, snapshot, experiment_id)
 
 
 def source(project, name):

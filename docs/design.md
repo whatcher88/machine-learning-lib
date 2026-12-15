@@ -517,11 +517,12 @@ tasks:
 |---|---|---|
 | Template | `sales14.trees` | Group repeated executions of one recipe |
 | Task | `cross_validation` | Identify the operation and expected outputs |
+| Experiment ID | `depth-study-01` | Identify one question and its related attempts across tasks |
 | Experiment label | `depth-8-comparison` | Optional human label shared across related runs |
 | Run ID | `cv-017` | Identify one attempt across the library, DuckDB, S3 and W&B |
 | Output key | `folds` | Select a particular result within the attempt |
 
-Use a generated, globally unique run ID. Examples use short IDs for readability. Repeating the same command creates a new ID. Reconnecting to a job or retrying a download keeps its original ID. Labels and template names can repeat freely.
+Use a generated, globally unique run ID. Examples use short IDs for readability. With a fresh request ID, a command reserves a new attempt. Reusing the same request and plan returns the existing attempt. An explicit retry of a failed fit creates a new attempt in the same experiment. Reconnecting to a job or retrying a download keeps its original ID. Labels and template names can repeat freely.
 
 **Keep `folds.csv` as the standard S3 filename.** Each cross-validation run produces one table with a row for each fold. The run ID in the path makes repeated executions distinct. An explicit standalone export includes enough context to identify it outside the project.
 
@@ -538,7 +539,8 @@ The stable lookup is `(run_id, output_key)`. `ml export cv-017 folds --format cs
 
 | Table or view | Contents |
 |---|---|
-| `runs` | One row per `run_id`, with project, template, task, experiment label, actor, timestamps, backend, status, resolved config, summary, fingerprints and provider IDs |
+| `experiments` | One row per project-scoped experiment ID with a name, hypothesis, initiating agent, optional baseline and limits, status, conclusion, selected run and next question |
+| `runs` | One row per `run_id`, with a required experiment ID, project, template, task, experiment label, actor, timestamps, backend, status, resolved config, summary, fingerprints and provider IDs |
 | `metrics` | One scalar per `(run_id, split, metric)`, with value, unit and direction. Includes the selected point’s fold mean and standard deviation under distinct metric names |
 | `folds` | One row per `(run_id, point_id, fold)`, with split identity, counts and separate `validation_scores` and `test_scores` maps. Only the selected sweep point receives test scores |
 | `trials`, `curves`, `selection`, `diagnostics` | Per-task details keyed by run ID and trial, point or step |
@@ -1308,7 +1310,7 @@ Start with `ml-results` for a question about previous experiments. Use the proje
 
 | Order | Skill | Action and stopping rule |
 |---|---|---|
-| 1 | `ml-results` | Check the project, schema version, last sync and pending imports. Search by template, task, experiment label or exact run ID. Show IDs and status first |
+| 1 | `ml-results` | Check the project, schema version, last sync and pending imports. Search by experiment ID, template, task, label or exact run ID. Show IDs and status first |
 | 2 | `ml-sync` | For a missing cloud run, stale results or a request for the latest standings, discover matching cloud IDs and import the requested scope. Report unresolved sources. Skip this step for complete, local-only queries |
 | 3 | `ml-results` | Pin explicit IDs. For “latest successful” order by completion time then run ID. For “best” use the named leaderboard and its eligibility rules. List candidates when the request is ambiguous |
 | 4 | `ml-compare` | Inspect summary, split, metric direction, comparison key and baseline before calculating a delta. Explain mismatches. Query only the relevant folds, trials, features or segments |

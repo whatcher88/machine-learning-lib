@@ -41,7 +41,12 @@ def _parser():
             sub.add_argument("--request-id")
             sub.add_argument("--agent")
             sub.add_argument("--actor")
+            sub.add_argument("--experiment-id", help="Reuse this ID for related tasks")
             sub.add_argument("--experiment-label")
+            sub.add_argument("--baseline-run-id")
+            sub.add_argument("--max-runs", type=int)
+            sub.add_argument("--max-seconds", type=int)
+            sub.add_argument("--max-test-runs", type=int)
             sub.add_argument("--hypothesis")
             sub.add_argument("--parent-run-id")
             sub.add_argument("--source", help="Frozen model URI or run ID for evaluate")
@@ -88,6 +93,8 @@ def _execute(command, kwargs):
             k: plan[k]
             for k in (
                 "model_name",
+                "experiment_id",
+                "experiment",
                 "task",
                 "profile",
                 "backend",
