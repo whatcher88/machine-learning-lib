@@ -1,5 +1,6 @@
-"""Shared local application functions for Python, CLI and project handles."""
+"""Shared application functions for Python, CLI and project handles."""
 
+from .cloud import run_handle, submit
 from .experiments import (
     compare_runs,
     db_schema,
@@ -12,11 +13,13 @@ from .experiments import (
     report,
     sync,
 )
+from .images import build_image, push_image
 from .projects import components, project
 from .results import describe, export, get_run, inspect_run, load
 from .runs import resolve, run, validate
 
 __all__ = [
+    "build_image",
     "compare_runs",
     "components",
     "db_schema",
@@ -32,9 +35,12 @@ __all__ = [
     "load",
     "project",
     "publish",
+    "push_image",
     "report",
     "resolve",
     "run",
+    "run_handle",
+    "submit",
     "sync",
     "validate",
 ]

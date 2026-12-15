@@ -98,6 +98,8 @@ def main() -> None:
                 raise ValueError("Wrong base recipe")
             lock = seal(ROOT, target, base=bool(options.base))
             if options.base:
+                if "boto3" not in json.loads(lock)["packages"]:
+                    raise ValueError("The training base requires the aws extra and its locked wheels")
                 (ROOT / "base.lock").write_bytes(lock)
             (ROOT / "environment.lock").write_bytes(lock)
         evidence = inspect_image()

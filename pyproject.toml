@@ -24,6 +24,7 @@ dependencies = [
 ml = "machine_learning_lib.cli:main"
 
 [project.optional-dependencies]
+aws = ["boto3>=1.36,<2"]
 test = ["pytest>=8,<10"]
 catboost = ["catboost>=1.2.10,<2"]
 lightgbm = ["lightgbm>=4.7,<5"]

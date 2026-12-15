@@ -260,3 +260,25 @@ def test_client_region_and_arn_are_bound(prepare, submit, service):
     with pytest.raises(ValueError, match="ARN"):
         handle.cancel()
     assert not service.stops
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_describe_validation_error_only_allows_create_when_absent(
+    missing, service, prepare, submit, monkeypatch
+):
+    from fake_training import ServiceError
+
+    def absent(**kwargs):
+        error = ServiceError("ValidationException")
+        if missing:
+            error.response["Error"]["Message"] = "Requested resource not found."
+        raise error
+
+    monkeypatch.setattr(service, "describe_training_job", absent)
+    if missing:
+        assert submit(prepare()).run_id == "run-1"
+        assert len(service.creates) == 1
+    else:
+        with pytest.raises(ServiceError):
+            submit(prepare())
+        assert not service.creates

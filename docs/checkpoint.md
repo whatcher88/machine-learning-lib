@@ -160,7 +160,19 @@ Both runs include all 19 [cloud tests](../tests/cloud/). Ruff passed on the chan
 - **Training and CV.** The [worker test](../tests/cloud/test_worker.py) used the [example snapshot](../tests/fixtures/example/data/rows.parquet) from the base commit and a retained consumer wheel. With the original project moved away, keyed predictions and fold tables matched the local results and metrics agreed within 1e-12 absolute and relative tolerance. The imported training archive reloaded in isolation. Preserving the Parquet range index resolved an initial mismatch in the fold table checksum.
 - **Recovery.** [Transfer tests](../tests/cloud/test_objects.py) verified that interrupted publication stays hidden, bad outputs stay pending and a malformed completion does not block verified results. A second import refreshed metadata without retrieving model bytes. A retry retained its failed parent and attempt number in a fresh store and a store with prior history.
 
-These checks used an in-memory object store and a synthetic image receipt on one machine. The [parallel assignments](cloud.md#parallel-assignments) cover image builds, real S3 and SageMaker adapters. Live provider access, tracking and the authorized parity job remain open.
+These checks used an in-memory object store and a synthetic image receipt on one machine. The [three adapters](cloud.md#parallel-assignments) subsequently landed together in PR #16.
+
+## Milestone 4 public workflow
+
+On December 15, 2026, the wheel built from the integration work on top of `dcec6bc` had SHA-256 `de9a13242be4c46d811bd845db5abb1499e382374b0e131b28a078610b6c2f6a`. All 203 Python modules, `py.typed` and the three Dockerfiles matched the checkout and both installations byte for byte. Both environments passed `uv pip check`. Tests used Python 3.11.8 outside the checkout with package indexes disabled and warnings treated as errors.
+
+The core suite ran in two disjoint groups using the same installed wheel. Together they covered all test modules. **714 passed and 89 skipped**, including the optional SDK check. Ruff passed for the changed files and the repository-wide E4, E7, E9 and F checks.
+
+With the [AWS dependency overlay](../requirements/py311-aws.lock), `python -I -B -W error -m pytest -v --tb=short tests/cloud tests/contracts tests/tracking tests/store` passed 235 tests, including 162 cloud checks. The [SDK test](../tests/cloud/sagemaker/test_sdk.py) checks boto3 request shapes with stubbed responses. A read-only SageMaker status check returned `ValidationException` with `Requested resource not found.` for an absent training job. The submission regression test distinguishes that response from other validation errors.
+
+The [public workflow test](../tests/cloud/s3/test_workflow.py) used injected service clients and an isolated interpreter. It covered a lost create response, cancellation, retry lineage, read-only previews, training, restart after a tracking failure, sync from a fresh project and isolated model reload. The [parity script](../examples/cloud_parity.py) reproduced local test units MAE `0.46751955031445863` and matched all four keyed predictions from the offline worker. A separate generated rehearsal project failed cloud validation as expected before a verified image receipt existed.
+
+The [live parity check](cloud.md#prepare-a-live-parity-check) remains open. These checks published no image, wrote no AWS objects, submitted no training jobs and made no live W&B publications. A real Linux image build, authorized deployment of test resources and recovery on a second host remain to be verified.
 
 ## Remaining ownership and acceptance criteria
 

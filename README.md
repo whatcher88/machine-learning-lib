@@ -86,6 +86,10 @@ print(cv.headline.metric, cv.headline.value, cv.headline.std)
 
 Each fold fits its own pipeline. Both score the same four test rows. The result reports the mean of the two test scores and their sample standard deviation. Use `train` to produce a loadable model. See [fold planning and results](docs/experiments.md) for the splitters, CatBoost example and table fields.
 
+## Run a project on SageMaker
+
+Use the [cloud workflow](docs/cloud.md) to prepare a synthetic local reference, build and publish a project image, or recover a job by run ID. In a configured project, `ml validate` works offline and `ml submit --dry-run` checks the selected AWS resources without staging data or starting a job. The [parity example](examples/cloud_parity.py) compares imported metrics and keyed predictions with the local fit.
+
 ## Compare experiments on a leaderboard
 
 Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population.

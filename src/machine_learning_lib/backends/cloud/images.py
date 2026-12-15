@@ -71,6 +71,13 @@ def bind_image(project, plan: dict) -> None:
     if plan["dataset"]["source"] != "parquet" or not Path(plan["dataset"]["uri"]).is_file():
         raise ValueError("SageMaker staging requires one Parquet snapshot")
     # Target and planning host can have different platform-specific wheel hashes.
+    if tracking := project.marker.tracking:
+        if tracking.secret_arn:
+            role = profile.role_arn.split(":")
+            secret = tracking.secret_arn.split(":")
+            if (secret[1], secret[3], secret[4]) != (role[1], profile.region, role[4]):
+                raise ValueError("W&B secret belongs to another region or account")
+        plan["tracking"] = tracking.model_dump(exclude_none=True)
     plan["cloud"] = receipt.model_dump(mode="json")
     plan["runtime_digest"] = receipt.runtime_digest
     plan["package_versions"] = receipt.package_versions

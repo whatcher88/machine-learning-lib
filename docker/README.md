@@ -23,7 +23,7 @@ wheelhouse outside the project distribution. The lock contains only these inputs
 | `base_image` | The trusted parent reference with `@sha256:` and its 64 hexadecimal digest characters. For consumer builds the reference must match the YAML image base, including any tag. |
 | `platform`, `python`, `device` | `linux/amd64`, `3.11`, and either `cpu` or `cuda` |
 | `wheels` | A map from each exact wheel basename added in this layer to its lowercase SHA-256 hex digest. Include the consumer wheel here if present. |
-| `extras` | Optional list of library extras for the runtime dependency check, such as `["torch"]` |
+| `extras` | Library dependency groups for the runtime check. Use `["aws"]` for the training base and include other required extras such as `"torch"` |
 | `consumer` | For projects with custom components, an object with `package`, `filename` and the expected `catalog` array of `kind`, `name`, `path` records |
 
 Obtain the expected catalog from a trusted local `ml.components(project=project)`
@@ -33,7 +33,7 @@ credential and data inclusions in the consumer. Hashes cannot establish trust
 in a wheel's contents or build backend.
 
 The shared base installs the library wheel and its full dependency closure,
-including any provider packages required at runtime. Use
+including boto3 and its dependencies. Both CPU and CUDA recipes import the SDK and launcher during the build. Use
 `build_base(target=base_lock, wheelhouse=wheelhouse)` to get a local image ID.
 A separate base release must establish its trusted registry digest. The consumer
 inherits the verified base pins and adds only new dependencies. The builder uses
@@ -41,52 +41,36 @@ the project's normal wheel helper and compares the exact bytes to the lock.
 Only the consumer wheel is retained in `/opt/wheelhouse/`. Other wheels enter
 the installer through a read-only build mount.
 
-## CLI handoff
+## Project image commands
 
-```python
-from pathlib import Path
-import machine_learning_lib as ml
-from machine_learning_lib.backends.cloud.build import (
-    BuiltImage, TargetLock, build_image, publish_image,
-)
+Choose the project with `ML_PROJECT` or `--project`. Given the receipt path
+`images/cpu.json`, the default target is `images/cpu.lock.json`. Additional
+dependency wheels come from `.ml/wheelhouse/`. Override the target on both
+commands with `--target` and the wheel directory on build with `--wheelhouse`.
 
-project = ml.project()
-target = TargetLock.model_validate_json(Path(lock_path).read_bytes())
-built = build_image(project, profile, target=target, wheelhouse=Path(wheelhouse))
-# Store built.model_dump_json() locally between commands.
-# Restore with BuiltImage.model_validate_json(...) for a separately authorized push.
+```sh
+ml image build --profile remote --json
 ```
 
-For an authorized publication, call
-`publish_image(project, profile, built, target=target, registry_id=account_id)`.
-Docker must already be authenticated to that ECR registry. The adapter uses
-a region-bound ECR client for manifest verification. Both functions accept
-`docker=`, and publication accepts `ecr=` for offline doubles. The caller owns
-atomic persistence of the returned `ImageReceipt.model_dump_json()` at the
-selected YAML receipt path. A failed verification can leave an uploaded tag
-without a receipt. The adapter verifies the pushed digest and config ID and
-never resolves a mutable tag for a training request.
+The builder saves the inspected image ID and evidence under `.ml/images/`.
+For authorized publication, authenticate Docker to the chosen ECR registry
+and run `ml image push --profile remote --json`. The Python equivalents are
+`ml.build_image(profile="remote")` and `ml.push_image(profile="remote")`.
+Push rechecks the consumer wheel and the inspected image, verifies the
+registry digest and config ID, then atomically writes the YAML receipt.
+A failed verification can leave an uploaded tag without a receipt.
 
 ## Container handoff
 
 Both bases run `python -I -B -m machine_learning_lib.backends.cloud.container`.
-The integration-owned module must accept SageMaker's `train` argument and exit
-nonzero on error. It must read and verify staged inputs, obtain the job image URI
-from trusted launcher metadata, and provide a private result store. Use the
-installed image payload directly.
-
-```python
-from machine_learning_lib.backends.cloud.build import training_inputs
-from machine_learning_lib.backends.cloud.worker import execute
-
-lock, wheel = training_inputs()
-execute(job, plan, snapshot, image_uri=image_uri, lock=lock, wheel=wheel, store=store)
-```
-
-The launcher owns publication and completion handling. The probe uses
-`/opt/ml-image/target.json` and `/opt/ml-image/environment.lock` independently of
-any project files. It can run before the launcher has been integrated.
-Check the launcher import in the installed wheel before releasing a base.
+The [launcher](../src/machine_learning_lib/backends/cloud/container.py) accepts
+SageMaker's `train` argument. It verifies the launcher environment, request,
+image, installed lock, retained wheel and staged Parquet snapshot, then executes
+the shared worker in a private directory. It publishes the completion manifest
+last and attempts tracking after the result is recoverable. On restart, the
+launcher verifies an existing completion before retrying tracking. See the
+[parity rehearsal](../docs/cloud.md#prepare-a-live-parity-check) for the
+submission and recovery commands.
 
 The standard test suite includes the image checks. To run them separately,
 use `python -I -W error -m pytest -q tests/cloud/images` against an installed wheel

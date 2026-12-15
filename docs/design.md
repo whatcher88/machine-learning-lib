@@ -410,7 +410,8 @@ trained = ml.run("sales14.trees")
 local_model = ml.load(trained.model_uri)
 exported = ml.load(Path("exports/model.tar.gz"))
 remote = ml.load("s3://example-bucket/projects/pcfactory/runs/train-017/model.tar.gz")
-cached = ml.load(ml.sync(run_id="train-017").model_uri)
+ml.sync(profile="cpu-small", run_id="train-017")
+cached = ml.load(ml.get_run("train-017").model_uri)
 ```
 
 The last three examples assume an existing export or cloud run. Accept local paths, `file://`, `duckdb://results/<run_id>/model` and `s3://`. Resolve relative paths from the project root. Validate the digest, format version and prediction dependencies before loading a trusted bundle. Report an absent local artifact, unavailable S3 object or missing adapter explicitly. The loader never starts training. Local lookup uses the project identity stored in the database.
@@ -553,16 +554,18 @@ Load CSV and Parquet into queryable tables using the schema from the output mani
 ### Bringing a cloud result home
 
 ```bash
-ml sync --run-id cv-017 --json
-ml sync --template sales14.trees --task cross_validation --json
+ml sync --profile cpu-small --run-id cv-017 --json
+ml sync --profile cpu-small --template sales14.trees --task cross_validation --json
 ```
 
 ```python
 import machine_learning_lib as ml
 
-local_cv = ml.sync(run_id=cloud_cv.run_id)
+ml.sync(profile="cpu-small", run_id="cv-017")
+local_cv = ml.get_run("cv-017")
 print(local_cv.table("folds"))
-local_train = ml.sync(run_id="train-017")
+ml.sync(profile="cpu-small", run_id="train-017")
+local_train = ml.get_run("train-017")
 with ml.load(local_train.model_uri, isolated=True) as predictor:
     print(predictor.input_schema)
 ```
@@ -1317,7 +1320,7 @@ For example, an agent might need to answer “How stable was the last four-fold 
 ml db status --json
 ml runs --template sales14.trees --task cross_validation --status completed --limit 5 --json
 # If the requested cloud result is missing, sync it and repeat the lookup.
-ml sync --run-id cv-017 --json
+ml sync --profile cpu-small --run-id cv-017 --json
 ml inspect cv-017 --json
 ml table cv-017 folds --limit 4 --json
 ml findings --run-id cv-017 --json
@@ -1362,12 +1365,14 @@ job = ml.submit(
     log_to_leaderboard=False,
 )
 print(job.run_id, job.provider_job_id)
-result = ml.run_handle(job.run_id).wait()
-local_result = ml.sync(run_id=result.run_id)
-print(local_result.table("folds"))
+result = ml.run_handle(job.run_id, profile="cpu-small").wait(timeout=1200)
+if result.status == "Completed":
+    row, = ml.sync(profile="cpu-small", run_id=result.run_id)
+    if row["status"] in {"imported", "refreshed"}:
+        print(ml.get_run(result.run_id).table("folds"))
 ```
 
-This asynchronous call submits the same cross-validation task shown above using an S3 mirror of the snapshot. It returns a job handle. The completed task provides the fold table. This example opts out of the local leaderboard. For a competitive cloud task, enable a leaderboard whose resource policy permits SageMaker.
+This asynchronous call stages a local Parquet snapshot in S3 for the same cross-validation task shown above. It returns a job handle. The completed task provides the fold table. This example opts out of the local leaderboard. For a competitive cloud task, enable a leaderboard whose resource policy permits SageMaker.
 
 1. Resolve configuration locally. Validate S3 access, component package versions, tracking availability, image compatibility and the requested budget. Log secret references only. The job obtains credentials at runtime.
 2. Reserve the run ID and budget, then stage the immutable request and manifest under `projects/<project>/runs/<run_id>/` in S3. Submit a SageMaker training job using a pinned ECR image with the library and project wheel installed. Persist the job ID immediately.

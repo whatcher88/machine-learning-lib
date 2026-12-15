@@ -294,7 +294,7 @@ The [local walkthrough](experiments.md#compare-the-search-with-training) uses on
 
 ## Milestone 4 — AWS packaging and cloud parity
 
-See the [offline rehearsal and parallel assignments](cloud.md) for the implemented boundaries and remaining work. The commands below describe the target interfaces.
+The [cloud workflow](cloud.md) covers the installed CLI, Python API and offline rehearsal. The live parity check remains open.
 
 ### How consumer code reaches SageMaker
 
