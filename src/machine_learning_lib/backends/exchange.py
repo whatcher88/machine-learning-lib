@@ -12,7 +12,9 @@ from ..types import Headline, TaskResult
 def write_result(work: Path, result: TaskResult) -> None:
     tables = []
     for index, (name, frame) in enumerate(result.tables.items()):
-        frame.to_parquet(work / f"table-{index}.parquet", index=True)
+        # Preserve RangeIndex metadata as well as explicit keyed indexes. Both
+        # participate in table checksums when a completed run changes stores.
+        frame.to_parquet(work / f"table-{index}.parquet", index=None)
         tables.append({"name": name, "rows": len(frame), "columns": list(frame.columns)})
     body = {
         "version": result.schema_version,

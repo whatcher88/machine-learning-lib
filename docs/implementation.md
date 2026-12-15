@@ -167,6 +167,10 @@ The lead tests each ready branch against the latest integration commit before me
 
 ### Parallel work after the first local run
 
+Target `main` for each pull request. When several sessions need a shared change, open its PR first. Workers can start from the same tested commit in parallel. Once the shared change lands, update each branch against `origin/main`, inspect `git diff --stat origin/main...HEAD` and run the assignment checks before opening its PR. If the prerequisite was squash-merged, carry forward only the assignment’s commits.
+
+The lead verifies the actual PR base and checks the combined changes on `main` after merging. If a dependency still needs review, record it in the handoff so the merge order is clear.
+
 | Milestone | Can proceed together | Shared dependency or final check |
 |---|---|---|
 | 2 · Models | CatBoost adapter, multiclass and regression metrics, synthetic composite predictor | Establish the common estimator round-trip tests before adding the MLP. Freeze the composite predictor’s raw outputs before testing learned correction |
@@ -290,6 +294,8 @@ The [local walkthrough](experiments.md#compare-the-search-with-training) uses on
 
 ## Milestone 4 — AWS packaging and cloud parity
 
+See the [offline rehearsal and parallel assignments](cloud.md) for the implemented boundaries and remaining work. The commands below describe the target interfaces.
+
 ### How consumer code reaches SageMaker
 
 The shared library publishes a CPU base image and a compatible GPU variant. Each consumer builds a thin image containing its own wheel and pinned dependencies. The container starts with the resolved project configuration, including `components.package`. It imports the same category exports as local Python. Publish the image to ECR and pass the resulting image URI to SageMaker. [AWS custom training containers](https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-training-algo-dockerfile.html)
@@ -300,9 +306,11 @@ images:
   cpu:
     base: machine-learning-lib-cpu:1.0.0
     repository: pcfactory-ml-cpu
+    receipt: images/cpu.json
   torch-gpu:
     base: machine-learning-lib-gpu:1.0.0
     repository: pcfactory-ml-gpu
+    receipt: images/torch-gpu.json
 ```
 
 ```dockerfile

@@ -7,13 +7,11 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
-from ..artifacts import ArchiveWriter, read_wheel, verify_archive
+from ..artifacts import read_wheel, verify_archive
 from ..config import open_project
-from ..pipeline import archive_metadata
-from ..ranking import scoring_fingerprint
 from ..runtime import assert_runtime
-from ..tasks import LocalTaskContext, run_task
 from .exchange import write_result
+from .execution import archive_model, execute_task
 from .planning import bind_board, task_dataset
 
 
@@ -100,6 +98,12 @@ def _execute(work: Path, control) -> None:
     bind_board(project, resolution, plan, frame, inputs["log_to_leaderboard"])
     plan["runtime_digest"] = sha256(lock).hexdigest()
     plan["package_versions"] = {k: v["version"] for k, v in json.loads(lock)["packages"].items()}
+    if request.backend == "sagemaker":
+        from .cloud.images import bind_image
+
+        if frame is not None:
+            raise ValueError("SageMaker requires an immutable snapshot, not an in-memory frame")
+        bind_image(project, plan)
     plan["sources"] = {k: str(v) for k, v in resolution.sources.items()}
     plan["parent_digests"] = {str(k): v for k, v in resolution.parent_digests.items()}
     if inputs["source_sha256"]:
@@ -115,6 +119,7 @@ def _execute(work: Path, control) -> None:
                 plan["log_to_leaderboard"],
                 plan.get("ranking_reference"),
                 inputs["metadata"],
+                *([plan["cloud"]] if "cloud" in plan else []),
             ],
             sort_keys=True,
         ).encode()
@@ -139,20 +144,13 @@ def _execute(work: Path, control) -> None:
                     cache_dir=Path(inputs["cache_dir"]),
                 )
             )
-        evidence = []
-
-        def observe(batch):
-            evidence.append(scoring_fingerprint(plan, batch))
-
-        result = run_task(
-            LocalTaskContext(
-                project,
-                request,
-                dataset,
-                predictor=predictor,
-                observe_test=observe if plan.get("ranking_reference") else None,
-                frozen_scoring=replay["scoring"] if replay else None,
-            )
+        result, evidence = execute_task(
+            project,
+            request,
+            dataset,
+            plan,
+            predictor=predictor,
+            frozen_scoring=replay["scoring"] if replay else None,
         )
         if replay:
             if result.metrics != replay["metrics"]:
@@ -165,14 +163,7 @@ def _execute(work: Path, control) -> None:
                 result, diagnostics={**result.diagnostics, "source_sha256": inputs["source_sha256"]}
             )
         if result.model is not None:
-            writer = ArchiveWriter()
-            result.model.save(writer)
-            data = writer.finish(
-                components_package=request.components_package,
-                wheel=wheel,
-                environment_lock=lock,
-                **archive_metadata(result.model),
-            )
+            data = archive_model(result.model, request, wheel, lock)
             (work / "model.tar.gz").write_bytes(data)
         write_result(work, result)
         (work / "evidence.json").write_text(json.dumps(evidence))

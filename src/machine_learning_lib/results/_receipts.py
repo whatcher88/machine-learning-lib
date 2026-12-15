@@ -59,14 +59,26 @@ def record_finding(db, run_id: str, finding: dict) -> dict:
 def manifest(db, run_id: str) -> dict:
     row = db.execute(
         """
-        SELECT project_name, request_id, request_hash, task, summary, started_at::VARCHAR, finished_at::VARCHAR
+        SELECT project_name, request_id, request_hash, task, summary, started_at::VARCHAR, finished_at::VARCHAR,
+               backend, attempt, retry_of
         FROM runs WHERE run_id=? AND status='completed'
     """,
         [run_id],
     ).fetchone()
     if not row:
         raise KeyError(f"No completed run {run_id!r}")
-    project, request_id, request_hash, task, summary, started, finished = row
+    (
+        project,
+        request_id,
+        request_hash,
+        task,
+        summary,
+        started,
+        finished,
+        backend,
+        attempt,
+        retry_of,
+    ) = row
     summary = json.loads(summary)
     return {
         "schema_version": 1,
@@ -80,6 +92,7 @@ def manifest(db, run_id: str) -> dict:
         "started_at": started,
         "finished_at": finished,
         "revision": "1",
+        **({"attempt": attempt, "retry_of": retry_of} if backend == "sagemaker" else {}),
     }
 
 

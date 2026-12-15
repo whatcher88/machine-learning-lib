@@ -1,0 +1,17 @@
+# Synthetic overlay for tests/fixtures/example/mlproject.yaml. No AWS account required.
+images:
+  cpu:
+    base: ml-cpu@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    repository: example-cpu
+    receipt: cpu.json
+profiles:
+  remote:
+    backend: sagemaker
+    region: us-east-1
+    role_arn: arn:aws:iam::123456789012:role/ExampleTraining
+    s3_prefix: s3://example-ml/runs
+    image: cpu
+    instance_type: ml.m5.large
+    instance_count: 1
+    timeout_seconds: 300
+    max_concurrent_jobs: 1

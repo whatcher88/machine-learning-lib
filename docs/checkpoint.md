@@ -145,6 +145,23 @@ Two simultaneous CLI processes submitted identical recipes under different agent
 
 All four [example notebooks](../examples/) ran as Python cells against the full installation. Ruff passed on the changed Python files and the repository-wide E4, E7, E9 and F checks. The skill validator accepted all seven definitions. Both directories resolve to the same seven files.
 
+## Milestone 4 offline integration
+
+The [cloud rehearsal](cloud.md) starts from `6fc63b9`. On December 15, 2026, the installed wheel with SHA-256 `1491bd8539f4363555df4624cb3b25ecc793ca90b54e50245c6b33105e3ebbaa` matched all 179 Python modules and `py.typed` in the checkout and both test environments. Both passed `uv pip check`. Tests ran on Python 3.11.8 outside the checkout with indexes disabled and warnings treated as errors.
+
+| Installed environment | Command against a copy of the tests | Result |
+|---|---|---|
+| Core | `python -I -B -W error -m pytest -v --tb=short tests` | 572 passed, 88 optional skips |
+| Core with boosting, Torch on CPU and Optuna | `python -I -B -W error -m pytest -v --tb=short contracts cloud store tracking` from the copied test directory | 92 passed |
+
+Both runs include all 19 [cloud tests](../tests/cloud/). Ruff passed on the changed files and on the repository-wide E4, E7, E9 and F checks.
+
+- **Preview.** The [documented command](cloud.md#try-an-offline-preview) resolved `example.baseline` with seed 42 and two forward folds. The CLI created no results database. The Python and CLI previews agree. Both reject stale image identities through the same validator.
+- **Training and CV.** The [worker test](../tests/cloud/test_worker.py) used the [example snapshot](../tests/fixtures/example/data/rows.parquet) from the base commit and a retained consumer wheel. With the original project moved away, keyed predictions and fold tables matched the local results and metrics agreed within 1e-12 absolute and relative tolerance. The imported training archive reloaded in isolation. Preserving the Parquet range index resolved an initial mismatch in the fold table checksum.
+- **Recovery.** [Transfer tests](../tests/cloud/test_objects.py) verified that interrupted publication stays hidden, bad outputs stay pending and a malformed completion does not block verified results. A second import refreshed metadata without retrieving model bytes. A retry retained its failed parent and attempt number in a fresh store and a store with prior history.
+
+These checks used an in-memory object store and a synthetic image receipt on one machine. The [parallel assignments](cloud.md#parallel-assignments) cover image builds, real S3 and SageMaker adapters. Live provider access, tracking and the authorized parity job remain open.
+
 ## Remaining ownership and acceptance criteria
 
 Use the [design checklist](design.md#build-checklist) for cross-milestone gates. The [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) separates image building, S3 and the SageMaker lifecycle once the request and completion manifests are agreed.

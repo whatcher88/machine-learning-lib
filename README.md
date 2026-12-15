@@ -139,6 +139,7 @@ Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linke
 
 ## Development
 
+- [Milestone 4 offline cloud preview and parallel assignments](docs/cloud.md)
 - [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)
