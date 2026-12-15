@@ -1,35 +1,101 @@
-# Standard Plotly charts and ML presets
+# Standard Plotly charts for EDA and ML
 
 Design for review · 15 December 2026
 
 **A learning curve is a standard line chart with a particular choice of columns and options.** Build the chart library around that rule. A developer can plot any suitable DataFrame, a project can define a reusable ML preset, and an agent can request that preset by run ID. All three paths use the same drawing code.
 
-## 1. Start with the base charts
+## 1. One chart API for exploratory data analysis and ML
 
-The proposed public Python API works independently of training, project configuration and DuckDB. Each call returns the same `ChartResult`.
+Every base chart accepts the same column mappings. A developer can explore a DataFrame before there is a project, a model or a saved run. ML presets supply defaults for the same parameters. Both return a `ChartResult`.
 
 ```python
 from machine_learning_lib import charts
 
-charts.line(data, x="month", y="sales", series="region", markers=True)
-charts.bar(data, x="region", y="sales", orientation="horizontal")
-charts.scatter(data, x="visits", y="sales", series="region")
+charts.line(data, x="month", y="sales", color="channel")
+charts.bar(totals, x="region", metric="sales", color="channel")
+charts.scatter(data, x="visits", y="sales", facet_col="region")
+
+charts.line(
+    monthly,
+    x="month",
+    y=["actual", "forecast"],
+    color="channel",
+    facet_col="region",
+    facet_row="category",
+)
 ```
 
-`charts.line(data, ...)` is shorthand for `charts.create_chart(data, chart_type="line", ...)`. The bar and scatter functions follow the same rule. The dispatcher is useful when the type comes from a validated request. There is one implementation per primitive.
+### Column mappings
 
-| Base chart | Standard parameters beyond x and y | Examples of reuse |
+| Parameter | Example | Meaning |
 |---|---|---|
-| `line` | Markers, straight or step lines, marker-only series, error bars | Learning curves, validation curves, training history, tuning |
-| `bar` | Vertical or horizontal, grouped or stacked, category order | Feature importance, population drift, segment scores |
-| `scatter` | Point symbol, numeric or categorical x, error bars | Fold scores, categorical parameter sweeps |
+| `x` | `"month"` | The horizontal coordinate or grouping column. Horizontal bars swap the displayed axes. |
+| `y` | `"sales"` or `["actual", "forecast"]` | One measured column or an ordered list of measured columns on the same axis. |
+| `metric` | `"sales"` | Equivalent to `y="sales"`. |
+| `metrics` | `["actual", "forecast"]` | Equivalent to passing the same list to `y`. |
+| `color` | `"channel"` | Each distinct value creates a series within a panel and an entry in the shared legend. Numeric group codes such as folds are categorical here. |
+| `facet_col` | `"region"` | Each distinct region gets a column of panels. |
+| `facet_row` | `"category"` | Each distinct category gets a row of panels. |
 
-The base accepts tabular data, validates the column mappings, and applies a single theme. Shared options cover series, facets, ordering, axis titles and formats, precision, hover fields, highlighted points and reference lines. The caller supplies values for error bars, highlights and references. The base never calculates model statistics or selects a winner. Reject unsupported options with the list of allowed values.
+When supplying measures, use one of `y`, `metric` or `metrics` per call. Resolve the aliases to `y` before merging preset defaults. Pass a single name for one measure or an ordered list for several. Reject conflicting arguments, empty lists, duplicate names, unknown columns and nonnumeric measures. An existing DataFrame column named `metric` or `value` remains available, including in training history. Use private names for any columns needed while reshaping. Leave the caller's DataFrame unchanged.
+
+### What appears in the legend
+
+| Measures | Color mapping | Result inside each panel |
+|---|---|---|
+| `y="sales"` | Omitted | One series. Hide the redundant legend. |
+| `y="sales"` | `color="channel"` | Web and Store share one plot, each with its own color and legend entry. |
+| `y=["actual", "forecast"]` | Omitted | Two series, colored and labeled by measure in the supplied order. |
+| `y=["actual", "forecast"]` | `color="channel"` | Four series. Web and Store keep their colors. Actual and Forecast use distinct styles. |
+
+For multiple measures with color, identify each series by the pair of group and measure. Label entries “Web · Actual”, “Web · Forecast”, “Store · Actual” and “Store · Forecast”. Use solid and dashed lines, different point symbols or bar patterns according to the primitive. Keep grouped bars side by side. Never silently combine measures or assign a second axis. Choose measures with comparable units for a common axis.
+
+### How the panel grid works
+
+The grid size is **distinct row values × distinct column values**. An omitted dimension contributes one. Color and measure count only change the series inside each panel.
+
+| Mapping with three regions and three categories | Rows × columns | Panels |
+|---|---:|---:|
+| Neither facet | 1 × 1 | 1 |
+| `facet_col="region"` | 1 × 3 | 3 |
+| `facet_row="category"` | 3 × 1 | 3 |
+| Both | 3 × 3 | 9 |
+
+In the monthly example, use one row per month, region, category and channel. Each populated panel can contain up to four lines. The whole figure has one four-entry legend.
+
+```text
+                   North          Central          South
+                ┌───────────┬───────────────┬─────────────┐
+Electronics     │   plot    │     plot      │    plot     │
+                ├───────────┼───────────────┼─────────────┤
+Home            │   plot    │     plot      │    plot     │
+                ├───────────┼───────────────┼─────────────┤
+Clothing        │   plot    │     plot      │    plot     │
+                └───────────┴───────────────┴─────────────┘
+```
+
+Determine the levels and palette across the whole figure before splitting into panels. Use explicit ordering if supplied, then the order of an ordered categorical column, otherwise first appearance. Place the first row at the top and first column at the left. Share a single legend across panels. Toggling an entry in HTML toggles that series everywhere. Use common scales for comparable measures. If a combination is absent, keep its cell empty. Do not wrap columns, renumber groups or fill absent observations with zeros.
+
+### Which base charts to provide
+
+`charts.line(data, ...)` is shorthand for `charts.create_chart(data, chart_type="line", ...)`. The other functions follow the same rule. The dispatcher is useful when the type comes from a validated request. There is one implementation per primitive.
+
+| Base chart | Options or behavior | Examples of reuse |
+|---|---|---|
+| `line` | Markers, straight or step lines, marker-only series, error bars | Trends, learning curves, validation curves, training history, tuning |
+| `bar` | Vertical or horizontal, grouped or stacked, category order | Category summaries, feature importance, drift, segment scores |
+| `scatter` | Point symbol, numeric or categorical x, error bars | Relationships, fold scores, categorical parameter sweeps |
+| `histogram` | Suggested for EDA. Bin numeric x with common edges across groups and panels. Omit y to count observations. | Feature distributions and train versus test comparisons |
+| `box` | Suggested for EDA. Summarize repeated y observations by x group. | Spread, skew and outliers by category |
+
+Start with line, bar and scatter for the ML presets. Histogram and box are the first proposed additions for exploratory data analysis. For a histogram with measured columns, require an explicit bin statistic such as sum or mean. A count histogram needs only x. A box plot or scatterplot preserves repeated samples. For lines and bars, check uniqueness of x **within each panel, color group and measure**. Duplicate x values across those groups are expected. Reject ambiguous duplicates within a series and suggest grouping or preparing an explicit summary.
+
+The base handles shared styling, axis titles and formats, precision, hover fields, highlighted points and reference lines. The caller supplies values for error bars, highlights and references. The base never calculates model statistics or selects a winner. Reject unsupported options with the list of allowed values.
 
 ```text
 charts/
     base/
-        core.py           create_chart, validation and dispatch
+        core.py           create_chart, mapping validation, reshaping and dispatch
         primitives/       line.py, bar.py, scatter.py
         style.py          palette, axes, typography, legend and hover defaults
         result.py         ChartResult, display and export
@@ -38,9 +104,9 @@ charts/
     catalog.py            available names, compatible tasks and required inputs
 ```
 
-Within the chart library, only `base/` imports Plotly, creates traces or updates a figure. The public `charts` module re-exports the standard functions and presets. A `ChartResult` exposes the figure, plotted rows and warnings, plus methods to display it or produce PNG, HTML and figure JSON. A run-backed result also identifies the source run and tables.
+Within the chart library, only `base/` imports Plotly, creates traces or updates a figure. The public `charts` module re-exports the standard functions and presets. The base computes the panel and series assignments once for all primitive types. The same normalized data feeds the PNG and the interactive HTML. A `ChartResult` exposes the figure, plotted rows and warnings, plus methods to display it or produce PNG, HTML and figure JSON. A run-backed result also identifies the source run and tables.
 
-**Extension rule.** A new plot type such as a histogram needs a base primitive, its options and a registration in the dispatcher. A new use of an existing line chart needs only a preset and, for saved runs, a data mapping and catalog entry. Adding a preset must leave the Plotly code unchanged.
+**Extension rule.** A new plot type such as a heatmap needs a base primitive, its options and a registration in the dispatcher. A new use of an existing line chart needs only a preset and, for saved runs, a data mapping and catalog entry. Adding a preset must leave the Plotly code unchanged.
 
 ## 2. A learning curve is a parameterized line chart
 
@@ -54,30 +120,38 @@ The run reader prepares three rows from the [walkthrough](../../../tests/fixture
 
 The `reported` flag highlights the validation point chosen by `report_at`. Test has its own diamond. There is no test row at 75%. The lower validation error at 75% does not change the preset reporting point.
 
-This is the entire proposed drawing function for that preset. It can also receive prepared rows directly in a notebook.
+The public preset accepts the common mappings. Resolve `metric` or `metrics` into `y` before calling this drawing function. Its defaults match the prepared table. A notebook can pass extra grouping columns such as region or category on its own prepared rows.
 
 ```python
 from .. import base
 
-def learning_curve(points, *, metric_label):
+def learning_curve(
+    points, *, metric_label, x="fraction", y="score",
+    color="split", facet_col=None, facet_row=None,
+):
     return base.line(
         points,
-        x="fraction",
-        y="score",
-        series="split",
-        x_label="Training size",
-        x_format="percent",
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        x_label="Training size" if x == "fraction" else x,
+        x_format="percent" if x == "fraction" else "number",
         y_label=metric_label,
         title="Learning curve",
         markers=True,
-        error_y="sd",
+        error_y="sd" if y == "score" else None,
         highlight="reported",
         hover=["train_rows"],
-        series_options={"Test": {"mode": "markers", "symbol": "diamond"}},
+        series_options=(
+            {"Test": {"mode": "markers", "symbol": "diamond"}}
+            if color == "split" else {}
+        ),
     )
 ```
 
-The standard line chart owns sorting, legends, markers, gaps, error bars and display formatting. A missing SD omits the whisker. A single observation stays visible. The same options work on any DataFrame with the corresponding columns. `time_learning_curve` changes the x mapping to `window_days`, the title and the axis formatting. Both presets can share their common arguments.
+The standard line chart owns sorting, legends, markers, gaps, error bars and display formatting. When a preset mapping changes, validate the result against the prepared rows. In particular, keep validation and test observations separate through color or a facet. Reject a mapping that would connect them. Only attach the recorded SD to its matching score. A missing SD omits the whisker. A single observation stays visible. The same options work on any DataFrame with the corresponding columns. `time_learning_curve` changes the x mapping to `window_days`, the title and the axis formatting. Both presets can share their common arguments.
 
 ## 3. Other ML presets use the same base
 
@@ -89,7 +163,7 @@ The standard line chart owns sorting, legends, markers, gaps, error bars and dis
 | `cross_validation` | `scatter` | Fold × score, validation and test series with separate mean references and row counts on hover |
 | `tuning_history` | `line` | Trial × score, markers for trials, step line for best so far, chosen trial highlighted and parameters on hover |
 | `feature_selection` | `line` | Number of features × score, fold SD, retained names on hover and selected subset highlighted |
-| `training_history` | `line` | Step × value, series by recorded split and panels by fold and metric |
+| `training_history` | `line` | `x="step"`, `y="value"`, `color="split"`, `facet_col="fold"`, `facet_row="metric"` with independent y scales for different units |
 | `feature_importance` | `bar` | Feature × signed value, horizontal, ordered by saved rank within each fit |
 | `feature_drift` | `bar` | Feature × distance, horizontal, panels by method and missing rates on hover |
 | `segments` | `bar` | Segment × score, panels by dimension and overall score as a reference |
@@ -97,13 +171,18 @@ The standard line chart owns sorting, legends, markers, gaps, error bars and dis
 A second example shows how a different preset uses the same framework.
 
 ```python
-def feature_importance(rows):
+def feature_importance(
+    rows, *, x="feature", y="value", color=None,
+    facet_col="fold", facet_row=None,
+):
     return base.bar(
         rows,
-        x="feature",
-        y="value",
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
         orientation="horizontal",
-        facet_col="fold",
         order_by="rank",
         title="Feature importance",
     )
@@ -187,14 +266,27 @@ Return absolute paths in a small JSON object. Keep figure bytes and full rows ou
 
 ### Direct access to the base charts
 
-The proposed table mode lets agents request the same standard charts directly. An agent can check whether larger training folds have lower validation error by mapping two columns to a scatterplot.
+The proposed table mode lets agents request the same standard charts directly. In a CV run, validation and test scores can share the same axis. In a run that recorded iterative history, split determines the legend, fold determines the column and the recorded metric determines the row.
 
 ```sh
-ml chart CV_RUN_ID table --table folds --kind scatter \
-  --x train_rows --y validation/units_mae --json
+ml chart CV_RUN_ID table --table folds --kind bar \
+  --x fold --y validation/units_mae --y test/units_mae --json
+
+ml chart CV_RUN_ID table --table training_history --kind line \
+  --x step --y value --color split --facet-col fold --facet-row metric --json
 ```
 
-Bind exact, ordinary columns from one saved table. Support `line`, `bar` and `scatter`, with an optional `--series` column. Require a numeric y. Scatter keeps each observation. Lines and bars require a unique x per series. Sort numeric x for lines and preserve declared category order otherwise. Reject ambiguous mappings with the usable columns and a suggestion such as adding `--series fold`. No arbitrary code, SQL, automatic averaging, cross-table joins or raw Plotly arguments. Only explicitly mapped fields enter the figure. Python developers can use the same mapping with an in-memory DataFrame through `charts.create_chart`. The table command uses the same dispatcher and styling as the presets.
+For EDA before training, the proposed `--data` option takes a local CSV or Parquet file in place of a saved run. The following example uses illustrative columns.
+
+```sh
+ml chart --data monthly.csv --kind line --x month \
+  --y actual --y forecast --color channel \
+  --facet-col region --facet-row category --json
+```
+
+The generic CLI spells the measure as a repeatable `--y`. Use `--color`, `--facet-col` and `--facet-row` for the same groupings as Python. On a named run chart, `--metric units_mae` first selects the saved scoring metric. The preset maps it to the prepared score column. The agent can rely on the preset defaults and only request supported grouping overrides.
+
+Both generic paths bind exact columns from one input. Use the same validation and styling as the presets. Keep existing user columns named `metric` or `value` intact. Report ambiguous mappings with the available columns and a suggestion such as adding `--color fold`. No arbitrary code, SQL, implicit aggregation, cross-table joins or raw Plotly arguments. Read only explicitly requested fields for local files where the format permits. Local EDA needs no project or training run. Write to a fresh directory under `exports/charts/` in the working directory and omit run-specific metadata.
 
 ## Presentation and delivery
 
@@ -202,9 +294,9 @@ Use a shared theme with readable units, a short title, metric direction when mea
 
 Offer an optional `charts` extra with Plotly and Kaleido. Keep Chrome external and load the image backend only for PNG requests. Bundle Plotly.js in [self-contained HTML](https://plotly.com/python-api-reference/generated/plotly.io.to_html.html) for offline use. Escape project-provided labels. Include only plotted fields and intended hover details. Never embed the full plan, source dataset or unrelated prediction fields. Treat exported files as local project data.
 
-**Row identifiers.** The proposed default omits key dimensions. A [segment can group directly by ID](../../../tests/evaluation/test_segments.py#L103), which puts the ID in an ordinary label column. Before discovery or rendering, exclude DataFrame index levels and columns named in the saved `dataset.key` from chart roles. In `segments` and `fold_segments`, remove rows grouped by any key before exposing labels, including in table mode. Report the omission without logging values. Reject an explicit request for a key dimension. If no non-reference groups remain, mark the segment view unavailable. This rule handles declared keys. Project authors still control the content of their custom labels.
+**Row identifiers.** For saved runs, the proposed default omits key dimensions. A [segment can group directly by ID](../../../tests/evaluation/test_segments.py#L103), which puts the ID in an ordinary label column. Before discovery or rendering, exclude DataFrame index levels and columns named in the saved `dataset.key` from chart roles. In `segments` and `fold_segments`, remove rows grouped by any key before exposing labels, including in table mode. Report the omission without logging values. Reject an explicit request for a key dimension. If no non-reference groups remain, mark the segment view unavailable. This rule handles declared keys. Project authors still control the content of their custom labels. Standalone data has no saved key policy. Include only explicitly mapped fields and never add the index automatically.
 
-For run exports, request both formats by default. If PNG rendering is unavailable, return HTML and an explicit warning with the missing dependency. An explicit `--format png` must fail clearly if unavailable. `--format html` skips the image backend. Never download a browser automatically. Use a fresh export directory for each invocation under `exports/<run_id>/charts/`. Follow existing atomic, no-overwrite export behavior. Keep the result database unchanged.
+For CLI exports, request both formats by default. If PNG rendering is unavailable, return HTML and an explicit warning with the missing dependency. An explicit `--format png` must fail clearly if unavailable. `--format html` skips the image backend. Never download a browser automatically. For saved runs, use a fresh export directory for each invocation under `exports/<run_id>/charts/`. Follow existing atomic, no-overwrite export behavior. Keep the result database unchanged.
 
 Unknown runs, incomplete runs, unsupported charts, ambiguous metrics and unavailable tables produce structured errors on stderr and exit code 2, following the CLI. Include actionable choices where possible. Do not fall back to a different chart or run. For a default request that produces only HTML, the agent should explain why the PNG is missing and link the interactive chart.
 
@@ -220,15 +312,17 @@ The selected approach is **one Plotly renderer with PNG and interactive HTML**. 
 ## Acceptance checks
 
 - Build line, bar and scatter charts from a plain DataFrame without a project or run. Verify shared styling, valid options, numeric ordering, categories, single observations and rejection of bad column mappings.
+- Check `y`, `metric` and `metrics` equivalence, conflicting arguments and existing columns with those names. Confirm the input frame is unchanged. Verify that repeated CLI `--y` flags produce the same ordered measures as the Python list.
+- For three regions and three categories, verify 1 × 1, 1 × 3, 3 × 1 and 3 × 3 layouts. With two channels and two measures in every cell, expect four distinct legend entries and 36 series across nine panels. Remove one group combination and verify a blank cell, identical colors, stable ordering and shared legend toggling. Test repeated x across facets separately from an ambiguous duplicate inside one series.
 - Verify that calling the learning-curve preset produces the same figure as calling the standard line chart with the displayed parameters and prepared rows. Check the analogous bar case with feature importance. A change to a base style must appear in both direct and preset calls.
 - Enforce the dependency boundary. No Plotly imports or figure manipulation in the presets, run reader or CLI. No ML task names, run IDs or storage access in the drawing primitives.
-- Exercise the CLI on the synthetic walkthrough with no agent-authored plotting script. Confirm lookup, default selection, discovery, an explicit metric and a one-off scatterplot. Check both output files and unchanged run records.
+- Exercise the CLI on the synthetic walkthrough with no agent-authored plotting script. Confirm lookup, default selection, discovery, an explicit metric and the generic table examples. Check local EDA before any project exists. Check both output files and unchanged run records.
 - Verify the two learning points above, one test diamond, one-window behavior, out-of-order fractions, CV fold identities, tuning with both directions and ties, categorical parameters, sparse segments and unavailable histories. Compare prepared rows to stored evidence before checking figure traces.
 - Render a real PNG and open the offline HTML with networking disabled in a chart-enabled environment. Check readable labels, matching marks and tooltips. Test the missing-browser path separately.
 - Check core-only imports and training, a synced run, a failed run, corrupt tables, invalid mappings and safely escaped labels. Cover mixed and key-only segment reports and ensure no key values appear in either output or the JSON response. Verify that rendering never enters training, model loading or publication.
 
 ## Boundaries and decisions
 
-The core requirement is a reusable Plotly chart library with ML presets expressed as parameters of those same charts. Agents should access them directly. PNG and interactive HTML are the selected outputs. The initial set of three primitives, function names, generic table command, visual defaults, handling of row keys and file layout are proposals. The builder may choose internal module names, exact styling, test organization and dependency pins after compatibility checks.
+The core requirement is a reusable Plotly chart library for EDA and ML. Base charts and ML presets share x, one or more y measures, color and both facet dimensions. Agents should access them directly. PNG and interactive HTML are the selected outputs. The alias spellings, combined metric and color styles, starting set of three primitives, proposed histogram and box charts, local file command, handling of row keys and file layout are design choices for review. The builder may choose internal module names, exact styling, test organization and dependency pins after compatibility checks.
 
-The proposed first release supports standalone DataFrames and one saved run at a time. It leaves out a React dashboard, a second renderer, a new MCP server, a chart database, a new training task and changes to scoring.
+The proposed first release accepts a standalone DataFrame, a local file or one saved run at a time. It leaves out a React dashboard, a second renderer, a new MCP server, a chart database, a new training task and changes to scoring.
