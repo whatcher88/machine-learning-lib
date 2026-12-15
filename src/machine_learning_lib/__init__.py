@@ -1,6 +1,7 @@
 """Public interfaces for project components."""
 
 from . import register
+from ._public import resolve_export as __getattr__  # noqa: F401 - package attribute hook
 from .contracts import (
     Calibrator,
     DatasetSource,
@@ -12,41 +13,72 @@ from .contracts import (
     Task,
     TaskContext,
 )
+from .evaluation import EvaluationReport, Metric, PipelineEvaluator
+from .pipeline import (
+    BasePipeline,
+    BinaryClassification,
+    BinaryPipeline,
+    ColumnGroup,
+    MulticlassClassification,
+    MulticlassPipeline,
+    Pipeline,
+    Regression,
+    RegressionPipeline,
+)
+from .pipeline.standalone import load_pipeline, save_pipeline
+from .training import FitResult, Sampler, Trainer
 from .types import Batch, Predictions, Report, RunResult, TaskResult
 
-
-# Keep runtime, storage and framework modules out of component-only imports.
-def __getattr__(name):
-    if name in __all__:
-        from . import api
-
-        return getattr(api, name)
-    raise AttributeError(name)
-
-
 __all__ = [
+    "BasePipeline",
     "Batch",
+    "BinaryClassification",
+    "BinaryPipeline",
     "Calibrator",
+    "ColumnGroup",
     "DatasetSource",
     "Estimator",
+    "EvaluationReport",
     "Evaluator",
+    "FitResult",
     "LearnedPostprocessor",
+    "Metric",
+    "MulticlassClassification",
+    "MulticlassPipeline",
+    "Pipeline",
+    "PipelineEvaluator",
     "Postprocessor",
     "Predictions",
     "Preprocessor",
+    "Regression",
+    "RegressionPipeline",
     "Report",
     "RunResult",
+    "Sampler",
     "Task",
     "TaskContext",
     "TaskResult",
+    "Trainer",
+    "compare_runs",
     "components",
+    "db_schema",
+    "db_status",
     "export",
+    "findings",
+    "fold_summary",
     "get_run",
     "inspect_run",
+    "leaderboard",
+    "list_runs",
     "load",
+    "load_pipeline",
     "project",
+    "publish",
     "register",
+    "report",
     "resolve",
     "run",
+    "save_pipeline",
+    "sync",
     "validate",
 ]

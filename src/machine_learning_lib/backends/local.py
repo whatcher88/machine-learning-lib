@@ -1,6 +1,7 @@
 """Plan inside the installed consumer environment and persist only in the parent."""
 
 import json
+import os
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,9 +12,14 @@ from pydantic import TypeAdapter
 
 from ..artifacts import build_wheel, verify_archive
 from ..config import ConfigError, Project
+from ..registry import Registry
+from ..results import ResultStore
+from ..results._ranking import preview
 from ..runtime import default_cache_dir, environment_lock, prepare_environment
+from ..runtime.predictor import _consumer
 from ..types import ResolvedRequest
 from .exchange import read_result
+from .publication import publish_saved, tracker_for
 
 
 def _finish(process, work):
@@ -65,26 +71,43 @@ def dispatch(
     retry_failed=False,
     kind=None,
     source=None,
+    replay=None,
     frame=None,
     cache_dir=None,
     log_to_leaderboard=None,
+    metadata=None,
+    tracker=None,
 ):
     if action not in ("components", "validate", "run"):
         raise ValueError(f"Invalid action {action}")
     if retry_failed and request_id is None:
         raise ValueError("A retry requires a request ID")
-    if log_to_leaderboard is True:
-        raise ValueError("Leaderboard publication requires Milestone 3")
+    metadata = {k: v for k, v in (metadata or {}).items() if v is not None}
+    metadata.setdefault("agent", os.environ.get("ML_AGENT", "local"))
+    if any(not isinstance(v, str) or not v.strip() for v in metadata.values()):
+        raise ConfigError("Run metadata must contain nonempty strings")
+    store = ResultStore(project.results_path, project.marker.project_name)
+    if action == "run":
+        tracker = tracker_for(project, tracker)
     if action != "components" and (task == "evaluate") != (source is not None):
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
-    wheel = build_wheel(
-        project.root,
-        project.registry.package,
-        cache_dir=cache / "wheels",
-        templates_dir=project.templates,
-    )
-    lock = environment_lock(wheel)
+    if replay is not None:
+        wheel = _consumer(source)
+        lock = source.read_bytes("environment.lock")
+    else:
+        extras = project.model_extras(model) if action != "components" else ()
+        if action != "components":
+            for entry in Registry().components("task"):
+                if entry.name == task and entry.options.get("dependency"):
+                    extras = (*extras, entry.options["dependency"])
+        wheel = build_wheel(
+            project.root,
+            project.registry.package,
+            cache_dir=cache / "wheels",
+            templates_dir=project.templates,
+        )
+        lock = environment_lock(wheel, extras=extras)
     python = prepare_environment(lock, wheel, cache_dir=cache)
     with TemporaryDirectory(prefix="ml-task-") as directory:
         work = Path(directory)
@@ -107,29 +130,33 @@ def dispatch(
             "cache_dir": str(cache),
             "frame": frame is not None,
             "wheel": wheel.filename if wheel else None,
-            "no_leaderboard": log_to_leaderboard is False,
+            "log_to_leaderboard": log_to_leaderboard,
+            "metadata": metadata,
             "source_sha256": source.sha256 if source is not None else None,
+            "replay": replay,
         }
         (work / "input.json").write_text(json.dumps(inputs))
         (work / "environment.lock").write_bytes(lock)
         with _worker(python, work) as process:
             if action != "run":
                 _finish(process, work)
-                return json.loads((work / "plan.json").read_text())
+                plan = json.loads((work / "plan.json").read_text())
+                if action == "validate":
+                    preview(store, plan)
+                return plan
             if process.stdout.readline().strip() != "planned":
                 _finish(process, work)
                 raise RuntimeError("Local worker exited before planning")
             payload = (work / "plan.json").read_text()
             plan = json.loads(payload)
             request = TypeAdapter(ResolvedRequest).validate_json(payload, strict=True)
-            from ..results import ResultStore
-
-            store = ResultStore(project.results_path, project.marker.project_name)
             if retry_failed:
                 run_id, acquired = store.reserve(request, plan, retry_failed=True)
             else:
                 run_id, acquired = store.reserve(request, plan)
             if not acquired:
+                if tracker is not None:
+                    publish_saved(project, store, tracker, run_id)
                 return store.get_run(run_id)
             try:
                 process.stdin.write("execute\n")
@@ -140,10 +167,25 @@ def dispatch(
                 if request.task == "train":
                     archive = (work / "model.tar.gz").read_bytes()
                     _check_output(archive, wheel, lock)
-                return store.persist(run_id, request, result, archive=archive, plan=plan)
+                saved = store.persist(
+                    run_id,
+                    request,
+                    result,
+                    archive=archive,
+                    plan=plan,
+                    scoring_fingerprints=tuple(json.loads((work / "evidence.json").read_text())),
+                )
             except BaseException as exc:
                 store.fail(run_id, str(exc))
+                if tracker is not None:
+                    try:
+                        publish_saved(project, store, tracker, run_id)
+                    except Exception as tracking_error:  # noqa: BLE001 - preserve the original fit error
+                        exc.add_note(str(tracking_error))
                 raise
+            if tracker is not None:
+                publish_saved(project, store, tracker, run_id)
+            return saved
 
 
 def _check_output(archive, wheel, lock):

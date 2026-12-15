@@ -2,8 +2,9 @@
 
 import json
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 
-from ..contracts import FittedStage
+from ..contracts import FittedStage, LearnedPostprocessor
 from ..types import (
     ComponentSpec,
     FeatureSchema,
@@ -13,7 +14,9 @@ from ..types import (
     PredictionSchema,
     PreprocessorSpec,
 )
-from .base import PIPELINE_VERSION, BasePipeline
+from .base import PIPELINE_VERSION, Pipeline
+from .compatibility import estimator_path
+from .composition import archive_recipe
 from .factory import components
 
 
@@ -35,7 +38,19 @@ class StageWriter:
         self.writer.write_bytes(f"{self.key}/{name}", data)
 
 
-def _stages(model: BasePipeline):
+@dataclass(frozen=True)
+class _CorrectionWriter:
+    """Bind the corrected pipeline to the exact serialized forecasts and correction."""
+
+    writer: ModelWriter
+    digests: dict[str, str]
+
+    def write_bytes(self, name: str, data: bytes) -> None:
+        self.writer.write_bytes(name, data)
+        self.digests[name] = sha256(data).hexdigest()
+
+
+def _stages(model: Pipeline):
     yield "estimator", model.estimator
     for i, group in enumerate(model.preprocessors):
         for j, step in enumerate(group.steps):
@@ -75,7 +90,7 @@ def _consumer_symbols(identities):
     return symbols
 
 
-def archive_metadata(model: BasePipeline) -> dict:
+def archive_metadata(model: Pipeline) -> dict:
     identities = _identities(model.spec, {k: type(v) for k, v in _stages(model)})
     return {
         "schema": model.schema,
@@ -85,19 +100,23 @@ def archive_metadata(model: BasePipeline) -> dict:
     }
 
 
-def save_pipeline(model: BasePipeline, writer: ModelWriter) -> None:
+def save_pipeline(model: Pipeline, writer: ModelWriter) -> None:
     stages = dict(_stages(model))
     state = {
         "version": PIPELINE_VERSION,
         "problem": model.problem,
         "schema": model.schema,
-        "recipe": asdict(model.spec),
+        "recipe": asdict(archive_recipe(model.spec, model.postprocessors)),
         "components": _identities(model.spec, {k: type(v) for k, v in stages.items()}),
     }
-    model.estimator.save(writer)
+    fitted = writer
+    if any(isinstance(step, LearnedPostprocessor) for step in model.postprocessors):
+        state["correction_digests"] = {}
+        fitted = _CorrectionWriter(writer, state["correction_digests"])
+    model.estimator.save(fitted)
     for key, stage in stages.items():
         if isinstance(stage, FittedStage):
-            stage.save(StageWriter(writer, key))
+            stage.save(StageWriter(fitted, key))
     writer.write_bytes("pipeline.json", json.dumps(state, allow_nan=False).encode())
 
 
@@ -165,8 +184,29 @@ def verify_components(state, spec, classes, reader):
             if original != f"{resolved['module']}.{resolved['qualname']}":
                 raise ValueError(f"Unexpected implementation for {saved['name']}")
     elif identities != state["components"]:
-        raise ValueError("Unexpected implementation or serializer version")
+        saved = state["components"]
+        old = saved.get("estimator", {})
+        path = f"{old.get('module')}.{old.get('qualname')}"
+        migrated = estimator_path(spec.estimator.name, state["problem"], path)
+        module, _, qualname = migrated.rpartition(".")
+        expected = {**old, "module": module, "qualname": qualname}
+        if (
+            old.get("version") != 1
+            or path == migrated
+            or identities != {**saved, "estimator": expected}
+        ):
+            raise ValueError("Unexpected implementation or serializer version")
     manifest = getattr(reader, "manifest", None)
+    # Older custom corrections predate the optional binding. For a verified archive,
+    # reuse its already checked digests instead of reading large model files twice.
+    for name, expected in state.get("correction_digests", {}).items():
+        actual_digest = (
+            manifest["files"][name]["sha256"]
+            if manifest is not None
+            else sha256(reader.read_bytes(name)).hexdigest()
+        )
+        if actual_digest != expected:
+            raise ValueError(f"Correction state digest mismatch: {name}")
     if manifest is not None:
         actual = [
             {k: v for k, v in s.items() if k != "package_sha256"} for s in manifest["components"]
@@ -197,6 +237,8 @@ def restore_schema(model, state):
         ):
             raise ValueError("Archive positive class disagrees with legacy estimator")
         model.estimator.check_schema(model.input_schema, model.output_schema)
+        for step in model.postprocessors:
+            step.bind_output(model.output_schema)
         return
     schema = state["schema"]
     raw, output = schema["inputs"], schema["outputs"]
@@ -221,3 +263,5 @@ def restore_schema(model, state):
     ):
         raise ValueError("Inconsistent pipeline schema")
     model.estimator.check_schema(model.input_schema, model.output_schema)
+    for step in model.postprocessors:
+        step.bind_output(model.output_schema)

@@ -3,7 +3,7 @@
 import ast
 import inspect
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -66,6 +66,8 @@ class Resolution:
     parent_digests: dict[Path, str]
     components: dict[str, Entry]
     leaderboard: Leaderboard | None
+    metric_definitions: dict = field(default_factory=dict)
+    task_logging: bool | None = None
 
     def _body(self, snapshot_digest, membership_digest, package_digest) -> dict:
         body = asdict(self.request)
@@ -85,6 +87,7 @@ class Resolution:
             k: {"kind": e.kind, "name": e.name, "path": e.path} for k, e in self.components.items()
         }
         body["package_digest"] = package_digest
+        body["metric_definitions"] = self.metric_definitions
 
         def defaults(item, path):
             entry = self.components[path + ".name"]
@@ -125,6 +128,8 @@ class Resolution:
         recipe = {k: body[k] for k in ("problem", "dataset", "pipeline", "trainer", "evaluation")}
         policy = {
             "evaluation": body["evaluation"],
+            "metric_definitions": body["metric_definitions"],
+            "tie_break": body["trainer"]["tie_break"],
             "implementations": [
                 e.path for e in self.components.values() if e.kind in ("metric", "evaluator")
             ],
@@ -157,6 +162,11 @@ class Resolution:
         }
         body = self._body(**identities)
         scores = dataset.scoring_data(self.request.options.score_on)
+        if self.request.options.outputs.get("segments"):
+            from ..evaluation import segment_digest, segment_schema, validate_segments
+
+            validate_segments(self.request.segments, segment_schema(scores))
+            body["segment_digest"] = segment_digest(self.request.segments)
         required = sorted(
             {
                 name.removeprefix("context.")
@@ -183,5 +193,8 @@ class Resolution:
             ]
         )
         body["partitions"] = asdict(dataset.manifest)
+        # Evaluation filters run after assignment. Ranking verifies actual scored keys.
+        if self.request.options.score_on == "test" and self.request.dataset.eval_filters:
+            body["scored_keys"] = scores.keys.tolist()
         body["fingerprints"] = fingerprints
         return json.loads(json.dumps(body, default=_json_scalar, allow_nan=False))

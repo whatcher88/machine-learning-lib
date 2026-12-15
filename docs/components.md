@@ -10,9 +10,12 @@ Proposed API for implementers of [the shared ML library](design.md). Start with 
 | `FeatureSchema` | Ordered input names, logical types, generated names, original column mapping, categorical vocabularies | Derived from fit rows and frozen on transform |
 | `FitContext` | Seed, schema, problem, classification metadata when applicable, optional inner stopping batch, requested diagnostics | No shared test labels or future outcome columns |
 | `Predictions` | Row keys plus declared fields such as `score`, `probability`, `label`, `value` and named intermediate outputs | Exactly one output row per input row. Preserve raw and corrected values separately |
+| `FitResult` | Fitted pipeline, sampling and optional tables, selected iteration and duration | Direct fits own separate state. The mapping interface preserves configured trainer diagnostics |
+| `EvaluationReport` | Keyed predictions and a `Report` with metrics and optional segments | One prediction pass supplies the overall population and every slice |
 | `Report` | Scalar map, named tables, counts and undefined reasons | Metric names, inputs, units and directions match declarations |
-| `TaskResult` | Scalar map, tables, diagnostics, selected point and optional fitted pipeline | Carries data in memory. A task cannot create its own leaderboard entry |
-| `RunResult` | Identifiers, status, metrics, artifact descriptors, optional model URI and table accessor | Same result protocol for disk-backed DuckDB and S3 |
+| [`Headline`](experiments.md#shared-summary) | Test metric, value, direction, selected point, aggregation, fit count, sample deviation and optional comparison key | One score per selected point. A local score alone grants no leaderboard eligibility |
+| `TaskResult` | Scalar map, tables, diagnostics, selected point, optional headline and optional fitted pipeline | Carries data in memory. Only `train` publishes a reusable pipeline |
+| `RunResult` | Identifiers, status, metrics, optional headline, artifact descriptors, optional model URI and table accessor | Preserves the selected point and full score precision across the worker, DuckDB and JSON CLI |
 
 The package exports the author-facing base classes at `machine_learning_lib`. Heavy integrations live in optional modules. A disposable project registry is assembled from the selected project's configuration. Importing the core must work without Torch, AWS credentials, W&B or any consumer package.
 
@@ -42,11 +45,11 @@ A decorator attaches an immutable declaration to the original class or function 
 3. Index by kind and declared name. Reject collisions with built-ins and other implementations. Metrics and evaluators share the `evaluation.metrics` lookup, so reject ambiguous names across those two categories too. Show both Python paths in errors. An unknown name should suggest the expected import file.
 4. Keep the validated catalog on the project handle. Resolve fresh instances for each fit. Record selected objects by kind, name, module, qualified symbol and package digest. On reload verify the required prediction components against that manifest. Avoid importing training-only categories during inference.
 
-Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. For example, importing the proposed `machine_learning_lib.pipeline.estimators.torch.TorchEstimator` must work without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
+Loading a category executes its public imports together. Keep network construction and heavy optional imports inside adapter methods. Importing `machine_learning_lib.pipeline.estimators.torch.TorchEstimator` works without PyTorch. Validate that dependency when a Torch estimator is selected. A project exposing two implementations under different Python identifiers must still give each a unique registered name.
 
 ## Pipeline components
 
-The [prediction stages](design.md#what-belongs-in-the-pipeline) live under `machine_learning_lib.pipeline`. Use the project handle so the same registry resolves project and built-in implementations during construction and reload.
+The [prediction stages](design.md#what-belongs-in-the-pipeline) live under `machine_learning_lib.pipeline`. Use [direct composition](python.md) to fit instances in memory. Local components can implement the same contracts without a decorator or project. Use the project handle for managed recipes so the same registry resolves project and built-in implementations during construction and reload.
 
 ```python
 from machine_learning_lib.config import open_project
@@ -58,16 +61,16 @@ request = project.resolve("example.regression")
 dataset = load_dataset(request.dataset)
 model = project.build_pipeline(request)
 trainer = Trainer(request.trainer, registry=project.registry)
-trainer.fit(model, dataset.training_data().train)
+fit = trainer.fit(model, train_data=dataset.training_data().train)
 test = dataset.scoring_data("test")
-predictions = model.predict(test.X, context=test.inference_context)
+predictions = fit.pipeline.predict(test.X, context=test.inference_context)
 ```
 
-The example assumes the fixture package is importable. Project authors export implementations from category packages such as `example_ml.preprocessors`. Import their base classes from `machine_learning_lib`. For low-level tests, `build_pipeline` and `load_pipeline` also accept a registry directly.
+The example assumes the fixture package is importable. Project authors export implementations from category packages such as `example_ml.preprocessors`. Import their base classes from `machine_learning_lib`. For low-level tests, `machine_learning_lib.pipeline.build_pipeline` and `machine_learning_lib.pipeline.load_pipeline` also accept a registry directly. The root `machine_learning_lib.load_pipeline(path, trusted_sha256=...)` reads a [standalone archive](python.md#save-and-reload-a-standalone-file).
 
 **Column transforms.** A `Preprocessor` fits on a feature frame and aligned labels. It returns a keyed frame with identical row order from `transform`. Override `source_columns(inputs)` when generating names. Return a mapping in output order from each generated name to its immediate source. The pipeline composes those mappings back to raw inputs. Override `vocabularies()` for learned categories. The built-in one-hot encoder preserves missing values with an indicator. Unseen values produce all zeros by default or fail with `handle_unknown: error`. Numeric widths are compatible. A change between string, numeric and boolean logical types fails. Native categorical adapters receive training levels, with unseen categories represented as missing.
 
-**State and context.** A `Preprocessor`, `Calibrator` or `LearnedPostprocessor` stores JSON-compatible fitted values in `self.state` or overrides `save(writer)` and `restore(reader)` together. Each instance receives an independent path. Increment its serializer version when the representation changes. Declare `context_fields` on a postprocessor. For learned correction, set `observed_field` to read an observed value from correction context during fitting. By default the fit target is the correction batch label. The estimator receives features alone at prediction time.
+**State and context.** A `Preprocessor`, `Calibrator` or `LearnedPostprocessor` stores JSON-compatible fitted values in `self.state` or overrides `save(writer)` and `restore(reader)` together. Each instance receives an independent path. Increment its serializer version when the representation changes. Declare `context_fields` on a postprocessor. Override `bind_output(schema)` to bind class labels or units when the pipeline fits or reloads, as in [Threshold](../src/machine_learning_lib/pipeline/postprocessors/threshold.py). For learned correction, set `observed_field` to read an observed value from correction context during fitting. By default the fit target is the correction batch label. The estimator receives features alone at prediction time.
 
 **Saving.** Call `model.save(writer)` and pass `**archive_metadata(model)` from `machine_learning_lib.pipeline` to `ArchiveWriter.finish` alongside the retained wheel, component package and runtime lock. Restore through `project.load_pipeline(verified_archive)`. Built-in linear and logistic adapters retain their JSON codecs. The default project sklearn codec requires a trusted, verified archive before loading joblib bytes.
 
@@ -134,6 +137,7 @@ from machine_learning_lib.pipeline.estimators.sklearn import SklearnEstimator
 class SalesForest(SklearnEstimator):
     problem = "binary"
     supports_sample_weight = True
+    importance_method = "impurity_decrease"
 
     def __init__(self, trees: int = 200):
         super().__init__()
@@ -145,7 +149,7 @@ class SalesForest(SklearnEstimator):
         return RandomForestClassifier(n_estimators=self.trees, random_state=context.seed)
 ```
 
-Only the adapter author imports the native dependency. The planned importance extension will map `feature_importances_` to named features and validate its length. An estimator with custom importance semantics can override `feature_importance()`.
+Only the adapter author imports the native dependency. With `importance_method` set, the adapter maps `feature_importances_` to named features and checks the vector length. An estimator with custom importance semantics can override `feature_importance()`.
 
 Export both implementations from the same category. A template selects `forest` or `sales_net` by its decorator name.
 
@@ -155,7 +159,9 @@ from .forest import SalesForest
 from .sales_net import SalesNet
 ```
 
-The library registers its own `tabular_mlp` in the built-in estimator catalog with exactly the same parameter validation and class checks. Both the built-in MLP and [SalesNet](design.md#neural-networks) specialize `TorchEstimator`.
+The built-in `tabular_mlp`, `ft_transformer` and project [SalesNet](design.md#neural-networks) specialize `TorchEstimator`. The adapters declare their parameters and build a network. The networks compose layers from [torch/modules](../src/machine_learning_lib/pipeline/estimators/torch/modules/__init__.py). Import the network or its layers inside `build_network` to keep discovery independent of Torch.
+
+Built-in estimator packages live under [pipeline/estimators](../src/machine_learning_lib/pipeline/estimators/__init__.py). Each family exports its registered classes. A project extending Torch declares `machine-learning-lib[torch]` in the consumer wheel dependencies and uses `@register.estimator("sales_net", dependency="torch")`. See the [packaged example](../tests/models/network_ml/estimators/sales_net.py) and [model guide](models.md).
 
 | Owner | Contract |
 |---|---|
@@ -165,6 +171,12 @@ The library registers its own `tabular_mlp` in the built-in estimator catalog wi
 | Prediction and serialization | Apply the output link once, persist architecture and weights, restore using the registered class and frozen schema |
 
 A hidden width sweep creates new instances of one registered class. A different forward pass gets its own decorated class and category import. Native importance is optional for neural networks. Test the MLP on a CPU with a batch of one, an unknown category and a saved checkpoint reloaded in a fresh process.
+
+### Classifier and regressor selection
+
+Use the estimator name for an explicit implementation. An optional `family` in `@register.estimator` adds a shortcut. For example, the [CatBoost classifier](../src/machine_learning_lib/pipeline/estimators/catboost/classifier.py) supports binary and multiclass targets. Its [regressor](../src/machine_learning_lib/pipeline/estimators/catboost/regressor.py) supports regression. Both declare `family="catboost"`. The catalog rejects overlapping problem sets and collisions with a concrete name.
+
+The resolved plan records the selected class and name. For problem-specific parameter checks, implement the class method `validate_parameters(problem, parameters)`. It runs during recipe resolution, before training or native model creation. The model codec checks the saved layout during reload.
 
 ## Other extension points
 
@@ -181,6 +193,10 @@ A hidden width sweep creates new instances of one registered class. A different 
 | `Evaluator` | `evaluate(batch, predictions) -> Report` plus required fields and named scores | Unique output names, units, segment coverage and missing values |
 | `Trainer` | `fit(pipeline, train, *, calibration=None, correction=None, stopping=None)` | One fitted pipeline plus diagnostics, no evaluation side effects |
 | `Task` | `run(ctx) -> TaskResult` plus declared options and output schema | Split access, result validation, one publication and artifact policy |
+
+The `Evaluator` extension keeps its original signature. Pass instances to [`PipelineEvaluator`](python.md#use-a-local-component) to score a fitted predictor on a batch. A direct trainer fits a private copy of the recipe. A configured trainer receives a fresh pipeline from the task and fits it in place.
+
+To customize fitting, export a `@register.trainer("weighted_fit")` class from the project's `trainers` package. Select it with `trainer.name: weighted_fit` in addition to the usual seed and strategy. It receives the resolved `TrainerSpec` plus `registry` and `diagnostics` keyword arguments. Subclass [Trainer](../src/machine_learning_lib/training/trainer.py) to retain the shared fitting order. Use `fit(self, pipeline, train_data, *, stopping_data=None, calibration_data=None, correction_data=None)`. Registered trainers using the original batch names remain supported. Return the `FitResult` from `super().fit(...)` to use a fresh copy or `super().fit_in_place(...)` to fit the supplied pipeline. The managed task binds the returned predictor for scoring. Older project trainers returning a diagnostics mapping must fit the supplied pipeline in place. Omitting the name selects the built-in trainer. [Task tests](../tests/score/test_train.py) check that frozen evaluation never constructs a trainer.
 
 Custom stateful components follow the same reader/writer contract as the estimator, either directly or through an adapter. Store fitted parameters, class identity, format version and required runtime dependencies. Do not serialize an open connection, tracker, training dataset or temporary path. On reload, resolve project functions and classes from the [bundled consumer wheel](design.md#serving-a-model-with-custom-components) installed in the prepared runtime. Record the Python import path separately from the wheel distribution name, version and SHA-256. Require both the recorded implementation and the matching fitted state. A short name or version alone cannot identify the training code.
 

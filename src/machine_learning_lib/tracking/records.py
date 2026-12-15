@@ -1,0 +1,109 @@
+"""JSON records from persisted attempts. No configuration resolution or ranking here."""
+
+from dataclasses import asdict
+from datetime import UTC
+
+from ..config._identity import _without_credentials
+from ..results import ResultStore
+from ..results._tables import digest
+
+
+def _summary(store, run_id, plan):
+    run = store.get_run(run_id)
+    # The result type does not expose the store's timestamps.
+    with store._connection() as db:
+        started, finished = db.execute(
+            "SELECT timezone('UTC', started_at), timezone('UTC', finished_at) FROM runs WHERE run_id=?",
+            [run_id],
+        ).fetchone()
+    board = plan.get("leaderboard") or {}
+    source = plan.get("source_run_id") or run.diagnostics.get("source_run_id")
+    replay = run.task == "evaluate" and source is not None
+    enabled = plan.get("log_to_leaderboard", board.get("enabled", False))
+    return {
+        "run_id": run_id,
+        "request_id": run.request_id,
+        "project_name": run.project_name,
+        "template": run.template,
+        "task": run.task,
+        "profile": run.profile,
+        "backend": run.backend,
+        "status": run.status,
+        "failure": run.diagnostics.get("failure"),
+        "started_at": started.replace(tzinfo=UTC).isoformat(),
+        "finished_at": finished.replace(tzinfo=UTC).isoformat() if finished else None,
+        "duration_seconds": (finished - started).total_seconds() if finished else None,
+        "source_run_id": source,
+        "agent": plan.get("agent"),
+        "actor": plan.get("actor"),
+        "experiment_label": plan.get("experiment_label"),
+        "leaderboard": board.get("name"),
+        "leaderboard_version": board.get("version"),
+        "log_to_leaderboard": enabled is True
+        and bool(board.get("name"))
+        and not replay,
+        "ranking": run.diagnostics.get("ranking", plan.get("ranking")),
+        "selected_point": run.selected_point,
+        "headline": asdict(run.headline) if run.headline else None,
+        "metrics": dict(run.metrics),
+        "artifacts": {k: asdict(v) for k, v in run.artifacts.items()},
+        "fingerprints": plan.get("fingerprints", {}),
+        "seed": plan.get("trainer", {}).get("seed"),
+        "resources": plan.get("resources"),
+        "resource_usage": run.diagnostics.get("resource_usage"),
+        "cost": run.diagnostics.get("cost"),
+    }
+
+
+def run_summary(store: ResultStore, run_id: str) -> dict:
+    """Describe one attempt without returning its model, tables or partition keys."""
+    return _summary(store, run_id, store.get_plan(run_id))
+
+
+def publication_record(
+    store: ResultStore, run_id: str, *, finding_id: str | None = None
+) -> dict:
+    """Build a provider-neutral snapshot or an independent, noncompeting review."""
+    plan = store.get_plan(run_id)
+    row = _summary(store, run_id, plan)
+    if row["status"] == "running":
+        raise ValueError(f"Run {run_id!r} is still running")
+    if finding_id is not None:
+        reports = {r["finding_id"]: r for r in store.findings(run_id)}
+        finding = reports[finding_id]
+        return {
+            "project_name": store.project_name,
+            "template": row["template"],
+            "task": "report",
+            "run_id": "report-" + digest([store.project_name, run_id, finding_id]),
+            "source_run_id": run_id,
+            "finding_id": finding_id,
+            "finding": _without_credentials(finding),
+            "status": "completed",
+            "log_to_leaderboard": False,
+            "headline": None,
+            "metrics": {},
+            "selected_point": None,
+        }
+
+    # Membership can contain millions of row IDs. Publish its fingerprint only.
+    config = {k: v for k, v in plan.items() if k not in {"partitions", "scored_keys"}}
+    return _without_credentials(
+        {
+            **row,
+            "config": config,
+            "config_sha256": digest(plan),
+            "dataset": plan.get("dataset_tag") or plan.get("snapshot"),
+            "parent_run_id": plan.get("parent_run_id"),
+            "hypothesis": plan.get("hypothesis"),
+            "git_revision": plan.get("git_revision"),
+            "package_versions": plan.get("package_versions"),
+        }
+    )
+
+
+def evidence_selectors(finding: dict) -> dict:
+    """Discard submitted measurements, including any supplied without a selector."""
+    evidence = finding.get("evidence", {})
+    selectors = {k: evidence[k] for k in ("metric", "tables") if k in evidence}
+    return {**finding, "evidence": selectors}

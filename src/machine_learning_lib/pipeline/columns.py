@@ -1,5 +1,6 @@
 """Fit column groups independently and preserve the mapping back to raw inputs."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pandas as pd
@@ -29,11 +30,25 @@ class ColumnGroup:
     columns: tuple[str, ...]
     steps: tuple[Preprocessor, ...]
 
+    def __init__(self, columns: Sequence[str], steps: Sequence[Preprocessor]):
+        if isinstance(columns, str):
+            raise TypeError("Expected a sequence of column names")
+        columns, steps = tuple(columns), tuple(steps)
+        if not all(isinstance(c, str) and c for c in columns):
+            raise TypeError("Expected a sequence of column names")
+        if not all(isinstance(step, Preprocessor) for step in steps):
+            raise TypeError("ColumnGroup steps must be Preprocessor instances")
+        object.__setattr__(self, "columns", columns)
+        object.__setattr__(self, "steps", steps)
+
 
 class ColumnTransformer:
-    def __init__(self, groups: tuple[ColumnGroup, ...], *, categorical: bool):
+    def __init__(
+        self, groups: tuple[ColumnGroup, ...], *, categorical: bool, separate_unknown: bool = False
+    ):
         self.groups = groups
         self.categorical = categorical
+        self.separate_unknown = separate_unknown
         self.schema: FeatureSchema | None = None
 
     def fit_transform(self, X: DataFrame, y: Series) -> DataFrame:
@@ -105,6 +120,9 @@ class ColumnTransformer:
                 else self.schema.vocabularies[name]
             )
             vocabularies[name] = levels
+            if self.separate_unknown:
+                # Embedding adapters distinguish a novel value from a missing one.
+                continue
             values = transformed[name].astype(object)
             transformed[name] = pd.Categorical(values.where(values.isin(levels)), categories=levels)
 

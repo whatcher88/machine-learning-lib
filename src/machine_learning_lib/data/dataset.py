@@ -12,6 +12,7 @@ import pandas as pd
 from ..registry import Registry
 from ..types import Batch, DatasetSpec, TrainingData, validate_numeric_target
 from .expressions import Condition, bind_condition, quote
+from .folds import FoldManifest, plan_folds
 from .partitions import PartitionManifest, plan_partitions
 from .sources import Snapshot, open_snapshot
 
@@ -44,6 +45,24 @@ class Dataset:
         if split not in self.batches:
             raise ValueError(f"Scoring split {split!r} was not loaded")
         return self.batches[split]
+
+
+@dataclass(frozen=True)
+class FoldDataset:
+    folds: tuple[TrainingData, ...]
+    test: Batch
+    manifest: FoldManifest
+    snapshot_digest: str
+
+    @property
+    def membership_digest(self) -> str:
+        membership = [self.manifest.partitions, *(f.partitions for f in self.manifest.folds)]
+        return sha256(json.dumps(membership, sort_keys=True, default=str).encode()).hexdigest()
+
+    def scoring_data(self, split: str) -> Batch:
+        if split != "test":
+            raise ValueError("Each fold owns its validation batch")
+        return self.test
 
 
 def _projection(columns) -> str:
@@ -181,7 +200,7 @@ def _read_rows(
     spec: DatasetSpec,
     rules: dict[str, Condition],
     flags: pd.DataFrame,
-    manifest: PartitionManifest,
+    manifest: PartitionManifest | FoldManifest,
     score_only: str | None,
 ) -> pd.DataFrame:
     needed = _label_columns(spec, rules).copy()
@@ -246,7 +265,7 @@ def _batches(
     spec: DatasetSpec,
     rows: pd.DataFrame,
     rules: dict[str, Condition],
-    manifest: PartitionManifest,
+    manifest: PartitionManifest | FoldManifest,
 ) -> dict[str, Batch]:
     keys = [key for group in manifest.partitions.values() for key in group]
     if spec.label_column is not None:
@@ -307,7 +326,8 @@ def load_dataset(
     calibration_days: int = 0,
     correction_days: int = 0,
     inner_validation_days: int = 0,
-) -> Dataset:
+    cv: Mapping | None = None,
+) -> Dataset | FoldDataset:
     """Read a local snapshot, plan the training pool and freeze its ordered source keys.
 
     For a frame source supply the input DataFrame separately. Project sources and
@@ -317,9 +337,21 @@ def load_dataset(
     columns. Random validation requires the full eligible pool or frozen keys.
     Columns used only by train_filters travel in training context so the trainer
     can select estimator rows after the preprocessor has seen the full fold.
+    With cv, the task defines the folds and shares one frozen test batch.
     """
     if score_only not in (None, "test", "validation"):
         raise ValueError("score_only must be 'test' or 'validation'")
+    if cv is not None:
+        if score_only or replay is not None:
+            raise ValueError("Fold planning cannot replay a single holdout")
+        spec = replace(spec, validation_condition=None)
+        gap_days = max(gap_days, cv.get("gap_days", 0))
+        if (
+            cv["splitter"] == "stratified"
+            and not spec.label_condition
+            and spec.label_kind != "class"
+        ):
+            raise ValueError("Stratified folds require a classification target")
     if spec.outcomes_through is not None:
         declared = date.fromisoformat(spec.outcomes_through)
         outcomes_through = declared if outcomes_through is None else min(declared, outcomes_through)
@@ -330,33 +362,48 @@ def load_dataset(
         rules, normalized = _bind(
             spec, source.schema(), () if score_only else train_filters, score_only
         )
-        flags = _audit(
-            source,
-            spec,
-            rules,
-            stratify=score_only != "test"
+        stratify = (
+            score_only != "test"
             and replay is None
-            and (spec.stratify or spec.split_method == "stratified"),
+            and (spec.stratify or spec.split_method == "stratified")
         )
-        manifest = plan_partitions(
-            flags,
-            split_method=spec.split_method,
-            validation_size=spec.validation_size,
-            split_seed=spec.split_seed,
-            stratify=spec.stratify,
-            replay=replay,
-            score_only=score_only,
-            validation_start=date.fromisoformat(spec.validation_start)
-            if spec.validation_start
+        if cv is not None:
+            stratify = cv["splitter"] == "stratified"
+        flags = _audit(source, spec, rules, stratify=stratify)
+        policy = {
+            "split_seed": spec.split_seed,
+            "test_start": rules["test_period"].lower_bound(spec.time_col)
+            if spec.time_col
             else None,
-            test_start=rules["test_period"].lower_bound(spec.time_col) if spec.time_col else None,
-            horizon_days=spec.horizon_days,
-            gap_days=gap_days,
-            correction_days=correction_days,
-            calibration_days=calibration_days,
-            inner_validation_days=inner_validation_days,
-            outcomes_through=outcomes_through,
-            expressions=normalized,
-        )
+            "horizon_days": spec.horizon_days,
+            "gap_days": gap_days,
+            "correction_days": correction_days,
+            "calibration_days": calibration_days,
+            "inner_validation_days": inner_validation_days,
+            "outcomes_through": outcomes_through,
+            "expressions": normalized,
+        }
+        if cv is not None:
+            manifest = plan_folds(flags, folds=cv["folds"], splitter=cv["splitter"], **policy)
+        else:
+            manifest = plan_partitions(
+                flags,
+                split_method=spec.split_method,
+                validation_size=spec.validation_size,
+                stratify=spec.stratify,
+                replay=replay,
+                score_only=score_only,
+                validation_start=date.fromisoformat(spec.validation_start)
+                if spec.validation_start
+                else None,
+                **policy,
+            )
         rows = _read_rows(source, spec, rules, flags, manifest, score_only)
+    if isinstance(manifest, FoldManifest):
+        test = _batches(spec, rows, rules, manifest)["test"]
+        folds = tuple(
+            Dataset(_batches(spec, rows, rules, fold), fold, source.digest).training_data()
+            for fold in manifest.folds
+        )
+        return FoldDataset(folds, test, manifest, source.digest)
     return Dataset(_batches(spec, rows, rules, manifest), manifest, source.digest)

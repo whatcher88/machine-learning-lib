@@ -25,6 +25,7 @@ jobs:
       - name: Test outside the source checkout
         env:
           PIP_NO_INDEX: "1"
+          ML_TEST_CACHE: ${{ runner.temp }}/ml-test-cache
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: |
@@ -32,3 +33,61 @@ jobs:
           cd "$RUNNER_TEMP"
           ml --help
           python -I -W error -m pytest -q tests
+
+  optional-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [boosting, torch]
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements/py311-*.lock
+      - name: Install model dependencies and build the wheel
+        run: |
+          python -m pip install -r requirements/py311-test.lock
+          if [ "${{ matrix.family }}" = torch ]; then
+            python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements/py311-torch.lock
+          else
+            python -m pip install -r requirements/py311-boosting.lock -r requirements/py311-optuna.lock
+          fi
+          python -m hatchling build -t wheel
+          python -m pip install --no-index --no-deps dist/*.whl
+          python -m pip check
+      - name: Exercise model and worker contracts outside the checkout
+        env:
+          PIP_NO_INDEX: "1"
+          ML_TEST_CACHE: ${{ runner.temp }}/ml-test-cache
+        run: |
+          cp -R tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py \
+            tests/api/test_native.py tests/api/test_native_parity.py tests/experiments tests/api/test_experiments.py
+      - name: Run the Python examples against the installed wheel
+        if: matrix.family == 'boosting'
+        env:
+          PIP_NO_INDEX: "1"
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I -W error - "$GITHUB_WORKSPACE/examples" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          for name in ("pipeline_problems", "compare_models", "train_catboost", "project_component"):
+              path = Path(sys.argv[1]) / f"{name}.ipynb"
+              print(f"Checking {path.name}", flush=True)
+              scope = {"__name__": "__main__"}
+              for cell in json.loads(path.read_text())["cells"]:
+                  if cell["cell_type"] == "code":
+                      source = "".join(cell["source"])
+                      exec(compile(source, f"{path.name}:{cell['id']}", "exec"), scope)
+          PY

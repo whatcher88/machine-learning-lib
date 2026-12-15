@@ -21,6 +21,7 @@ class PartitionManifest:
     split_method: str = "time_based"
     split_seed: int | None = None
     groups: dict[str, tuple] = field(default_factory=dict)
+    windows: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _canonical(value) -> str:
@@ -38,6 +39,8 @@ def _validation(
     replay: Mapping | None,
 ) -> pd.Series:
     """Select only within the eligible pool. Input order is canonical before seeding."""
+    if "fold_validation" in flags:
+        return flags.fold_validation & pool
     if method == "preassigned":
         if "validation" not in flags:
             raise ValueError("Preassigned split requires validation_condition")
@@ -95,6 +98,7 @@ def plan_partitions(
     stratify: bool = False,
     replay: PartitionManifest | Mapping | None = None,
     score_only: str | None = None,
+    pool_only: bool = False,
 ) -> PartitionManifest:
     """Reserve windows backwards and check outcome maturity at every boundary."""
     windows = {
@@ -133,8 +137,9 @@ def plan_partitions(
     observed = flags.get("available")
     if "test" in requested and observed is not None and observed[test].isna().any():
         raise ValueError("Missing outcome availability for test rows")
-    timed = split_method == "time_based" and "validation" in requested
-    if timed and (validation_start is None or days is None):
+    forward = split_method == "time_based" and "validation" in requested
+    timed = forward and not pool_only
+    if forward and (days is None or (timed and validation_start is None)):
         raise ValueError("Time split requires time_col and validation_start")
     if days is None and (any(windows.values()) or horizon_days or gap_days):
         raise ValueError("Day-based fit windows, horizon and gap require time_col")
@@ -147,7 +152,7 @@ def plan_partitions(
             raise ValueError("A test start date is required for validation label maturity")
         if (
             test_start is not None
-            and (timed or any(windows.values()) or embargo)
+            and (forward or any(windows.values()) or embargo)
             and ((days[pool] >= test_start).any() or (timed and validation_start >= test_start))
         ):
             raise ValueError(f"Training pool must precede test start {test_start}")
@@ -193,6 +198,12 @@ def plan_partitions(
     groups = {}
 
     def finish():
+        ranges = {}
+        if days is not None:
+            for role, selected in partitions.items():
+                chosen = days.loc[days.index.isin(selected)]
+                if not chosen.empty:
+                    ranges[role] = {"first": str(chosen.min()), "last": str(chosen.max())}
         result = PartitionManifest(
             partitions=dict(reversed(partitions.items())),
             excluded=keys(excluded),
@@ -203,9 +214,13 @@ def plan_partitions(
             split_method=split_method,
             split_seed=seed,
             groups=groups,
+            windows=ranges,
         )
         if replay is not None:
             expected, actual = replay, asdict(result)
+            if "windows" not in replay:
+                # Older manifests retained the keys without the derived date ranges.
+                actual.pop("windows")
             if score_only:
                 # A frozen evaluation can omit every other partition at its source.
                 expected = replay["partitions"][score_only]
@@ -218,6 +233,15 @@ def plan_partitions(
 
     if score_only == "test":
         return finish()
+    cutoff = (
+        test_start
+        if (forward or gap.days or observed is not None or any(windows.values()))
+        else None
+    )
+    if pool_only:
+        # CV draws validation folds from the mature pool before reserving fit windows.
+        assign("pool", pool, cutoff)
+        return finish()
     if timed:
         validation = pool & (days >= validation_start)
         fit = pool & ~validation
@@ -226,7 +250,6 @@ def plan_partitions(
     else:
         # A random assignment imposes no time order on validation. Honor a
         # chronological test boundary separately when label maturity requires it.
-        cutoff = test_start if (gap.days or observed is not None or any(windows.values())) else None
         usable = mature(pool, cutoff)
         excluded |= pool & ~usable
         if split_method != "preassigned":

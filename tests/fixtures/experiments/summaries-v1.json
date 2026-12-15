@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "reference": {"comparability_key": "units-v1", "metric": "units_mae", "direction": "min"},
+  "runs": [
+    {
+      "run_id": "baseline", "request_id": "demo", "agent": "a", "task": "train",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": "train",
+      "metrics": {"test/units_mae": 1.14},
+      "headline": {
+        "metric": "units_mae", "value": 1.14, "direction": "min", "best_point": "train",
+        "aggregation": "single", "fits": 1, "std": null, "comparability_key": "units-v1"
+      }
+    },
+    {
+      "run_id": "cv", "request_id": "folds", "agent": "b", "task": "cross_validation",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": "all_folds",
+      "metrics": {"validation/units_mae": 1.11, "test/units_mae": 1.15},
+      "headline": {
+        "metric": "units_mae", "value": 1.15, "direction": "min", "best_point": "all_folds",
+        "aggregation": "mean", "fits": 2, "std": 0.04242640687119273, "comparability_key": "units-v1"
+      }
+    },
+    {
+      "run_id": "first-try", "request_id": "search", "agent": "a", "task": "tune",
+      "status": "failed", "log_to_leaderboard": true, "selected_point": null,
+      "metrics": {}, "headline": null
+    },
+    {
+      "run_id": "retry", "request_id": "search", "agent": "a", "task": "tune",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": "trial_7",
+      "metrics": {"validation/units_mae": 1.13, "test/units_mae": 1.15},
+      "headline": {
+        "metric": "units_mae", "value": 1.15, "direction": "min", "best_point": "trial_7",
+        "aggregation": "mean", "fits": 4, "std": 0.041633319989322605, "comparability_key": "units-v1"
+      }
+    },
+    {
+      "run_id": "diagnostic", "request_id": "shift", "agent": "b", "task": "adversarial_validation",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": null,
+      "metrics": {"validation/roc_auc": 0.7}, "headline": null
+    },
+    {
+      "run_id": "partial", "request_id": "missing", "agent": "b", "task": "cross_validation",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": "all_folds",
+      "metrics": {"validation/units_mae": 1.02}, "headline": null
+    },
+    {
+      "run_id": "private", "request_id": "opt-out", "agent": "a", "task": "train",
+      "status": "completed", "log_to_leaderboard": false, "selected_point": "train",
+      "metrics": {"test/units_mae": 1.01},
+      "headline": {
+        "metric": "units_mae", "value": 1.01, "direction": "min", "best_point": "train",
+        "aggregation": "single", "fits": 1, "std": null, "comparability_key": null
+      }
+    },
+    {
+      "run_id": "other", "request_id": "accuracy", "agent": "b", "task": "cross_validation",
+      "status": "completed", "log_to_leaderboard": true, "selected_point": "all_folds",
+      "metrics": {"validation/accuracy": 0.82, "test/accuracy": 0.8},
+      "headline": {
+        "metric": "accuracy", "value": 0.8, "direction": "max", "best_point": "all_folds",
+        "aggregation": "mean", "fits": 2, "std": 0.0848528137423857, "comparability_key": "accuracy-v1"
+      }
+    }
+  ],
+  "evidence": {
+    "cv": {"planned": 2, "test": [1.12, 1.18]},
+    "retry": {
+      "planned": 4,
+      "validation": {"trial_6": [1.17, 1.2, 1.13, 1.14], "trial_7": [1.11, 1.13, 1.12, 1.16]},
+      "test": [1.10, 1.14, 1.16, 1.20]
+    },
+    "partial": {"planned": 2, "test": [0.9]},
+    "other": {"planned": 2, "test": [0.74, 0.86]}
+  },
+  "expected_ranks": {"baseline": 1, "cv": 2, "retry": 2},
+  "excluded": {
+    "first-try": "failed", "diagnostic": "diagnostic", "partial": "incomplete",
+    "private": "opted_out", "other": "incompatible"
+  }
+}

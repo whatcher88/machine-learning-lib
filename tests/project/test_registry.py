@@ -117,7 +117,7 @@ from .units import ExpectedUnits as _Base
 class Other(_Base): pass
 """,
     )
-    assert not project.registry.components("postprocessor")
+    assert all(entry.builtin for entry in project.registry.components("postprocessor"))
 
 
 def test_duplicate_aliases_report_both_paths(project):

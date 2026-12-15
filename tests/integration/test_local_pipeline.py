@@ -57,7 +57,7 @@ def test_resolve_fit_and_restore(packaged_project, example_expected, template, p
     assert not project.results_path.exists()
 
     model = project.build_pipeline(request)
-    Trainer(request.trainer).fit(model, dataset.training_data().train)
+    Trainer(request.trainer).fit_in_place(model, dataset.training_data().train)
     test = dataset.scoring_data(request.options.score_on)
     predictions = model.predict(test.X, context=test.inference_context)
     if problem == "regression":

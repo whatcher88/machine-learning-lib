@@ -7,3 +7,10 @@ tasks:
     score_on: test
     outputs:
       predictions: true
+  cross_validation:
+    folds: 2
+    splitter: forward_time
+    gap_days: 1
+    outputs:
+      predictions: true
+      feature_importance: true

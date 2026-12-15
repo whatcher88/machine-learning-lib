@@ -1,8 +1,18 @@
 # Implementation plan
 
-This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. Milestone 1 is complete for local execution. The [architecture checkpoint](checkpoint.md) records the release evidence and remaining ownership.
+This plan turns [the behavior design](design.md) into a Python package. [Component contracts](components.md) define the boundary between the package and consumer code. The [architecture checkpoint](checkpoint.md) records local release evidence and remaining ownership.
 
-**For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
+| Milestone | Outcome |
+|---|---|
+| [1 · Local execution](#milestone-1--configuration-local-train-and-reload) | Resolve a project recipe, train, evaluate, save and reload a verified pipeline |
+| [2 · Models](#milestone-2--model-families-and-output-correction) | Train several model families, calibrate probabilities, correct forecasts and replay segment reports |
+| [2.5 · Native Python](#milestone-25--native-python-composition) | Compose and evaluate independent model instances and verify parity with managed YAML runs |
+| [3 · Experiments](#milestone-3--search-shared-ranking-and-agents) | Share one fold executor, select by validation, rank comparable results and support agent workflows |
+| [4 · Cloud](#milestone-4--aws-packaging-and-cloud-parity) | Package CPU and GPU images and prove parity between local execution and AWS |
+
+[Consumer migrations](#consumer-migrations) start when each project adopts the library.
+
+For new sessions, check [remaining ownership](checkpoint.md#remaining-ownership-and-acceptance-criteria) and use the [parallel development plan](#parallel-development-plan) for handoffs. The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
 ## First working release
 
@@ -33,7 +43,9 @@ Use the run ID returned by `ml run` in place of `example-001`. See the [quicksta
 | `backends` and `tracking` | Local execution, SageMaker submission, S3 and W&B adapters | Backend, artifact store and tracker interfaces |
 | `api` and `cli` | Public functions, argument binding, errors and JSON rendering | The same application functions |
 
-Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Keep package initialization free of project discovery, SDK connections, environment mutation and dataset reads.
+Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Every `__init__.py` contains only a package docstring, imports and an optional list of public names. Put implementations in named files. The [package checks](../tests/contracts/test_package_layout.py) enforce this convention in both the library and its sample projects.
+
+Use the [shared component review](component-review.md) when planning work from Fortify or PC Factory. Each assignment should identify related source modules in both projects, explain what can be shared, and include a test of the behavior being carried over. Record a reason and scope for any differences. Consumer installation and production parity have separate acceptance tests.
 
 **Python 3.11** is the minimum version. The offline runtime uses POSIX file locks, a compatible interpreter, `venv` and `ensurepip`.
 
@@ -43,21 +55,36 @@ Keep the [prediction stages](design.md#what-belongs-in-the-pipeline) together. T
 
 ```text
 src/machine_learning_lib/pipeline/
-  base.py                       # Shared fit, transform and predict lifecycle
-  binary.py                     # Positive class and two-class target
-  multiclass.py                 # Ordered class axis
-  regression.py                 # Finite numeric target
+  base.py                       # One Pipeline for Python, YAML and archive reload
+  problems.py                   # Target rules, class order, positive class and units
+  binary.py, multiclass.py, regression.py   # Earlier constructor names
   columns.py                    # Fit groups, validate schemas, preserve lineage
-  preprocessors/                # Imputation, standardization and one-hot encoding
-  estimators/sklearn/
-    base.py                     # Native fit, prediction normalization and default codec
-    logistic_regression.py
-    linear_regression.py
-  factory.py                    # Problem selection and project catalog binding
+  preprocessors/                # Imputation, scaling, rare levels and encoding
+  estimators/
+    sklearn/
+      base.py
+      logistic_regression.py
+      linear_regression.py
+      random_forest_classifier.py
+      random_forest_regressor.py
+    catboost/                   # lightgbm/ and xgboost/ use the same layout
+      base.py                   # Native fitting, datasets and serialization
+      classifier.py             # Binary and multiclass objectives
+      regressor.py              # Continuous targets
+    torch/
+      base.py                   # Schema, tensors, checkpoints and prediction
+      _training.py              # Batches, losses, optimizer and stopping
+      mlp.py                    # Registered tabular_mlp adapter
+      ft_transformer.py         # Registered ft_transformer adapter
+      modules/                  # Reusable layers
+      networks/                 # Composed torch.nn.Module classes
+  calibrators/platt.py
+  postprocessors/unit_bias.py
+  factory.py                    # Resolve the problem and stages for the same Pipeline
   state.py                      # Stage state, identities, schemas and legacy reload
 ```
 
-Project calibrators and postprocessors already run through the common pipeline. Add built-in `calibrators/` and `postprocessors/` when their first production implementations land. Each estimator family owns its category exports. The registry collects the decorated exports and enforces name uniqueness. Keep adapter-specific imports outside shared code. Preserve migration tests when changing recorded paths.
+The [registry](../src/machine_learning_lib/registry/catalog.py) collects decorated exports and enforces unique names. For a family shortcut, exactly one concrete adapter must support the selected problem. A resolved recipe records its concrete name and implementation path. The [path compatibility checks](../tests/models/test_previous_paths.py) cover the original booster and forest identities.
 
 ### Execution sequence
 
@@ -143,6 +170,7 @@ The lead tests each ready branch against the latest integration commit before me
 | Milestone | Can proceed together | Shared dependency or final check |
 |---|---|---|
 | 2 · Models | CatBoost adapter, multiclass and regression metrics, synthetic composite predictor | Establish the common estimator round-trip tests before adding the MLP. Freeze the composite predictor’s raw outputs before testing learned correction |
+| 2.5 · Native Python | Object composition, single-fit results, independent scoring and notebooks | Preserve the managed agent workflow and demonstrate equal keyed predictions, metrics and reload on a shared recipe |
 | 3 · Experiments | CV executor, ranking on fixed summaries, W&B adapter and local result queries | Land one fold executor before splitting tuning, curves and feature selection. Publish the summary schema before comparing rankings. Exercise agent workflows once the JSON CLI is stable |
 | 4 · Cloud | Image build, S3 store and SageMaker lifecycle using local test doubles | Agree on request and completion manifests first. Combine the verified image, store, tracker and backend for one explicitly authorized parity job |
 
@@ -230,15 +258,28 @@ Start with one migration for run metadata, scalar metrics, table descriptors, ar
 
 ## Milestone 2 — Model families and output correction
 
+See the [local model guide](models.md) for the runnable interfaces and the [public tests](../tests/api/test_model_reports.py) for the acceptance cases.
+
 1. Expand the tested multiclass and regression contracts with CatBoost, LightGBM, XGBoost, production calibration, per-fit history and feature importance. Pin feature order, target scale, supported weights and positive-class mapping. Add the simple built-in tabular MLP after the common estimator contract passes for the conventional models.
 2. Use a synthetic composite predictor with frozen downstream assets. Check key alignment, routing and prediction parity after reload in both modes.
 3. Fit the optional correction on strictly earlier, fully observed raw forecasts from the same frozen pipeline. Compare global, grouped and uncorrected paths on subsequent validation periods. Use a separate leaderboard version if the correction policy is fixed differently. A new version needs prospective evidence of improvement. Retain the identity path for rollback.
 
 **Exit criteria.** A model can predict without importing training-only evaluators or installing their optional dependencies. Optional correction is reproducible after reload and uses no labels at inference. Changing only a segment report leaves the fitted model and original score intact.
 
+## Milestone 2.5 — Native Python composition
+
+Agents use YAML and structured CLI commands for reproducible experiments. Developers use the [same components directly](python.md) to try a fit, write an extension or compare models in a notebook. Project registration is needed when publishing an extension for discovery and managed execution.
+
+- Let one pipeline accept a problem definition, stage instances and typed column groups. Share preprocessing, fit order and output validation with the project factory. Keep native frameworks optional and Torch networks modular.
+- Return a fitted private copy and per-fit diagnostics from `Trainer.fit` for both constructor styles. Offer explicit `fit_in_place` for an owned recipe. Preserve registered trainers returning diagnostics on the supplied fitted model. Share one score implementation for metric objects, registered scalar functions and business evaluators. Preserve the public `Evaluator` contract.
+- Reuse the verified archive, lock and stage codecs for explicit standalone files. Require independent trust and direct authors of custom inference stages to the managed wheel workflow.
+- Run the [CatBoost notebook](../examples/train_catboost.ipynb), [manual comparison](../examples/compare_models.ipynb) and [custom component handoff](../examples/project_component.ipynb). Compare the CLI and Python fits on identical sessions in the [visits fixture](../tests/fixtures/visits/templates/visits.yaml).
+
+**Exit criteria.** Discover, validate, train, inspect and replay through the CLI. The [parity tests](../tests/api/test_native_parity.py) must reproduce keyed predictions, scores and fitted behavior after reload. Run both installed-wheel suites before starting experiment work. See [the evidence](checkpoint.md#milestone-25-native-python-checks).
+
 ## Milestone 3 — Search, shared ranking and agents
 
-Implement CV before tuning, selection and curves so they can share its fold executor. Build ranking and tracking in parallel against fixed examples of the agreed summary. Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
+The [local walkthrough](experiments.md#compare-the-search-with-training) uses one fold executor for tuning, selection and curves. The [integration checks](checkpoint.md#milestone-3-local-workflows) cover dispatch, queries, ranking and tracking against the [shared summaries](../tests/fixtures/experiments/summaries-v1.json) and real fits. Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
 
 - Freeze the test key, label, score weight and evaluation context digest. Run candidate selection on validation. After selection, report one mean of the selected models’ shared-test metrics. Verify incomplete folds cannot rank. Preserve individual test scores and the sample standard deviation.
 - Add W&B publication behind the tracking interface. Use one tracker writer per attempt. Reconcile failures by ID, preserve disabled leaderboard flags, and keep local and remote standings consistent. Test that a later report links to its source without competing.

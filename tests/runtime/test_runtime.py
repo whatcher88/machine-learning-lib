@@ -61,7 +61,7 @@ def fixture(cache, tmp_path_factory):
         request = project.resolve("example.baseline")
         dataset = load_dataset(request.dataset)
         model = project.build_pipeline(request)
-        Trainer(request.trainer).fit(model, dataset.training_data().train)
+        Trainer(request.trainer).fit_in_place(model, dataset.training_data().train)
         archive = bundle(model, lock, wheel)
         X = dataset.scoring_data("test").X
         expected = model.predict(X).fields
@@ -180,7 +180,7 @@ def test_built_in_and_interrupted_provisioning(
     cache, example_request, example_batches, monkeypatch
 ):
     model = build_pipeline(PipelineSpec(example_request.pipeline.estimator))
-    Trainer(example_request.trainer).fit(model, example_batches["train"])
+    Trainer(example_request.trainer).fit_in_place(model, example_batches["train"])
     X = example_batches["test"].X
     lock = environment_lock()
     archive = bundle(model, lock)

@@ -11,6 +11,12 @@ from .. import register
 from ..types import Batch
 
 
+def _ratio(value: float) -> float:
+    if type(value) not in (int, float) or not 0 < value <= 1:
+        raise ValueError("Expected minority_to_majority in (0, 1]")
+    return value
+
+
 def _counts(batch: Batch) -> pd.Series:
     counts = batch.y.value_counts()
     counts = counts[counts > 0]
@@ -26,7 +32,7 @@ class RandomUnderSampler:
     supports_sample_weight = False
 
     def __init__(self, minority_to_majority: Annotated[float, Field(gt=0, le=1)] = 1.0):
-        self.ratio = minority_to_majority
+        self.ratio = _ratio(minority_to_majority)
 
     def sample(self, batch: Batch, seed: int) -> Batch:
         counts = _counts(batch)
@@ -46,7 +52,7 @@ class RandomOverSampler:
     supports_sample_weight = False
 
     def __init__(self, minority_to_majority: Annotated[float, Field(gt=0, le=1)] = 1.0):
-        self.ratio = minority_to_majority
+        self.ratio = _ratio(minority_to_majority)
 
     def sample(self, batch: Batch, seed: int) -> Batch:
         counts = _counts(batch)

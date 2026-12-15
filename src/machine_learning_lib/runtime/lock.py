@@ -123,7 +123,13 @@ def installed_payload(name: str, *, retained: Path | None = None) -> Payload:
 def _requirements(dist: metadata.Distribution) -> list[str]:
     if canonicalize_name(dist.name) == _LIBRARY and _editable(dist):
         project = _SOURCE.parents[1] / "pyproject.toml"
-        return tomllib.loads(project.read_text(encoding="utf-8"))["project"]["dependencies"]
+        spec = tomllib.loads(project.read_text(encoding="utf-8"))["project"]
+        optional = [
+            f"{item}; extra == '{group}'"
+            for group, items in spec.get("optional-dependencies", {}).items()
+            for item in items
+        ]
+        return [*spec["dependencies"], *optional]
     return dist.requires or []
 
 
@@ -147,8 +153,10 @@ def _host() -> dict:
     }
 
 
-def _dependency_names(wheel: ConsumerWheel | None) -> set[str]:
+def _dependency_names(wheel: ConsumerWheel | None, extras: tuple[str, ...] = ()) -> set[str]:
     pending = [(_LIBRARY, "")]
+    if extras:
+        pending.append((f"{_LIBRARY}[{','.join(extras)}]", ""))
     if wheel is not None:
         pending.extend((req, "") for req in _wheel_requirements(wheel))
     seen = set()
@@ -170,13 +178,17 @@ def _dependency_names(wheel: ConsumerWheel | None) -> set[str]:
     return packages
 
 
-def environment_lock(wheel: ConsumerWheel | None = None) -> bytes:
+def environment_lock(wheel: ConsumerWheel | None = None, *, extras: tuple[str, ...] = ()) -> bytes:
     """Pin the active library, dependency closure and any consumer requirements."""
     packages = {}
-    for name in _dependency_names(wheel):
+    for name in _dependency_names(wheel, extras):
         payload = installed_payload(name)
         packages[name] = {"version": payload.version, "sha256": payload.digest()}
-    lock = _json({**_host(), "packages": packages})
+    if missing := set(extras) - packages.keys():
+        raise ValueError(f"Unknown model dependencies: {sorted(missing)}")
+    lock = _json(
+        {**_host(), "packages": packages, **({"extras": sorted(extras)} if extras else {})}
+    )
     _check_lock(lock, wheel)
     return lock
 
@@ -250,7 +262,10 @@ def assert_runtime(lock: bytes, wheel: ConsumerWheel | None = None) -> None:
     """Read-only verification of a prepared service or the caller's current interpreter."""
     try:
         pins = runtime_pins(lock, wheel)
-        if missing := _dependency_names(wheel) - pins.keys():
+        if (
+            missing := _dependency_names(wheel, tuple(json.loads(lock).get("extras", ())))
+            - pins.keys()
+        ):
             raise ValueError(f"Unpinned runtime dependencies: {sorted(missing)}")
         for name, pin in pins.items():
             matching_payload(name, pin)

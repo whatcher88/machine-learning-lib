@@ -12,7 +12,7 @@ Fortify supplies the execution model. Each project supplies its data semantics, 
 
 ## One experiment
 
-**Every call executes one task.** `ml.run("sales14.trees")` means `ml.run("sales14.trees", task="train")`. Python and the CLI default to `train`. To cross-validate the same model, pass `task="cross_validation"`. The YAML stays the same.
+**Every managed run executes one task.** `ml.run("sales14.trees")` means `ml.run("sales14.trees", task="train")`. Python and the CLI default to `train`. To cross-validate the same model, pass `task="cross_validation"`. The YAML stays the same.
 
 | Question | Where to specify it |
 |---|---|
@@ -190,7 +190,7 @@ leaderboard:
   enabled: true
 pipeline:
   estimator:
-    name: catboost
+    name: catboost_classifier
     parameters:
       iterations: 500
       depth: 8
@@ -377,7 +377,7 @@ if "training_history" in result.artifacts:
 
 ### Loading models locally and from S3
 
-**Every model saved locally lives in `.ml/results.duckdb`.** The archive format is always `model.tar.gz` (a gzip-compressed tar). Local training stores the complete archive in DuckDB and returns a `duckdb://` URI. Cloud training writes the archive to S3. Sync copies those exact bytes into DuckDB for offline use. A standalone file is created only on explicit export, for example `ml export train-017 model`. Loading an existing file or S3 URI directly leaves the local database unchanged.
+**Managed local training stores each model in `.ml/results.duckdb`.** The archive format is always `model.tar.gz` (a gzip-compressed tar). Local training stores the complete archive in DuckDB and returns a `duckdb://` URI. Cloud training writes the archive to S3. Sync copies those exact bytes into DuckDB for offline use. A managed run creates a standalone file on explicit export, for example `ml export train-017 model`. Developers can also [save a direct fit](python.md#save-and-reload-a-standalone-file) without creating a run. Loading an existing file or S3 URI directly leaves the local database unchanged.
 
 Only `train` returns a new `model_uri`. A local run resolves from the selected project’s DuckDB database. A cloud run resolves from S3 with the caller’s AWS access. Both [loading modes](#serving-a-model-with-custom-components) accept the same locations. These examples assume a prepared Python environment and trusted records for the archives.
 
@@ -695,20 +695,20 @@ This extends Fortify’s existing fit-before-sampling behavior by moving the tra
 
 **Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
 
-The problem selects `BinaryPipeline`, `MulticlassPipeline` or `RegressionPipeline`. Their shared `BasePipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
+One `Pipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Compose it with a [problem definition](python.md#choose-a-problem). `BinaryClassification`, `MulticlassClassification` and `Regression` validate targets and define the required estimator output. YAML selects the same definitions through `problem` and `dataset.label`. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
 
 | Stage | Input and output | Current checkpoint |
 |---|---|---|
 | Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
-| Estimator | Transformed features to keyed predictions | Built-in logistic and linear regression, project-defined classifiers including a three-class fixture, raw score fixture |
-| Calibration | Held-out scores and targets to a fitted probability mapping | Custom binary score mapping with separate rows. Production and grouped calibrators belong to Milestone 2 |
-| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered fixed transforms and held-out fitted corrections. Preserve upstream fields |
+| Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP, FT-Transformer and project adapters. See [local models](models.md) |
+| Calibration | Held-out scores and targets to a fitted probability mapping | Global and grouped Platt mappings with group support counts, fallback and retained raw predictions |
+| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered transforms, frozen downstream assets and held-out unit correction. Preserve upstream fields |
 
 Call `predictions = model.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification pipelines also offer `predict_proba`.
 
 The library owns the outer pipeline. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
 
-The trainer controls which rows each stage may fit on. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
+The trainer controls which rows each stage may fit on. Supply `train_data` for fitting and optional `stopping_data` for checkpoint selection. A pipeline with `calibrator=Platt()` learns that one mapping on `calibration_data`. A learned postprocessor fits on a separate `correction_data` batch. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
 
 ### What a training task runs
 
@@ -719,14 +719,7 @@ from machine_learning_lib import Task, TaskContext, TaskResult
 
 class TrainTask(Task):
     def run(self, ctx: TaskContext) -> TaskResult:
-        data = ctx.training_data()
-        pipeline = ctx.new_pipeline()
-        fit = ctx.trainer.fit(
-            pipeline,
-            data.train,
-            calibration=data.calibration,
-            correction=data.correction,
-        )
+        pipeline, fit = ctx.fit(ctx.training_data())
         scored = ctx.scoring_data(ctx.options.score_on)
         predictions = pipeline.predict(scored.X, context=scored.inference_context)
         report = ctx.evaluate(scored, predictions)
@@ -738,8 +731,8 @@ class TrainTask(Task):
         )
 ```
 
-1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The trainer carves any early-stopping data from the remaining fit rows.
-2. `new_pipeline()` constructs unfitted components. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. It returns per-fit diagnostics. The fitted pipeline can now serve predictions.
+1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
+2. `ctx.fit(data)` constructs a fresh pipeline, passes the partitions to the selected trainer and binds the fitted predictor for scoring. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. The context returns the fitted pipeline and diagnostics for this fit.
 3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
 
@@ -747,7 +740,7 @@ class TrainTask(Task):
 
 **Start with one global calibrator.** Inspect predicted probabilities against observed frequencies by dimension on validation data. For example, among rows scored near 0.30, one department might sell 15% of the time and another 45%. If that pattern persists across folds, try separate calibrators by department. A difference in sales volume alone is insufficient evidence.
 
-Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, `gerencia` is already in `dataset.context`.
+Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, include `gerencia` in `dataset.inference_context` for routing and in `dataset.context` for reporting.
 
 ```yaml
 pipeline:
@@ -807,24 +800,25 @@ Use chronological windows for this example. Enforce the label horizon between fi
 
 ## Using Python directly
 
-This example inspects one fit before committing to a tracked experiment. The resolved plan determines which partitions each stage requires. Only prediction-time inputs reach the pipeline.
+Use [project YAML and the JSON CLI](python.md#run-a-managed-experiment) for agent experiments. Project authors supply reusable Python implementations. Agents choose them by name, validate the effective plan, launch a managed task and inspect or replay it by run ID.
+
+For a notebook, pass instances and keyed batches directly. The [visits example](python.md#fit-the-same-catboost-model-directly) defines the data, column groups, sampler and stopping period. A minimal fit on numeric binary batches looks like this.
 
 ```python
 import machine_learning_lib as ml
+from machine_learning_lib.evaluation.metrics import brier_score
+from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
 
-spec = ml.resolve("sales14.trees")
-data = ml.load_dataset(spec, splits=["train", "calibration", "validation"])
-model = ml.build_pipeline(spec.pipeline, problem=spec.problem)
-trainer = ml.Trainer(spec.trainer)
-fit = trainer.fit(model, data.train, calibration=data.calibration)
-
-validation = data.validation
-predictions = model.predict(validation.X, context=validation.inference_context)
-report = ml.evaluate(predictions, validation, spec.evaluation, filters=spec.trainer.filters.eval)
-print(report.scalars["auc_pr"], report.scalars["units_mae"])
+pipeline = ml.Pipeline(
+    problem=ml.BinaryClassification(positive_class=1),
+    estimator=LogisticRegression(),
+)
+fit = ml.Trainer(seed=42).fit(pipeline, train_data=train_data)
+report = ml.PipelineEvaluator([brier_score]).evaluate(fit.pipeline, validation)
+print(report.metrics, report.predictions.fields)
 ```
 
-Here `calibration=` supplies held-out data. The trainer first fits the raw estimator and then scores those rows to learn the probability mapping. For a learned quantity correction, request the additional `correction` split and pass `correction=data.correction`. Both mappings are applied after their respective prediction at serving time. `ml.run` handles these steps from the template.
+The direct caller owns partition selection and outcome maturity. The pipeline checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. `Trainer.fit` returns a fitted copy for both direct options and a resolved policy. Use `fit_in_place` to fit the supplied pipeline explicitly. A managed task owns a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
 
 ## Registering a project and its components
 
@@ -1010,14 +1004,14 @@ trainer:
 
 Lightning puts the loss computation in `LightningModule.training_step` and the optimizer setup in `configure_optimizers`. Its `Trainer` accepts `max_epochs`, and a `LightningDataModule` can build loaders with their batch sizes. Our YAML groups training options together. A Lightning adapter would pass them to the appropriate hooks. [LightningModule](https://lightning.ai/docs/pytorch/stable/core-api/lightning_module), [Trainer](https://lightning.ai/docs/pytorch/stable/core-api/trainer), [LightningDataModule](https://lightning.ai/docs/pytorch/stable/reference/data/datamodule)
 
-The built-in `tabular_mlp` and project networks use the same `TorchEstimator` adapter. The built-in registry supplies `tabular_mlp`. The [estimator category](#how-a-name-becomes-a-class) exports the following class as `sales_net`.
+The built-in `tabular_mlp`, `ft_transformer` and project networks use the same `TorchEstimator` adapter. Each network composes reusable layers in Python. The [estimator category](#how-a-name-becomes-a-class) exports the following class as `sales_net`.
 
 ```python
 # src/pcfactory_ml/estimators/sales_net.py
 from machine_learning_lib import register
 from machine_learning_lib.pipeline.estimators.torch import TorchEstimator
 
-@register.estimator("sales_net")
+@register.estimator("sales_net", dependency="torch")
 class SalesNet(TorchEstimator):
     problem = "binary"
     output = "logits"
@@ -1048,7 +1042,7 @@ pipeline:
 
 The adapter calls `build_network` with the fitted feature schema. The adapter handles batching, seeding, best-checkpoint restoration and conversion of logits to probabilities exactly once. Save the weights, schema, class ordering, architecture parameters and factory version. Mixed data also needs fitted category vocabularies, unknown tokens, embedding sizes and tensor order.
 
-Both repositories contain PyTorch MLP, embedding, transformer and Lightning code. Their `simple_mlp.py` imports an older `src.machine_learning.models` path and uses sigmoid output. Port and test that behavior explicitly before reusing it with a logits loss. A layer-by-layer YAML language can wait until a real model needs it.
+The [component review](component-review.md) records how both projects' embedding, residual, MLP and transformer designs map to reusable layers. The original `simple_mlp.py` uses sigmoid output. An adapter for an existing probability network declares `output = "probability"` and uses binary cross entropy. A logits network leaves the link function to the adapter. [Network tests](../tests/models/test_torch.py) exercise both paths.
 
 ## Segment evaluation
 
@@ -1379,22 +1373,25 @@ The design draws on these local checkouts. Paths are relative to their respectiv
 
 ## Build checklist
 
-The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
+The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover local execution. The [Milestone 2 checks](checkpoint.md#milestone-2-local-checks) cover local CPU models, held-out calibration and correction, and report replay. The [Milestone 2.5 checks](checkpoint.md#milestone-25-native-python-checks) cover the native Python API and parity with managed runs. The [Milestone 3 checks](checkpoint.md#milestone-3-local-workflows) cover search, local standings, result retrieval and offline provider verification. The [ownership map](checkpoint.md#remaining-ownership-and-acceptance-criteria) tracks the remaining milestones. Items spanning several milestones stay open until their end-to-end criteria pass.
 
 - [ ] **Package and API.** Publishable Python package, typed configuration, marker discovery, template inheritance, task selection and resource overrides, project registries, decorators and explicit category imports, validation, shared CLI/Python entry point and optional dependencies for AWS, W&B, boosting and Torch.
 - [ ] **Data.** Existing snapshots, read-only DuckDB, manifest hashing, split policies, filters, samplers, row weights and leakage tests. Check expression parity between readers, including nulls, nested logic and column comparisons. Verify preprocessing sees the full training fold and sampling affects only estimator rows. Prove local and S3 mirrors produce the same partitions.
-- [ ] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
-- [ ] **Models.** Column pipelines, sklearn adapters, CatBoost baseline, calibration, postprocessing and named prediction outputs. Add LightGBM and XGBoost for Fortify comparisons. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
+- [x] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
+- [x] **Local models.** Column pipelines, sklearn adapters, CatBoost, LightGBM, XGBoost, calibration, postprocessing and named prediction outputs. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
+- [x] **Forecast correction.** Compare identity, global and grouped corrections on later validation dates. Load a two-asset synthetic predictor in both modes and reproduce corrected outputs without labels.
 - [x] **Local serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify approved manifests, prediction parity and rollback with two pinned runtime descriptors in the local rehearsal.
 - [ ] **Deployed serving.** Verify the same release gates against real image digests and the deployment service during cloud integration.
-- [ ] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Verify an independent business metric can select the winner. Test named conditions, overlaps, global thresholds, sparse slices, fold aggregation and post-training segment replay.
-- [ ] **Experiment tasks.** Cross-validation, Optuna tuning, learning and validation curves, feature selection, time-based analysis and drift diagnostics. Test fold isolation and summary aggregation. Verify omitted and explicit `train` calls resolve identically, a child missing `profile` fails, and a one-call override leaves subsequent calls unchanged.
+- [x] **Native Python composition.** Train independent model instances, score with metric objects and segments, and reload verified files. Compare with the managed JSON CLI on the [same rows](python.md).
+- [x] **Training and evaluation.** Shared trainer and task results, train/evaluate, binary, multiclass and regression metrics, weighted operating points, segment reports and project evaluators. Test named conditions, overlaps, global thresholds, sparse slices and post-training segment replay.
+- [x] **Selection across folds.** Verify an independent business metric can select the winner. Test segment aggregation across folds, including undefined values and the shared population size.
+- [x] **Experiment tasks.** Cross-validation, Optuna tuning, learning and validation curves, feature selection, time-based analysis and drift diagnostics. Test fold isolation and summary aggregation. Verify omitted and explicit `train` calls resolve identically, a child missing `profile` fails, and a one-call override leaves subsequent calls unchanged.
 - [ ] **Task outputs.** Test model reload and metadata, optional diagnostics on supported and unsupported estimators, and CSV/Parquet round trips. Verify a four-fold run publishes one table and zero models in DuckDB and S3.
 - [x] **Local results.** Implement versioned DuckDB tables, migrations, model chunk storage, scoped sync and explicit exports. Test two runs of one template, duplicate imports, a late finding, failed checksums, concurrent readers and writers, and offline model reload after staging cleanup.
 - [ ] **Leaderboard.** W&B writer and reader, local summaries, comparison keys, versioned objectives, budgets, agent attribution, deterministic ranking, failed-run recovery, versioned findings and audit history. Verify reservations, retries and score integrity across workers. Test one leaderboard across tasks, opt-out precedence, best-point means for both directions, incomplete folds and consistent rankings in DuckDB and W&B.
 - [ ] **Skills.** Install the experiment and results workflows for both clients. Verify agents can find and compare exact IDs using the documented query order. Have each submit a candidate to one fixture leaderboard. Verify concurrent writes, a failed attempt, a tie and an incompatible run.
 - [ ] **AWS.** S3 artifact store, versioned CPU/GPU images, SageMaker job lifecycle, logs, cost limits and reconnect support. Compare the same small seeded task locally and remotely within declared tolerances.
-- [ ] **Neural networks.** Tabular MLP, project estimator classes, checkpoints, device handling and inference parity after reload. Test logits, class ordering and unseen categories.
+- [x] **Neural networks on CPU.** Tabular MLP, project estimator classes, checkpoints, unavailable device handling and inference parity after reload. Test logits, class ordering and unseen categories.
 - [ ] **Adoption.** Legacy config translators, artifact compatibility, small redistributable fixtures, project integration guides and parity tests for both projects.
 
 ### Decisions for review

@@ -54,7 +54,7 @@ def test_grouped_data_and_output_defaults(project):
         ({"trainer": {"calibration_days": 4}}, "calibration window"),
         ({"trainer": {"correction_days": 4}}, "correction window"),
         ({"trainer": {"inner_validation_days": 4}}, "does not support stopping"),
-        ({"tasks": {"train": {"outputs": {"segments": True}}}}, "Milestone 2"),
+        ({"tasks": {"train": {"outputs": {"segments": True}}}}, "evaluation.segments"),
         (
             {
                 "dataset": {
@@ -79,3 +79,53 @@ def test_frozen_evaluation_cannot_request_fit_outputs(project):
     model = _recipe(project, tasks={"evaluate": {"outputs": {"feature_importance": True}}})
     with pytest.raises(ConfigError, match="fit diagnostics"):
         project.resolve(model, task="evaluate")
+
+
+def test_segments_default_on_and_explicit_opt_out(project):
+    model = _recipe(
+        project,
+        evaluation={"segments": {"Visits": {"Repeat": "visits > 1", "Any": "visits > 0"}}},
+        tasks={"evaluate": {"outputs": {"segments": False}}},
+    )
+    trained = project.resolve(model)
+    assert trained.options.outputs["segments"]
+    assert trained.segments["Visits"]["Any"] == "visits > 0"
+    assert not project.resolve(model, task="evaluate").options.outputs["segments"]
+
+
+def test_declared_correction_window_without_learned_stage(project):
+    model = _recipe(
+        project,
+        pipeline={
+            "postprocessors": [{"name": "expected_units", "fit_on": "correction", "window_days": 2}]
+        },
+    )
+    with pytest.raises(ConfigError, match="learned"):
+        project.resolve(model)
+
+
+def test_training_policy_from_yaml(project):
+    model = _recipe(
+        project,
+        trainer={
+            "patience": 3,
+            "max_epochs": 7,
+            "loader": {"batch_size": 12, "shuffle": False},
+            "optimization": {
+                "loss": "bce_with_logits",
+                "optimizer": {"name": "adamw", "lr": 0.005},
+            },
+        },
+    )
+    trainer = project.resolve(model).trainer
+    assert (trainer.patience, trainer.max_epochs, trainer.batch_size, trainer.shuffle) == (
+        3,
+        7,
+        12,
+        False,
+    )
+    assert (trainer.loss, trainer.optimizer, trainer.learning_rate) == (
+        "bce_with_logits",
+        "adamw",
+        0.005,
+    )

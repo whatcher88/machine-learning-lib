@@ -1,0 +1,179 @@
+"""Project-scoped results, standings and reports for Python and the JSON CLI."""
+
+import json
+from dataclasses import asdict
+
+from .. import ranking, tracking
+from ..backends.planning import board_spec
+from ..backends.publication import publish_saved, tracker_for
+from .locations import result_store
+from .projects import _project
+
+
+def db_status(*, project=None):
+    return tracking.db_status(result_store(_project(project)))
+
+
+def db_schema(*, project=None):
+    store = result_store(_project(project))
+    if not store.path.is_file():
+        return {}
+    with store._connection() as db:
+        return dict(
+            db.execute("""
+            SELECT table_name, list(column_name ORDER BY ordinal_position)
+            FROM information_schema.columns
+            WHERE table_catalog=current_database() AND table_schema='main'
+            GROUP BY table_name ORDER BY table_name
+        """).fetchall()
+        )
+
+
+def list_runs(*, project=None, **filters):
+    return tracking.list_runs(result_store(_project(project)), **filters)
+
+
+def fold_summary(run_id, *, project=None):
+    return tracking.fold_summary(result_store(_project(project)), run_id)
+
+
+def compare_runs(baseline_run_id, run_id, *, project=None, segments=False):
+    store = result_store(_project(project))
+    body = tracking.compare_runs(store, baseline_run_id, run_id)
+    if segments:
+        body["segments"] = {}
+        for name in ("baseline", "candidate"):
+            row = body[name]
+            table = None
+            if "segments" in row["artifacts"]:
+                frame = store.read_table(row["run_id"], "segments")
+                table = json.loads(frame.to_json(orient="records", double_precision=15))
+            body["segments"][name] = table
+    return body
+
+
+def leaderboard(
+    name, *, project=None, version=None, task=None, fold_plan=None, source="local", tracker=None
+):
+    """Verify provider copies against local evidence before including remote scores."""
+    if source not in {"local", "wandb"}:
+        raise ValueError("Expected a local or wandb leaderboard")
+    handle = _project(project)
+    store = result_store(handle)
+    if version is None:
+        version = board_spec(handle, name).version
+    with store._connection() as db:
+        board = ranking.standings(db, name, version, task=task, fold_plan=fold_plan)
+        spec = ranking.load_reference(db, name, version).spec
+    config = handle.marker.tracking
+    receipts = {}
+    if source == "wandb" or (config and config.required):
+        provider = tracker_for(handle, tracker)
+        if source == "wandb" and provider is None:
+            raise ValueError("Configure tracking to verify W&B standings")
+        # Release the database before doing any provider I/O. Any new arrivals
+        # during reconciliation are pending until the next verified read.
+        for row in board.entries:
+            if row["status"] == "running":
+                continue
+            key = row["run_id"]
+            receipt = (
+                tracking.reconcile(store, provider, key)
+                if source == "wandb"
+                else tracking.tracking_state(store, key)
+            )
+            receipts[key] = receipt["status"] if receipt else "pending"
+        with store._connection() as db:
+            board = ranking.standings(
+                db, name, version, task=task, fold_plan=fold_plan, confirmations=receipts
+            )
+    body = asdict(board)
+    body.update(
+        source=source,
+        budget=spec.budget.model_dump(),
+        last_sync=tracking.db_status(store)["last_sync"],
+    )
+    for row in body["entries"]:
+        row["tracking_status"] = receipts.get(row["run_id"])
+    return body
+
+
+def findings(run_id=None, *, project=None, name=None, include_failures=False, version=None):
+    handle = _project(project)
+    store = result_store(handle)
+    if bool(name) == bool(run_id):
+        raise ValueError("Select a leaderboard or one run ID")
+    if run_id:
+        return tracking.findings(store, run_id)
+    entries = leaderboard(name, project=handle, version=version)["entries"]
+    return [
+        {
+            "run_id": e["run_id"],
+            "status": e["status"],
+            "failure": store.get_run(e["run_id"]).diagnostics.get("failure"),
+            "findings": tracking.findings(store, e["run_id"]),
+        }
+        for e in entries
+        if e["status"] == "completed" or (include_failures and e["status"] == "failed")
+    ]
+
+
+def report(run_id, finding, *, project=None, tracker=None):
+    handle = _project(project)
+    store = result_store(handle)
+    recorded = tracking.record_finding(store, run_id, finding)
+    provider = tracker_for(handle, tracker)
+    if provider is not None:
+        publish_saved(handle, store, provider, run_id, finding_id=recorded["finding_id"])
+    return recorded
+
+
+def publish(run_id, *, project=None, tracker=None, finding_id=None):
+    """Repeat a publication by immutable attempt ID without submitting a new fit."""
+    handle = _project(project)
+    provider = tracker_for(handle, tracker)
+    if provider is None:
+        raise ValueError("Configure tracking before publishing a run")
+    return publish_saved(handle, result_store(handle), provider, run_id, finding_id=finding_id)
+
+
+def sync(
+    *,
+    project=None,
+    source=None,
+    from_project=None,
+    run_id=None,
+    template=None,
+    task=None,
+    tracker=None,
+):
+    """Import a scoped trusted source or reconcile already local provider records."""
+    handle = _project(project)
+    store = result_store(handle)
+    provider = tracker_for(handle, tracker)
+    if from_project is not None:
+        if source is not None:
+            raise ValueError("Select only one source")
+        from ..tracking.local_source import LocalSource
+
+        source = LocalSource(result_store(_project(from_project)))
+    if source is not None:
+        return tracking.sync_runs(
+            store, source, run_id=run_id, template=template, task=task, tracker=provider
+        )
+    if provider is None:
+        raise ValueError("Select a trusted source project or configure tracking")
+    if bool(run_id) == bool(template) or (run_id and task):
+        raise ValueError("Select one run ID or a template with optional task")
+    ids = [run_id] if run_id else tracking.local_ids(store, template, task)
+    return [
+        {
+            "run_id": key,
+            "tracking": tracking.reconcile(store, provider, key),
+            "reports": [
+                tracking.reconcile(store, provider, key, finding_id=r["finding_id"])
+                for r in store.findings(key)
+            ],
+        }
+        for key in ids
+    ]

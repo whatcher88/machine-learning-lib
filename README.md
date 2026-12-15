@@ -1,6 +1,8 @@
 # machine-learning-lib
 
-Train and evaluate a model from a project recipe, inspect its results in DuckDB, and reload the fitted pipeline with the exact project code used for training. The local release supports mixed feature groups, classification and regression. Projects supply their own components through a Python package.
+**For experiments, start with project YAML and the JSON CLI.** Agents can discover components, edit a recipe, validate its resolved plan, run a task and inspect the recorded results by ID. Project authors implement and [export custom components](docs/components.md#project-registry) once. Agents can select and tune them by name without writing Python.
+
+Developers can also [train the same model in a notebook](docs/python.md) with keyed data and Python objects. Both paths use the same preprocessing, estimators, fit order, metrics and model codecs for binary classification, multiclass classification and regression.
 
 ## Try the local fixture
 
@@ -13,12 +15,24 @@ python -m pip install -r requirements/py311-test.lock
 python -m pip install --no-build-isolation --no-deps .
 export ML_PROJECT="$(mktemp -d)/example"
 cp -R tests/fixtures/example "$ML_PROJECT"
-ml components --kind estimator
-ml validate example.baseline --show-resolved --request-id demo
+ml components --kind estimator --json
+ml validate example.baseline --show-resolved --request-id demo --json
 ml run example.baseline --request-id demo --json
 ```
 
 Setup needs access to the pinned packages or a populated package cache. Training, inspection and reload work offline. The first run prepares a private environment in `~/.cache/machine-learning-lib`. Set `ML_CACHE_DIR` to change that location. Validation prepares the environment and checks the data without reserving a run.
+
+Read the returned `run_id` and substitute it for `RUN_ID`. The project database in DuckDB records the resolved recipe, input and runtime identities, metrics, tables and model. Use a new request ID after a recipe change.
+
+```sh
+ml inspect RUN_ID --json
+ml table RUN_ID predictions --json
+ml run example.baseline --task evaluate --source-run-id RUN_ID --json
+```
+
+The [visits walkthrough](docs/python.md#run-a-managed-experiment) shows how to switch from CatBoost to LightGBM in YAML, inspect both runs and replay the original result.
+
+### Retrieve a managed run from Python
 
 In the same shell, use Python to retrieve the CLI run and evaluate the saved model.
 
@@ -39,23 +53,95 @@ report = project.run("example.baseline", task="evaluate", source=result.run_id)
 assert report.metrics == result.metrics and report.model_uri is None
 ```
 
-A request ID identifies one resolved request. Repeating it returns the same run. Changing the request under that ID fails. Use a new ID for another training run. After a failed fit, pass `retry_failed=True` or `--retry-failed` with the original ID to retry.
+A request ID identifies one resolved request. Repeating it returns the same run. Changing the request under that ID fails. Use a new ID for another training run. After a failed fit, pass `retry_failed=True` or `--retry-failed` with the original request ID. This creates a new run ID and preserves the failed attempt.
 
 Use the printed run ID in place of `RUN_ID` below.
 
 ```sh
-ml inspect RUN_ID --json
-ml run example.baseline --task evaluate --source RUN_ID --json
 ml export RUN_ID predictions --format csv
 ml export RUN_ID model
 ```
 
 The project database holds the model and output tables. Export creates standalone files. Default loading checks the current interpreter and installed wheel without modifying the environment. Isolated loading starts a private worker with the retained wheel. File and S3 loads require a matching trusted project record. The [release rehearsal](tests/releases/test_rehearsal.py) uses a separate approved manifest.
 
+## Cross-validate the same recipe
+
+The [example template](tests/fixtures/example/templates/example.baseline.yaml) declares two forward folds. In the quickstart shell, request a separate run. Use its returned ID for `CV_RUN_ID`.
+
+```sh
+ml validate example.baseline --task cross_validation --show-resolved --json
+ml run example.baseline --task cross_validation --request-id demo-cv --json
+ml table CV_RUN_ID folds --json
+```
+
+Read that run from Python with the same request ID.
+
+```python
+import machine_learning_lib as ml
+
+cv = ml.run("example.baseline", task="cross_validation", request_id="demo-cv")
+print(cv.table("folds"))
+print(cv.headline.metric, cv.headline.value, cv.headline.std)
+```
+
+Each fold fits its own pipeline. Both score the same four test rows. The result reports the mean of the two test scores and their sample standard deviation. Use `train` to produce a loadable model. See [fold planning and results](docs/experiments.md) for the splitters, CatBoost example and table fields.
+
+## Compare experiments on a leaderboard
+
+Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population.
+
+```sh
+ml run example.search --agent baseline --request-id units-train --json
+ml validate example.search --task validation_curves --agent search --request-id units-grid --json
+ml run example.search --task validation_curves --agent search --request-id units-grid --json
+ml leaderboard units --json
+```
+
+Three candidates each fit two folds. Only the validation winner scores the four shared test rows. The [experiment walkthrough](docs/experiments.md#compare-the-search-with-training) shows how to compare the two run IDs, inspect the winning folds, record a finding and recover a pending publication. [Shared agent skills](docs/experiments.md#agent-workflows) use the same YAML and CLI.
+
+## Choose a model
+
+The same pipeline owns preprocessing, estimation, optional calibration and ordered postprocessors for binary classification, multiclass classification and regression. The core install includes logistic regression, linear regression and random forests. For a native booster or neural network, install the matching extra in your training environment before running the project.
+
+```sh
+python -m pip install --no-build-isolation '.[catboost]'
+```
+
+The other extras are `lightgbm`, `xgboost` and `torch`. Use an explicit adapter such as `catboost_classifier` or `catboost_regressor`. The short name `catboost` selects the matching adapter from the recipe's `problem`. Use `ml components --kind estimator --json` to see the class paths and supported problems.
+
+The [model guide](docs/models.md) covers feature handling, stopping metrics, held-out correction, the tabular MLP, FT-Transformer and project-defined networks.
+
+## Work directly in Python
+
+Start with [one pipeline, three questions](examples/pipeline_problems.ipynb) to fit binary, multiclass and regression models with the core installation. The [native Python guide](docs/python.md#choose-a-problem) uses `Pipeline`, `Trainer` and `PipelineEvaluator` without a task or project.
+
+The [single-model notebook](examples/train_catboost.ipynb) trains, scores and reloads a CatBoost classifier. The [manual comparison](examples/compare_models.ipynb) keeps two CatBoost depths and a forest in separate named results. Both notebooks generate synthetic data and use the CatBoost extra.
+
+The [project component notebook](examples/project_component.ipynb) uses just the core wheel. Write and register a postprocessor, change its parameters in YAML, inspect the two managed runs and replay the first one.
+
+## Add a report to a saved run
+
+In the quickstart shell, use the training run ID for `RUN_ID`. Save the following file as `$ML_PROJECT/visits.yaml`.
+
+```yaml
+segments:
+  Visits:
+    low: "visits < 5"
+    high: "visits >= 5"
+```
+
+```sh
+ml run example.baseline --task evaluate --source-run-id RUN_ID --segments-file visits.yaml --json
+ml table REPORT_ID segments --dimension Visits --json
+```
+
+Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linked report using the saved plan, model, project wheel and original snapshot. It checks that the overall score is unchanged. For scoring a different snapshot, use `--source` with the current evaluation recipe.
+
 ## Development
 
-- [Milestone 1 checks and next assignments](docs/checkpoint.md)
+- [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)
 - [Component contracts](docs/components.md)
+- [Shared component review for Fortify and PC Factory](docs/component-review.md)
 - [Implementation plan](docs/implementation.md)

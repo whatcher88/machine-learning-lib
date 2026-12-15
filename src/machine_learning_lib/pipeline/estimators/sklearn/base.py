@@ -4,7 +4,6 @@ from abc import abstractmethod
 from io import BytesIO
 from typing import Self
 
-import numpy as np
 from pandas import DataFrame
 
 from machine_learning_lib.contracts import Estimator
@@ -18,6 +17,8 @@ from machine_learning_lib.types import (
     Predictions,
     PredictionSchema,
 )
+
+from .._tabular import native_importance
 
 
 class SklearnEstimator(Estimator):
@@ -48,8 +49,9 @@ class SklearnEstimator(Estimator):
     def fit(self, batch: Batch, *, context: FitContext) -> Self:
         if self._model is not None:
             raise RuntimeError("Expected a fresh estimator")
-        if context.problem != self.problem or context.stopping is not None:
-            raise ValueError(f"Expected {self.problem} fit without stopping rows")
+        if context.problem not in self.capabilities.problems or context.stopping is not None:
+            raise ValueError("Unsupported problem or stopping rows")
+        self.problem = context.problem
         if not all(isinstance(name, str) for name in batch.X.columns):
             raise ValueError("Expected string feature names")
         if tuple(batch.X) != context.schema.generated_names:
@@ -80,20 +82,11 @@ class SklearnEstimator(Estimator):
             return None
         if self._model is None:
             raise RuntimeError("Estimator is not fitted")
-        names = self._schema.generated_names
-        values = np.asarray(self._model.feature_importances_, dtype=float)
-        if values.shape != (len(names),) or not np.isfinite(values).all():
-            raise ValueError("Expected one finite importance per transformed feature")
-        return DataFrame(
-            {
-                "feature": names,
-                "source_feature": [self._schema.source_columns[name] for name in names],
-                "method": self.importance_method,
-                "scale": "normalized"
-                if self.importance_method == "impurity_decrease"
-                else "native",
-                "value": values,
-            }
+        return native_importance(
+            self._schema,
+            self._model.feature_importances_,
+            self.importance_method,
+            "normalized" if self.importance_method == "impurity_decrease" else "native",
         )
 
     def predict(self, batch: Batch) -> Predictions:
@@ -109,6 +102,8 @@ class SklearnEstimator(Estimator):
         return Predictions(DataFrame(index=batch.keys), matrix[list(self._class_mapping)])
 
     def check_schema(self, inputs: FeatureSchema, outputs: PredictionSchema) -> None:
+        if self.problem != outputs.problem:
+            raise ValueError("Estimator problem disagrees with pipeline schema")
         if tuple(self._model.feature_names_in_) != inputs.generated_names:
             raise ValueError("Estimator features disagree with pipeline schema")
         if self.problem != "regression" and (
@@ -136,7 +131,10 @@ class SklearnEstimator(Estimator):
             raise TypeError("The joblib codec requires a verified archive")
         import joblib
 
-        adapter = joblib.load(BytesIO(reader.read_bytes("estimator.joblib")))
+        return cls._from_joblib(joblib.load(BytesIO(reader.read_bytes("estimator.joblib"))))
+
+    @classmethod
+    def _from_joblib(cls, adapter) -> Self:
         if type(adapter) is not cls:
             raise ValueError("Unexpected estimator implementation")
         return adapter

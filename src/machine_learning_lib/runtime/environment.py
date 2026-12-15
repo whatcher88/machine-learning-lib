@@ -102,10 +102,16 @@ def _pointers(root: Path, packages: list[Path]) -> str:
 def _prepare(staging: Path, roots: list[Path], lock: bytes, wheel: ConsumerWheel | None) -> None:
     venv.EnvBuilder(with_pip=True, symlinks=True).create(staging)
     python = staging / "bin/python"
+    pip = ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-input"]
+    # Python 3.11 seeds its own setuptools before the retained paths. Remove
+    # only that bootstrap copy, before attaching any locked packages.
+    if "setuptools" in json.loads(lock)["packages"] and any(
+        _site(staging).glob("setuptools-*.dist-info")
+    ):
+        _run(python, *pip, "uninstall", "-y", "setuptools")
     # Each root is a retained, locked payload. Never point at the caller's site or source.
     (_site(staging) / "_ml_runtime.pth").write_text(_pointers(staging, roots), encoding="utf-8")
     verify = []
-    pip = ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-input"]
     if wheel:
         # A stable path keeps the origin URL valid after the private environment is published.
         source = staging.parent.parent / "consumer-wheels" / wheel.sha256 / wheel.filename
