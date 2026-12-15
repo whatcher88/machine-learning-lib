@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .. import api
-from . import cloud, experiments
+from . import charts, cloud, experiments
 
 
 def _parser():
@@ -24,12 +24,15 @@ def _parser():
         "inspect",
         "export",
         "table",
+        "chart",
         *experiments.COMMANDS,
     ):
         sub = commands.add_parser(command)
         sub.add_argument("--project", type=Path)
         sub.add_argument("--json", action="store_true", help="Write machine-readable output")
         cloud.arguments(command, sub)
+        if command == "chart":
+            charts.arguments(sub)
         if command in experiments.COMMANDS:
             experiments.arguments(command, sub)
         if command == "components":
@@ -73,6 +76,8 @@ def _parser():
 
 
 def _execute(command, kwargs):
+    if command == "chart":
+        return charts.execute(kwargs)
     if command in ("image", "job", "submit"):
         return cloud.execute(command, kwargs)
     if command in experiments.COMMANDS:

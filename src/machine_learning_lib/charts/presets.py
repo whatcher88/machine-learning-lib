@@ -8,10 +8,11 @@ from .base.core import measures
 
 def _plot(draw, data, options, **defaults):
     ys = measures(options.get("y"), options.get("metric"), options.get("metrics"))
+    if ys and ys != [defaults["y"]]:
+        for key in ("error_y", "references", "y_label", "highlight"):
+            defaults.pop(key, None)
     if ys:
-        defaults.pop("y", None)
-        if ys != ["score"]:
-            defaults.pop("error_y", None)
+        defaults.pop("y")
     if "x" in options and options["x"] != defaults.get("x"):
         defaults.pop("x_label", None)
         defaults.pop("x_format", None)
@@ -26,6 +27,8 @@ def _plot(draw, data, options, **defaults):
         and "split" not in groups
     ):
         raise ValueError("Keep split in color or a facet to separate the series")
+    if defaults.get("color") == "split" and "split" in groups:
+        params.setdefault("style_by", "split")
     return draw(data, **params)
 
 
@@ -121,8 +124,14 @@ def tuning_history(points, *, metric_label="Score", **options):
 
 def cross_validation(folds, *, metric_label="Score", **options):
     means = folds.groupby("split", sort=False).score.mean().dropna()
+    split_panels = "split" in (options.get("facet_row"), options.get("facet_col"))
     refs = [
-        {"value": value, "label": f"{split} mean {value:.4g}", "index": i}
+        {
+            "value": value,
+            "label": f"{split} mean {value:.4g}",
+            "index": i,
+            "panel": split if split_panels else None,
+        }
         for i, (split, value) in enumerate(means.items())
     ]
     return _plot(

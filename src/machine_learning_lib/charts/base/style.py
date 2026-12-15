@@ -148,4 +148,7 @@ def finish(
             tickfont_color=MUTED,
             title_font_size=13,
         )
+    for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
+        if axis.showticklabels is False:
+            axis.title.text = None
     return width

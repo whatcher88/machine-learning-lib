@@ -97,6 +97,7 @@ def create_chart(
     highlight=None,
     hover=(),
     series_options=None,
+    style_by=None,
     references=(),
     order_by=None,
     orientation="vertical",
@@ -154,7 +155,11 @@ def create_chart(
     missing = [c for c in fields if c not in frame]
     if missing:
         raise ValueError(f"Unknown columns {missing}. Available columns: {list(frame)}")
+    if style_by and style_by not in (color, facet_row, facet_col):
+        raise ValueError("style_by must be a color or facet column")
     frame = frame.loc[:, fields].copy()
+    if error_y and frame[error_y].isna().all():
+        error_y = None
     numeric = (
         ys + ([error_y] if error_y else []) + ([x] if chart_type == "histogram" else [])
     )
@@ -224,7 +229,8 @@ def create_chart(
                     [measure] if len(ys) > 1 else []
                 )
                 name = " · ".join(names) if names else measure or "Count"
-                options = (series_options or {}).get(name, {})
+                style_key = _name(part[style_by].iloc[0]) if style_by else name
+                options = (series_options or {}).get(style_key, {})
                 style = mi if color else 0
                 ink = palette(gi if color else mi)
                 common = {

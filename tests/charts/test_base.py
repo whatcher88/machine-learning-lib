@@ -127,3 +127,48 @@ def test_figure_text_and_safe_offline_html(charts):
     assert "Plotly.newPlot" in html and '<script src="https://' not in html
     assert "Second line </script>" not in html
     assert len(html) > 1_000_000
+
+
+def test_multi_measure_boxes_and_all_missing_errors(charts):
+    data = pd.DataFrame(
+        {
+            "group": ["A", "A", "B", "B"],
+            "x": [1, 1, 1, 1],
+            "a": [1, 2, 3, 4],
+            "b": [5, 4, 3, 2],
+        }
+    )
+    boxes = charts.box(data, x="x", color="group", metrics=["a", "b"]).figure.data
+    assert boxes[0].marker.color == boxes[1].marker.color
+    assert boxes[0].fillcolor != boxes[1].fillcolor
+    points = data.iloc[:1].assign(sd=None)
+    single = charts.line(points, x="x", y="a", error_y="sd")
+    assert single.figure.data[0].error_y.array is None
+
+
+def test_facet_roles_keep_shared_scale_and_legend(charts):
+    data = pd.DataFrame(
+        {
+            "row": ["A", "B", "C"],
+            "col": [0, 1, 2],
+            "code": [3, 5, 1],
+            "x": [1, 2, 3],
+            "value": [0, 2, 8],
+        }
+    )
+    for options in ({"facet_col": "col"}, {"facet_row": "row"}):
+        fig = charts.scatter(
+            data, x="x", y="value", color="code", color_order=[1, 3, 5], **options
+        ).figure
+        assert "xaxis3" in fig.layout and "xaxis4" not in fig.layout
+        assert sorted(t.name for t in fig.data if t.showlegend) == ["1", "3", "5"]
+        assert all(
+            axis.title.text in ("", None)
+            for axis in fig.select_xaxes()
+            if axis.showticklabels is False
+        )
+        assert all(
+            axis.title.text in ("", None)
+            for axis in fig.select_yaxes()
+            if axis.showticklabels is False
+        )

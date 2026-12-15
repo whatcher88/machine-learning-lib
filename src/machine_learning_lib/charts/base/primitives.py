@@ -44,7 +44,7 @@ def draw(
         common["hovertemplate"] = (
             "%{x} · %{y}" + details + "<extra>%{fullData.name}</extra>"
         )
-    if error_y:
+    if error_y and part[error_y].notna().any():
         common["error_x" if horizontal else "error_y"] = {
             "type": "data",
             "array": _values(part[error_y]),
@@ -101,7 +101,16 @@ def draw(
             **common,
         )
     else:
-        trace = go.Box(x=xs, y=ys, marker_color=ink, line_width=1.6, **common)
+        rgb = tuple(bytes.fromhex(ink[1:]))
+        opacity = (0.22, 0.64, 0.42, 0.85)[style % 4]
+        trace = go.Box(
+            x=xs,
+            y=ys,
+            marker_color=ink,
+            line_width=1.6,
+            fillcolor=f"rgba({rgb[0]},{rgb[1]},{rgb[2]},{opacity})",
+            **common,
+        )
     fig.add_trace(trace, **slot)
     if highlight:
         chosen = part.loc[part[highlight].eq(True)]

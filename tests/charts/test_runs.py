@@ -328,3 +328,21 @@ def test_preserve_categorical_x_and_aliases():
     assert list(
         charts.learning_curve(f, metrics=["score"]).figure.data[0].error_y.array
     ) == [0.1, 0.2]
+
+
+@render
+def test_split_facets_and_mapped_measures():
+    frame = pd.DataFrame(
+        {
+            "fold": [0, 1, 0, 1],
+            "split": ["Validation", "Validation", "Test", "Test"],
+            "score": [0.1, 0.2, 0.3, 0.4],
+            "other": [1, 2, 3, 4],
+        }
+    )
+    chart = charts.cross_validation(frame, facet_col="split", color=None)
+    assert len(chart.figure.layout.shapes) == 2
+    assert chart.figure.data[1].marker.symbol == "diamond"
+    remapped = charts.cross_validation(frame, y="other")
+    assert not remapped.figure.layout.shapes
+    assert remapped.figure.layout.yaxis.title.text == "other"
