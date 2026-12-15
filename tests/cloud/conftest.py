@@ -53,3 +53,39 @@ def cloud(example_project, monkeypatch, tmp_path):
     }
     marker.write_text(yaml.safe_dump(data))
     return example_project, local, receipt
+
+
+class MemoryObjects:
+    """One immutable revision per key with controllable service failures."""
+
+    def __init__(self):
+        self.data = {}
+        self.written = []
+        self.reads = []
+        self.interrupt = None
+
+    def put(self, key, data):
+        if key.endswith(self.interrupt or "\0"):
+            raise OSError("interrupted upload")
+        if key in self.data:
+            if self.data[key][1] != data:
+                raise ValueError("immutable object conflict")
+        else:
+            self.written.append(key)
+            self.data[key] = (f"v{len(self.written)}", data)
+        return self.data[key][0]
+
+    def get(self, key, revision=None):
+        self.reads.append((key, revision))
+        actual, data = self.data[key]
+        if revision is not None and actual != revision:
+            raise ValueError("unknown object revision")
+        return data
+
+    def keys(self, prefix):
+        return sorted(key for key in self.data if key.startswith(prefix))
+
+
+@pytest.fixture
+def objects():
+    return MemoryObjects()
