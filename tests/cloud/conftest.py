@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 import yaml
@@ -33,24 +34,9 @@ def cloud(example_project, monkeypatch, tmp_path):
     (example_project / "cpu.json").write_text(json.dumps(receipt))
     marker = example_project / "mlproject.yaml"
     data = yaml.safe_load(marker.read_text())
-    data["images"] = {
-        "cpu": {
-            "base": "ml-cpu@sha256:" + "2" * 64,
-            "repository": "example-cpu",
-            "receipt": "cpu.json",
-        }
-    }
-    data["profiles"]["remote"] = {
-        "backend": "sagemaker",
-        "region": "us-east-1",
-        "role_arn": "arn:aws:iam::123456789012:role/ExampleTraining",
-        "s3_prefix": "s3://example-ml/runs",
-        "image": "cpu",
-        "instance_type": "ml.m5.large",
-        "instance_count": 1,
-        "timeout_seconds": 300,
-        "max_concurrent_jobs": 1,
-    }
+    overlay = yaml.safe_load((Path(__file__).parents[1] / "fixtures/sagemaker.yaml").read_text())
+    data["images"] = overlay["images"]
+    data["profiles"].update(overlay["profiles"])
     marker.write_text(yaml.safe_dump(data))
     return example_project, local, receipt
 

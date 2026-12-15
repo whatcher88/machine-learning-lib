@@ -118,3 +118,22 @@ def test_invalid_output_is_never_visible(staged, objects, example_project, fault
     assert result[0]["status"] == "pending"
     assert not ml.list_runs(project=example_project)
     assert ml.db_status(project=example_project)["pending_imports"]
+
+
+def test_worker_transport_preserves_range_and_explicit_integer_indexes(tmp_path):
+    import pandas as pd
+
+    from machine_learning_lib.backends.exchange import read_result, write_result
+    from machine_learning_lib.results._tables import Table
+    from machine_learning_lib.types import TaskResult
+
+    tables = {
+        "range": pd.DataFrame({"a": [1, 2]}, index=pd.RangeIndex(3, 7, 2, name="row")),
+        "keys": pd.DataFrame({"a": [1, 2]}, index=pd.Index([3, 5], name="id")),
+    }
+    write_result(tmp_path, TaskResult({}, tables))
+    restored = read_result(tmp_path)
+    for name, original in tables.items():
+        loaded = restored.tables[name]
+        assert Table.prepare(original).sha256 == Table.prepare(loaded).sha256
+        pd.testing.assert_index_equal(loaded.index, original.index, exact=True)

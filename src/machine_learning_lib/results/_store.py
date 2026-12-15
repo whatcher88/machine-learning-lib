@@ -197,7 +197,12 @@ class ResultStore:
             raise ValueError("Expected a nonempty request ID")
 
     def reserve(
-        self, request: ResolvedRequest, plan: dict, *, retry_failed: bool = False
+        self,
+        request: ResolvedRequest,
+        plan: dict,
+        *,
+        retry_failed: bool = False,
+        assigned_run_id: str | None = None,
     ) -> tuple[str, bool]:
         """Acquire the one execution slot for this request or return its final run."""
         self._check_owner(request)
@@ -211,6 +216,8 @@ class ResultStore:
             retry_of, attempt = None, 1
             if row:
                 previous_id, previous, status, number = row
+                if assigned_run_id is not None and previous_id != assigned_run_id:
+                    raise ValueError("Worker run ID conflicts with this request")
                 if previous != request_hash:
                     raise ValueError("Conflicting body for an existing request ID")
                 if status == "running":
@@ -218,7 +225,11 @@ class ResultStore:
                 if status != "failed" or not retry_failed:
                     return previous_id, False
                 retry_of, attempt = previous_id, number + 1
-            run_id = f"{request.task}-{uuid4().hex}"
+            if assigned_run_id is not None and (request.backend != "sagemaker" or retry_failed):
+                raise ValueError("Only a staged cloud worker can supply a run ID")
+            run_id = (
+                assigned_run_id if assigned_run_id is not None else f"{request.task}-{uuid4().hex}"
+            )
             if "ranking_reference" in plan:
                 from ._ranking import reserve_attempt
 
