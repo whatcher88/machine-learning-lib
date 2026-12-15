@@ -271,18 +271,37 @@ tracking:
 results:
   provider: duckdb
   path: .ml/results.duckdb
+images:
+  cpu:
+    base: machine-learning-lib-cpu:1.0.0
+    repository: pcfactory-ml-cpu
+    receipt: images/cpu.json
+  torch-gpu:
+    base: machine-learning-lib-gpu:1.0.0
+    repository: pcfactory-ml-gpu
+    receipt: images/torch-gpu.json
 profiles:
   local:
     backend: local
     workers: 2
   cpu-small:
     backend: sagemaker
+    region: us-east-1
+    role_arn: arn:aws:iam::123456789012:role/ExampleTraining
+    s3_prefix: s3://example-ml/runs
+    max_concurrent_jobs: 1
+    device: cpu
     instance_type: ml.m5.2xlarge
     instance_count: 1
     image: cpu
     timeout_seconds: 1800
   gpu:
     backend: sagemaker
+    region: us-east-1
+    role_arn: arn:aws:iam::123456789012:role/ExampleTraining
+    s3_prefix: s3://example-ml/runs
+    max_concurrent_jobs: 1
+    device: cuda
     instance_type: ml.g5.xlarge
     instance_count: 1
     image: torch-gpu
@@ -290,6 +309,8 @@ profiles:
 ```
 
 **A profile names a backend and its resources.** The template’s `profile: local` resolves to `profiles.local` here, which uses the local backend with two workers. Both `cpu-small` and `gpu` use SageMaker with different instances, images and timeouts. Switching the profile selects the whole set of resources together.
+
+The identifiers above are examples. Each image receipt contains the resolved ECR digest, the base digest, package versions, runtime and wheel digests, exported components and device. A local profile needs no image. See the [offline preview](cloud.md#try-an-offline-preview) for a working fixture.
 
 `components.package` is the Python import path for this project's [custom components](#registering-a-project-and-its-components). Set it once in the project root. Projects using only built-ins can omit `components`.
 
@@ -1326,6 +1347,8 @@ LIMIT 100;
 Bind `template = sales14.trees` and `task = cross_validation`, then bind `run_id = cv-017` if that is the intended attempt. Both score columns use `MAP(VARCHAR, DOUBLE)`. A missing score is unknown. Never replace it with zero. Use `ml report` for findings so publication and local storage share a finding ID.
 
 ## Running on AWS
+
+The submission and job handle examples below describe the target API. The [Milestone 4 guide](cloud.md) distinguishes the working offline paths from the provider integrations in progress.
 
 Build the shared library into a versioned base image. Install the consumer wheel in the project training image and retain the original wheel file for inclusion in every saved model. The [AWS implementation plan](implementation.md#how-consumer-code-reaches-sagemaker) shows the build inputs and deployment checks.
 

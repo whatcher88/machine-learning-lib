@@ -302,9 +302,11 @@ images:
   cpu:
     base: machine-learning-lib-cpu:1.0.0
     repository: pcfactory-ml-cpu
+    receipt: images/cpu.json
   torch-gpu:
     base: machine-learning-lib-gpu:1.0.0
     repository: pcfactory-ml-gpu
+    receipt: images/torch-gpu.json
 ```
 
 ```dockerfile

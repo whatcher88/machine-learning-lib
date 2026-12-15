@@ -4,6 +4,8 @@
 
 A SageMaker profile can be validated with the JSON CLI and the Python API. The [offline rehearsal](../tests/cloud/test_worker.py) runs the same training and cross-validation code as the local backend in a separate interpreter. It uses a synthetic image receipt, a retained consumer wheel, one Parquet snapshot and an in-memory object store. It needs no AWS credentials.
 
+Cloud validation currently needs a single Parquet file. A profile must include the region, execution role, S3 prefix and concurrency limit shown in the [example configuration](design.md#project-discovery-and-compute-profiles). Update older SageMaker profiles with these fields before opening the project. The image receipt is checked when that profile is selected. Local projects without cloud settings continue to work unchanged.
+
 The rehearsal verifies the request, the installed runtime, the selected rows and the completed results. It does not build a Docker image, test IAM permissions, submit a SageMaker job or publish to W&B. The [remaining integration work](#parallel-assignments) covers those boundaries.
 
 ## Try an offline preview
@@ -55,9 +57,13 @@ The result includes the target in `cloud.image_uri`, the image runtime and consu
 | Boundary | Producer | Consumer and check |
 |---|---|---|
 | [ImageReceipt](../src/machine_learning_lib/backends/cloud/images.py) | Image builder, from a clean interpreter in the pinned image | Validation compares repository, region, device, base digest when pinned, wheel, package versions and consumer exports. The training worker verifies the retained wheel and installed lock. |
-| [TrainingRequest](../src/machine_learning_lib/backends/cloud/request.py) | Submission backend, after allocating a run ID | The worker checks the plan and snapshot digests. The project, request ID and attempt determine a stable provider job name. A reconnect uses the same attempt. |
+| [TrainingRequest](../src/machine_learning_lib/backends/cloud/request.py) | Submission backend, after allocating a run ID | The worker checks the plan and snapshot digests. The project, request ID and attempt determine a stable provider job name. A reconnect uses the same attempt. A new fit after failure needs a new run ID, the next attempt number and the failed run ID in `retry_of`. |
 | [ArtifactStore and Inputs](../src/machine_learning_lib/backends/cloud/objects.py) | A trusted project store with create-once keys and revision reads | The submitter stages the plan and Parquet bytes before the request. A repeated write of identical bytes returns the existing revision. Conflicting bytes must fail. |
 | [Completion and CloudSource](../src/machine_learning_lib/backends/cloud/outputs.py) | The training worker, from a committed run | Sync checks sizes, checksums, owner, table membership and row counts before the DuckDB import. The manifest is published last. Repeated sync reads metadata and any new findings. |
+
+The worker and the importing database preserve the attempt number and parent even when the previous run is on another machine. Where prior history exists it must match. A malformed completion for one run leaves it pending. The reader checks its input plan to exclude unrelated templates and tasks, then continues syncing the remaining runs. If neither record is readable, sync reports the unresolved ID and imports no data for it.
+
+The current request carries the training data and plan. Cloud `evaluate` will also need a verified frozen model. Validation rejects it until that transfer is implemented. Local evaluation remains available.
 
 All object names are relative to the profile’s bucket and prefix. Each attempt uses `projects/PROJECT/runs/RUN_ID/`.
 
@@ -75,13 +81,15 @@ The store must be trusted independently of the file digests. A checksum alone ca
 
 ## Parallel assignments
 
-Start each branch at the same tested `codex/m4-integration` commit. Keep shared contract changes with integration. Each branch can run its tests with local doubles. The shared fixture uses CPU, a single worker and a small Parquet file.
+Start each branch at the same tested `codex/m4-integration` commit. Keep shared contract changes with integration. Each branch can run its tests with local doubles. The shared fixture uses CPU, a single worker and a small Parquet file. The following paths are relative to `src/machine_learning_lib/backends/cloud/`. Each owner adds tests under the corresponding subdirectory of `tests/cloud/` and uses an independent worktree and cache.
 
 | Branch | Owns | First independent proof |
 |---|---|---|
-| `codex/m4-images` | CPU and GPU Dockerfiles, build context, image build and push adapter, image tests | Build offline from pinned wheels. Exclude data and credentials. Emit a receipt from inside the image and reject a missing category, stale wheel or wrong target. |
-| `codex/m4-s3` | S3 implementation of ArtifactStore, discovery and versioned findings, storage tests | Reuse [the object tests](../tests/cloud/test_objects.py). Prove conditional replay, pinned revision reads, pagination, missing objects, interrupted uploads and late findings. |
-| `codex/m4-sagemaker` | SageMaker API adapter, durable handles, lifecycle tests | Reconcile by job name before submitting, preserve IDs on disconnect, enforce timeout and concurrency, expose logs and recover failures and cancellation. |
+| `codex/m4-images` | `build/` and the top-level `docker/` directory for CPU and GPU images, build context and push adapter | Build offline from pinned wheels. Exclude data and credentials. Emit a receipt from inside the image and reject a missing category, stale wheel or wrong target. |
+| `codex/m4-s3` | `s3/` for the S3 implementation of `ArtifactStore`, discovery and versioned findings | Reuse [the object tests](../tests/cloud/test_objects.py). Prove conditional replay, pinned revision reads, pagination, missing objects, interrupted uploads and late findings. |
+| `codex/m4-sagemaker` | `sagemaker/` for the SageMaker API adapter and durable handles | Reconcile by job name before submitting, preserve IDs on disconnect, enforce timeout and concurrency, expose logs and recover failures and cancellation. |
+
+Run `python -I -W error -m pytest -q tests/contracts tests/cloud` against the installed wheel and copied tests. Return the branch, base and handoff commit, verification output and any shared interface needed by the adapter. Keep the synthetic overlay free of credentials. Use a local double for every provider operation in this stage.
 
 Integration owns configuration, public API, CLI, the shared worker and store contracts, optional dependencies, CI and the end-to-end rehearsal. Wire the adapters into `ml image`, `ml.submit`, `ml.run_handle` and scoped cloud sync. Verify provider access and tracking before dispatch. Test the container’s W&B publication and retry without a second fit. The existing competition budget supports local execution only. Use an explicit opt-out for cloud experiments on a local board.
 
