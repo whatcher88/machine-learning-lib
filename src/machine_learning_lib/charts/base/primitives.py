@@ -1,5 +1,8 @@
 """Plotly trace construction. All panel and legend decisions belong to the base."""
 
+from itertools import pairwise
+
+import numpy as np
 import pandas as pd
 
 from .style import label
@@ -9,6 +12,29 @@ def _values(values):
     return [
         label(v) if isinstance(v, str) else None if pd.isna(v) else v for v in values
     ]
+
+
+def _histogram(part, x, y, statistic, edges):
+    # Explicit bins give the HTML and image the same inclusive final edge.
+    rows = part.dropna(subset=[y]) if y else part
+    values = rows[x].to_numpy(dtype=float)
+    weights = rows[y].to_numpy(dtype=float) if y else None
+    totals, _ = np.histogram(values, bins=edges, weights=weights)
+    if statistic == "mean":
+        counts, _ = np.histogram(values, bins=edges)
+        totals = np.divide(
+            totals, counts, out=np.full(len(counts), np.nan), where=counts > 0
+        )
+    intervals = [f"[{a:g}, {b:g})" for a, b in pairwise(edges)]
+    intervals[-1] = intervals[-1][:-1] + "]"
+    return {
+        "x": (edges[:-1] + np.diff(edges) / 2).tolist(),
+        "y": _values(totals),
+        "width": np.diff(edges).tolist(),
+        "text": intervals,
+        "textposition": "none",
+        "hovertemplate": "%{text} · %{y}<extra>%{fullData.name}</extra>",
+    }
 
 
 def draw(
@@ -34,8 +60,9 @@ def draw(
 ):
     from plotly import graph_objects as go
 
-    xs = _values(part[x])
-    ys = _values(part[y]) if y else None
+    if kind != "histogram":
+        xs = _values(part[x])
+        ys = _values(part[y]) if y else None
     if hover:
         common["customdata"] = list(zip(*(_values(part[k]) for k in hover)))
         details = "".join(
@@ -52,13 +79,11 @@ def draw(
             "width": 5,
         }
     if kind in ("line", "scatter"):
-        mode = (
-            "markers"
-            if kind == "scatter" or len(xs) == 1
-            else "lines+markers"
-            if markers
-            else "lines"
-        )
+        measured = part[y].notna()
+        if kind == "scatter" or measured.sum() <= 1:
+            mode = "markers"
+        else:
+            mode = "lines+markers" if markers or not measured.all() else "lines"
         marker = {
             "color": ink,
             "size": 8,
@@ -90,11 +115,8 @@ def draw(
             **common,
         )
     elif kind == "histogram":
-        trace = go.Histogram(
-            x=xs,
-            y=ys,
-            xbins=xbins,
-            histfunc={None: "count", "mean": "avg", "sum": "sum"}[statistic],
+        trace = go.Bar(
+            **_histogram(part, x, y, statistic, xbins),
             marker_color=ink,
             opacity=0.76,
             marker_pattern_shape=["", "/", "x", "."][style % 4],
@@ -113,7 +135,7 @@ def draw(
         )
     fig.add_trace(trace, **slot)
     if highlight:
-        chosen = part.loc[part[highlight].eq(True)]
+        chosen = part.loc[part[highlight].eq(True) & part[y].notna()]
         if not chosen.empty:
             hx, hy = _values(chosen[x]), _values(chosen[y])
             fig.add_trace(

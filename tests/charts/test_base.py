@@ -97,8 +97,9 @@ def test_eda_distributions_and_ranked_bars(charts):
         {"name": ["A", "B", "A", "B"], "value": [0, 3, 1, 4], "rank": [2, 1, 1, 2]}
     )
     hist = charts.histogram(data, x="value", color="name", bins=4).figure
-    assert hist.data[0].xbins == hist.data[1].xbins
-    assert hist.data[0].xbins.size == 1
+    assert list(hist.data[0].x) == list(hist.data[1].x)
+    assert list(hist.data[0].width) == [1] * 4
+    assert [sum(t.y) for t in hist.data] == [2, 2]
     assert list(charts.box(data, x="name", y="value").figure.data[0].y) == [0, 3, 1, 4]
     bars = charts.bar(
         data.iloc[:2], x="name", y="value", order_by="rank", orientation="horizontal"
@@ -172,3 +173,60 @@ def test_facet_roles_keep_shared_scale_and_legend(charts):
             for axis in fig.select_yaxes()
             if axis.showticklabels is False
         )
+
+
+@pytest.mark.parametrize(
+    "statistic,expected",
+    [(None, [1, 1, 1, 3]), ("sum", [5, 4, 3, 6]), ("mean", [5, 4, 3, 2])],
+)
+def test_histogram_includes_maxima(charts, statistic, expected):
+    frame = pd.DataFrame({"amount": [0, 1, 2, 3, 4, 4], "units": [5, 4, 3, 2, 1, 3]})
+    result = charts.histogram(
+        frame, x="amount", bins=4, y="units" if statistic else None, statistic=statistic
+    )
+    trace = result.figure.data[0]
+    assert list(trace.y) == expected
+    assert list(trace.x) == [0.5, 1.5, 2.5, 3.5]
+    assert trace.text[-1] == "[3, 4]"
+
+
+def test_sparse_facet_axes(charts):
+    data = pd.DataFrame(
+        {
+            "x": [1, 2, 3],
+            "y": [5, 10, 15],
+            "row": ["A", "B", "C"],
+            "col": ["a", "b", "c"],
+        }
+    )
+    result = charts.scatter(data, x="x", y="y", facet_row="row", facet_col="col")
+    for suffix in ("", "5", "9"):
+        for key in ("xaxis", "yaxis"):
+            axis = result.figure.layout[key + suffix]
+            assert axis.showticklabels is not False
+            assert axis.title.text == key[0]
+
+
+def test_horizontal_facets_share_the_value_scale(charts):
+    data = pd.DataFrame(
+        {
+            "feature": ["a", "b", "a", "b"],
+            "rank": [1, 2, 2, 1],
+            "value": [3.0, 2.0, 0.1, 0.5],
+            "fold": [0, 0, 1, 1],
+        }
+    )
+    figure = charts.feature_importance(data).figure
+    assert figure.layout.xaxis2.matches == "x"
+    assert figure.layout.yaxis2.matches is None
+    assert list(figure.data[1].y) == ["b", "a"]
+    separate = charts.feature_importance(data, shared_yaxis=False)
+    assert separate.figure.layout.xaxis2.matches is None
+
+
+def test_isolated_line_observations_stay_visible(charts):
+    data = pd.DataFrame({"x": [1, 2, 3, 4, 5], "y": [None, 0.1, None, 0.3, 0.4]})
+    trace = charts.line(data, x="x", y="y").figure.data[0]
+    assert "markers" in trace.mode and list(trace.y) == [None, 0.1, None, 0.3, 0.4]
+    only = charts.line(data.iloc[:3], x="x", y="y").figure.data[0]
+    assert only.mode == "markers"

@@ -33,11 +33,11 @@
 
 **Interfaces:** `create_chart(data, chart_type, *, x, y=None, metric=None, metrics=None, **options) -> ChartResult`. Expose line, bar, scatter, histogram and box. Return figure, plotted data, metadata, warnings, show and output methods.
 
-- [ ] Write `test_grid_and_legend` asserting nine panels, 36 series and four legend labels, and `test_aliases` asserting identical traces without mutating metric/value columns. Check sparse grids, invalid combinations, grouping, histogram edges, box samples, titles and escaping.
-- [ ] Run `python -m pytest tests/charts/test_base.py` and confirm missing chart API.
-- [ ] Normalize roles and panel ordering once. Render primitive traces and shared layout, then implement `to_html()`, `to_png()`, `to_json()` and `show()` with lazy imports.
-- [ ] Run the same tests and confirm they pass. Inspect real images at final integration.
-- [ ] Commit the base and its tests.
+- [x] Write `test_grid_and_legend` asserting nine panels, 36 series and four legend labels, and `test_aliases` asserting identical traces without mutating metric/value columns. Check sparse grids, invalid combinations, grouping, histogram edges, box samples, titles and escaping.
+- [x] Run `python -m pytest tests/charts/test_base.py` and confirm missing chart API.
+- [x] Normalize roles and panel ordering once. Render primitive traces and shared layout, then implement `to_html()`, `to_png()`, `to_json()` and `show()` with lazy imports.
+- [x] Run the same tests and confirm they pass. Inspect real images at final integration.
+- [x] Commit the base and its tests.
 
 ### Task 2: Presets, data preparation and discovery
 
@@ -45,11 +45,11 @@
 
 **Interfaces:** Presets consume prepared frames and call the standard primitives. `ml.chart(run_id, name=None, *, project=None, **options) -> ChartResult` and `ml.list_charts(run_id, *, project=None) -> dict` share a catalog.
 
-- [ ] Add `test_learning_curve` for the 75% and 100% walkthrough, validation means 0.359866 and 0.363880 and test 0.479132 only at 100%. Cover point filtering, trial direction and ties, all task defaults, unsafe segment labels and missing outputs.
-- [ ] Run `python -m pytest tests/charts/test_runs.py` and confirm the missing application entry points.
-- [ ] Resolve descriptors and saved policy, validate evidence, prepare only needed columns and send them through the presets. Keep discovery independent of plotting packages.
-- [ ] Re-run the tests and compare selected points against saved evidence.
-- [ ] Commit the catalog, run readers, preset functions and tests.
+- [x] Add `test_learning_curve` for the 75% and 100% walkthrough, validation means 0.359866 and 0.363880 and test 0.479132 only at 100%. Cover point filtering, trial direction and ties, all task defaults, unsafe segment labels and missing outputs.
+- [x] Run `python -m pytest tests/charts/test_runs.py` and confirm the missing application entry points.
+- [x] Resolve descriptors and saved policy, validate evidence, prepare only needed columns and send them through the presets. Keep discovery independent of plotting packages.
+- [x] Re-run the tests and compare selected points against saved evidence.
+- [x] Commit the catalog, run readers, preset functions and tests.
 
 ### Task 3: Agent CLI, local files and end-to-end verification
 
@@ -57,8 +57,8 @@
 
 **Interfaces:** `ml chart [RUN_ID] [NAME] --json`, `--list`, `table --table NAME`, `--data FILE`, `--format png|html` with both by default. Return absolute file paths and warnings.
 
-- [ ] Add tests for local CSV and Parquet mappings, discovery, structured failures, missing image backend, independent exports and read-only run rendering.
-- [ ] Run `python -m pytest tests/charts/test_cli.py` and confirm the command is missing.
-- [ ] Wire argparse to the public implementation, publish files atomically, document usage and exercise the optional dependencies in CI.
-- [ ] Verify `python -W error -m pytest tests/charts`, the installed wheel and regression suite. Run all nine synthetic tasks outside the checkout, export both formats, inspect representative PNGs and verify self-contained HTML with no external script dependency.
-- [ ] Commit integration and verify the branch diff against `origin/main`.
+- [x] Add tests for local CSV and Parquet mappings, discovery, structured failures, missing image backend, independent exports and read-only run rendering.
+- [x] Run `python -m pytest tests/charts/test_cli.py` and confirm the command is missing.
+- [x] Wire argparse to the public implementation, publish files atomically, document usage and exercise the optional dependencies in CI.
+- [x] Verify `python -W error -m pytest tests/charts`, the installed wheel and regression suite. Run all nine synthetic tasks outside the checkout, export both formats, inspect representative PNGs and verify self-contained HTML with no external script dependency.
+- [x] Commit integration and verify the branch diff against `origin/main`.

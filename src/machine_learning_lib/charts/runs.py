@@ -109,9 +109,14 @@ def _candidates(source, name, metric, data, folds):
             )
     if name in ("learning_curve", "time_learning_curve"):
         at = f"{value:.0%}" if x == "fraction" else f"{value} days"
-        note = f"The ring marks the reporting point at {at}."
+        selection = f"reporting point at {at}"
     else:
-        note = f"The ring marks the selected {x.replace('_', ' ')} ({value}) for {source.objective}."
+        setting = presets.parameter_label(value)
+        selection = f"selected {x.replace('_', ' ')} ({setting}) for {source.objective}"
+    if pd.isna(selected[f"validation/{metric}"].iloc[0]):
+        note = f"The {selection} has no validation score for {metric}."
+    else:
+        note = f"The ring marks the {selection}."
     if data.sd.notna().any():
         note += " Whiskers show ±1 fold SD."
     return pd.concat(parts, ignore_index=True), note

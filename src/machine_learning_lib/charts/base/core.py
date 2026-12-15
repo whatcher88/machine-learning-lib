@@ -62,10 +62,8 @@ def _name(value):
 def _bins(values, count):
     if not isinstance(count, int) or not 1 <= count <= 1000:
         raise ValueError("bins must be between 1 and 1000")
-    low, high = float(values.min()), float(values.max())
-    if low == high:
-        low, high = low - 0.5, high + 0.5
-    return {"start": low, "end": high, "size": (high - low) / count}
+    # All panels share the same edges. NumPy includes the maximum in the last bin.
+    return np.histogram_bin_edges(values.to_numpy(dtype=float), bins=count)
 
 
 def create_chart(
@@ -133,6 +131,10 @@ def create_chart(
 
     ys = measures(y, metric, metrics)
     if chart_type == "histogram":
+        if hover:
+            raise ValueError(
+                "Histograms display bin ranges instead of row-level hover fields"
+            )
         if (ys and statistic not in ("sum", "mean")) or (
             not ys and statistic is not None
         ):
@@ -191,7 +193,9 @@ def create_chart(
         rows=len(rows),
         cols=len(cols),
         shared_yaxes="all" if shared_yaxis and not horizontal else False,
-        shared_xaxes="columns" if not horizontal else False,
+        shared_xaxes="columns"
+        if not horizontal
+        else ("all" if shared_yaxis else False),
         horizontal_spacing=0.18 / len(cols),
         vertical_spacing=0.28 / len(rows),
         column_titles=[label(_name(v)) for v in cols] if facet_col else None,
@@ -204,11 +208,14 @@ def create_chart(
             if frame[key].isna().any():
                 frame[key] = frame[key].astype(float)
     legend = set()
+    leftmost, bottommost = {}, {}
     for (ri, rv), (ci, cv) in product(enumerate(rows, 1), enumerate(cols, 1)):
         panel = _subset(_subset(frame, facet_row, rv), facet_col, cv)
         if panel.empty:
             continue
         slot = {"row": ri, "col": ci}
+        leftmost.setdefault(ri, ci)
+        bottommost[ci] = ri
         for gi, group in enumerate(groups):
             part = _subset(panel, color, group)
             if part.empty:
@@ -272,6 +279,12 @@ def create_chart(
                 annotation_bgcolor="rgba(255,255,255,0.93)",
                 **slot,
             )
+    # Plotly normally hides ticks along shared axes even when the outside
+    # panel is empty and therefore has no rendered axis of its own.
+    for row, col in leftmost.items():
+        fig.update_yaxes(showticklabels=True, row=row, col=col)
+    for col, row in bottommost.items():
+        fig.update_xaxes(showticklabels=True, row=row, col=col)
     measure_label = ys[0] if len(ys) == 1 else "Value" if ys else "Count"
     width = finish(
         fig,

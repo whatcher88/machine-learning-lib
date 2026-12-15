@@ -346,3 +346,36 @@ def test_split_facets_and_mapped_measures():
     remapped = charts.cross_validation(frame, y="other")
     assert not remapped.figure.layout.shapes
     assert remapped.figure.layout.yaxis.title.text == "other"
+
+
+@render
+def test_null_parameter_is_a_measured_setting(save):
+    curve = (
+        candidates()
+        .drop(columns="fraction")
+        .assign(parameter="max_depth", value=[None, 5])
+    )
+    project = save(
+        "validation_curves",
+        {"curve": curve, "folds": folds()},
+        selected="p1",
+        scores={"test/units_mae": 0.4},
+    )
+    fig = ml.chart("saved", project=project).figure
+    assert fig.layout.xaxis.type == "category"
+    assert fig.data[0].mode == "markers"
+    assert list(fig.data[0].x) == ["(null)", "5"]
+    assert list(fig.data[-1].x) == ["(null)"]
+    assert "(null)" in fig.layout.annotations[-1].text
+    assert "nan" not in fig.layout.annotations[-1].text
+
+
+@render
+def test_unmeasured_selected_metric_keeps_recorded_point(save):
+    curve = candidates().assign(**{"validation/optional": [None, 0.1]})
+    project = save("learning_curves", {"curve": curve, "folds": folds()}, selected="p1")
+    result = ml.chart("saved", project=project, metric="optional")
+    caption = result.figure.layout.annotations[-1].text
+    assert "100%" in caption and "no validation score" in caption
+    assert "ring" not in caption and result.metadata["selected_point"] == "p1"
+    assert all(t.name != "Selected" for t in result.figure.data)

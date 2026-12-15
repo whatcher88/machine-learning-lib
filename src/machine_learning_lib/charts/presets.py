@@ -82,7 +82,18 @@ def time_learning_curve(points, *, metric_label="Score", **options):
     )
 
 
+def parameter_label(value):
+    if pd.isna(value):
+        return "(null)"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def validation_curve(points, *, metric_label="Score", **options):
+    # A null hyperparameter (e.g. unlimited depth) is a valid setting.
+    if points.value.isna().any():
+        points = points.assign(value=points.value.map(parameter_label))
     label = points.parameter.iloc[0] if "parameter" in points else "Parameter value"
     categorical = not pd.api.types.is_numeric_dtype(
         points.value
