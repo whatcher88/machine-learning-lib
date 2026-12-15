@@ -8,11 +8,19 @@ from ..contracts import TaskContext
 from ..types import TaskResult
 
 
+def predict_batch(predictor, batch, features=None):
+    """Subset predictor inputs while preserving the complete batch for evaluation."""
+    inputs = batch.X
+    if features is not None and tuple(inputs) != features:
+        inputs = inputs.loc[:, list(features)]
+    return predictor.predict(inputs, context=batch.inference_context)
+
+
 def score_fit(
-    ctx: TaskContext, predictor, batch, *, point_id: str, fold: int = 0, fit=None
+    ctx: TaskContext, predictor, batch, *, point_id: str, fold: int = 0, fit=None, features=None
 ) -> TaskResult:
     split = ctx.options.score_on
-    predictions = predictor.predict(batch.X, context=batch.inference_context)
+    predictions = predict_batch(predictor, batch, features)
     report = ctx.evaluate(batch, predictions)
     metrics = {f"{split}/{key}": score for key, score in report.scalars.items()}
     tables = dict(report.tables)
