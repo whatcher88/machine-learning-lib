@@ -22,6 +22,9 @@ charts.line(
     color="channel",
     facet_col="region",
     facet_row="category",
+    title="Monthly sales by region",
+    subtitle="Actual and forecast sales by product category and channel",
+    caption="Solid lines show actual sales. Dashed lines show forecasts.",
 )
 ```
 
@@ -38,6 +41,33 @@ charts.line(
 | `facet_row` | `"category"` | Each distinct category gets a row of panels. |
 
 When supplying measures, use one of `y`, `metric` or `metrics` per call. Resolve the aliases to `y` before merging preset defaults. Pass a single name for one measure or an ordered list for several. Reject conflicting arguments, empty lists, duplicate names, unknown columns and nonnumeric measures. An existing DataFrame column named `metric` or `value` remains available, including in training history. Use private names for any columns needed while reshaping. Leave the caller's DataFrame unchanged.
+
+### Title, subtitle and caption
+
+Every base chart and ML preset accepts three optional plain-text parameters. The base places each once per figure, even when the figure contains a grid of panels.
+
+| Python | CLI | Placement and purpose |
+|---|---|---|
+| `title` | `--title` | The main heading above the chart. Name the subject or comparison. |
+| `subtitle` | `--subtitle` | A smaller line below the title. Give context such as the population, date range, metric or evaluation split. |
+| `caption` | `--caption` | A note below the plot, axis labels and legend. Explain the source, methodology or an exception that affects interpretation. |
+
+For example, the walkthrough's learning curve could read as follows.
+
+```text
+Prediction error by training size
+Mean absolute error in units across two validation folds
+
+              [ Learning curve ]
+              [ Shared legend ]
+
+Whiskers show one standard deviation across folds.
+Only the 100% training fraction was scored on the test set.
+```
+
+Base charts leave omitted fields blank. Presets may supply defaults from the recorded evidence. A caller can replace each field independently or pass an empty string to suppress its default. Keep facet labels local to their panels. Keep any automatic run attribution separate from the caption so a custom note preserves the source.
+
+The shared theme sets text size, spacing and alignment. Escape markup, preserve explicit line breaks and wrap long text to the figure width. Reserve space only for visible text. The same content must remain readable in the exported PNG and interactive HTML without hovering, clipping or overlapping the axes, legend or facet labels.
 
 ### What appears in the legend
 
@@ -128,6 +158,7 @@ from .. import base
 def learning_curve(
     points, *, metric_label, x="fraction", y="score",
     color="split", facet_col=None, facet_row=None,
+    title="Learning curve", subtitle=None, caption=None,
 ):
     return base.line(
         points,
@@ -139,7 +170,9 @@ def learning_curve(
         x_label="Training size" if x == "fraction" else x,
         x_format="percent" if x == "fraction" else "number",
         y_label=metric_label,
-        title="Learning curve",
+        title=title,
+        subtitle=subtitle,
+        caption=caption,
         markers=True,
         error_y="sd" if y == "score" else None,
         highlight="reported",
@@ -174,6 +207,7 @@ A second example shows how a different preset uses the same framework.
 def feature_importance(
     rows, *, x="feature", y="value", color=None,
     facet_col="fold", facet_row=None,
+    title="Feature importance", subtitle=None, caption=None,
 ):
     return base.bar(
         rows,
@@ -184,7 +218,9 @@ def feature_importance(
         facet_row=facet_row,
         orientation="horizontal",
         order_by="rank",
-        title="Feature importance",
+        title=title,
+        subtitle=subtitle,
+        caption=caption,
     )
 ```
 
@@ -234,7 +270,10 @@ The following commands are proposed. Use the same project selection and JSON con
 ```sh
 ml chart RUN_ID --json
 ml chart RUN_ID --list --json
-ml chart RUN_ID learning_curve --metric units_mae --json
+ml chart RUN_ID learning_curve --metric units_mae \
+  --title "Prediction error by training size" \
+  --subtitle "Mean absolute error in units across two validation folds" \
+  --caption "Only the 100% training fraction was scored on the test set." --json
 ml chart RUN_ID cross_validation --json
 ml chart RUN_ID tuning_history --json
 ```
@@ -281,16 +320,19 @@ For EDA before training, the proposed `--data` option takes a local CSV or Parqu
 ```sh
 ml chart --data monthly.csv --kind line --x month \
   --y actual --y forecast --color channel \
-  --facet-col region --facet-row category --json
+  --facet-col region --facet-row category \
+  --title "Monthly sales by region" \
+  --subtitle "Actual and forecast sales by product category and channel" \
+  --caption "Solid lines show actual sales. Dashed lines show forecasts." --json
 ```
 
-The generic CLI spells the measure as a repeatable `--y`. Use `--color`, `--facet-col` and `--facet-row` for the same groupings as Python. On a named run chart, `--metric units_mae` first selects the saved scoring metric. The preset maps it to the prepared score column. The agent can rely on the preset defaults and only request supported grouping overrides.
+The three text flags work on named charts, saved tables and local files. The generic CLI spells the measure as a repeatable `--y`. Use `--color`, `--facet-col` and `--facet-row` for the same groupings as Python. On a named run chart, `--metric units_mae` first selects the saved scoring metric. The preset maps it to the prepared score column. The agent can rely on the preset defaults and only request supported grouping overrides.
 
 Both generic paths bind exact columns from one input. Use the same validation and styling as the presets. Keep existing user columns named `metric` or `value` intact. Report ambiguous mappings with the available columns and a suggestion such as adding `--color fold`. No arbitrary code, SQL, implicit aggregation, cross-table joins or raw Plotly arguments. Read only explicitly requested fields for local files where the format permits. Local EDA needs no project or training run. Write to a fresh directory under `exports/charts/` in the working directory and omit run-specific metadata.
 
 ## Presentation and delivery
 
-Use a shared theme with readable units, a short title, metric direction when meaningful, consistent precision and a compact source line containing template, run ID and fold count where applicable. For ML presets, use circles for validation, diamonds for test and a ring or direct label for the selected point. Set these roles through standard series options and keep the palette in the base. Reserve color consistently across charts. Keep essential labels, selection and scale visible in the PNG. Hover adds detail in HTML. Use gaps and warnings for missing optional values. Reject missing required evidence or inconsistent selection.
+Use a shared theme with readable units, metric direction when meaningful, consistent precision and a compact source line containing template, run ID and fold count where applicable. For ML presets, use circles for validation, diamonds for test and a ring or direct label for the selected point. Set these roles through standard series options and keep the palette in the base. Reserve color consistently across charts. Keep essential labels, selection and scale visible in the PNG. Hover adds detail in HTML. Use gaps and warnings for missing optional values. Reject missing required evidence or inconsistent selection.
 
 Offer an optional `charts` extra with Plotly and Kaleido. Keep Chrome external and load the image backend only for PNG requests. Bundle Plotly.js in [self-contained HTML](https://plotly.com/python-api-reference/generated/plotly.io.to_html.html) for offline use. Escape project-provided labels. Include only plotted fields and intended hover details. Never embed the full plan, source dataset or unrelated prediction fields. Treat exported files as local project data.
 
@@ -311,6 +353,7 @@ The selected approach is **one Plotly renderer with PNG and interactive HTML**. 
 
 ## Acceptance checks
 
+- Check title, subtitle and caption independently and together on a single panel and a faceted grid. Verify preset overrides, omission, empty strings, multiline text and escaping. Inspect PNG and narrow HTML output for one heading block, one caption below the legend and no clipped text or unused space.
 - Build line, bar and scatter charts from a plain DataFrame without a project or run. Verify shared styling, valid options, numeric ordering, categories, single observations and rejection of bad column mappings.
 - Check `y`, `metric` and `metrics` equivalence, conflicting arguments and existing columns with those names. Confirm the input frame is unchanged. Verify that repeated CLI `--y` flags produce the same ordered measures as the Python list.
 - For three regions and three categories, verify 1 × 1, 1 × 3, 3 × 1 and 3 × 3 layouts. With two channels and two measures in every cell, expect four distinct legend entries and 36 series across nine panels. Remove one group combination and verify a blank cell, identical colors, stable ordering and shared legend toggling. Test repeated x across facets separately from an ambiguous duplicate inside one series.
