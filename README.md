@@ -4,6 +4,53 @@
 
 Developers can also [train the same model in a notebook](docs/python.md) with keyed data and Python objects. Both paths use the same preprocessing, estimators, fit order, metrics and model codecs for binary classification, multiclass classification and regression.
 
+## Install and import
+
+### Use the library in another repository
+
+While the API is evolving, install directly from GitHub. Use a Python 3.11 virtual environment on Linux or macOS with Git available. From your own repository, run the following to try the latest `main`.
+
+```sh
+python -m pip install "machine-learning-lib @ git+https://github.com/whatcher88/machine-learning-lib.git@main"
+ml --help
+```
+
+Use underscores in the Python import.
+
+```python
+import machine_learning_lib as ml
+
+trainer = ml.Trainer(seed=42)
+```
+
+### Pin a revision for your team
+
+**Pin a full commit SHA in your dependency file** so new installations use the same library code as your tests. The examples below use the [revision verified on SageMaker](https://github.com/whatcher88/machine-learning-lib/commit/8886d05ed91cbebed848cc085588bd424799749e). Choose the format your repository already uses.
+
+For `requirements.txt`, add this line and run `python -m pip install -r requirements.txt`.
+
+```text
+machine-learning-lib @ git+https://github.com/whatcher88/machine-learning-lib.git@8886d05ed91cbebed848cc085588bd424799749e
+```
+
+For `pyproject.toml`, add the requirement to the existing `[project].dependencies` array and run `python -m pip install .` from your project root.
+
+```toml
+[project]
+dependencies = [
+    "machine-learning-lib @ git+https://github.com/whatcher88/machine-learning-lib.git@8886d05ed91cbebed848cc085588bd424799749e",
+]
+```
+
+If your project builds with Hatchling, enable Git dependencies in the same file before installing.
+
+```toml
+[tool.hatch.metadata]
+allow-direct-references = true
+```
+
+For optional dependencies, change the name before the first `@` to `machine-learning-lib[aws,catboost]` or the [extras](pyproject.toml) you need. To adopt a newer revision, update the SHA, refresh your dependency lock if you use one, and test in a fresh environment. Development commits can share the same package version.
+
 ## Try the local fixture
 
 Use Python 3.11 on a POSIX system with `venv` and `ensurepip`. From the checkout root, install the pinned dependencies and copy the synthetic project to a writable directory.
@@ -143,7 +190,16 @@ Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linke
 
 ## Development
 
-- [Milestone 4 offline cloud preview and parallel assignments](docs/cloud.md)
+From a checkout, `python -m pip install .` installs the current code. To build a wheel and source archive for another environment, run the following from the repository root in a clean build environment.
+
+```sh
+python -m pip install "hatchling>=1.27"
+python -m hatchling build
+python -m pip install dist/machine_learning_lib-*.whl
+python -m pip check
+```
+
+- [Milestone 4 cloud workflow and verification](docs/cloud.md)
 - [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)

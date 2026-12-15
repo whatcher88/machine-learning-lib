@@ -294,7 +294,7 @@ The [local walkthrough](experiments.md#compare-the-search-with-training) uses on
 
 ## Milestone 4 — AWS packaging and cloud parity
 
-The [cloud workflow](cloud.md) covers the installed CLI, Python API and offline rehearsal. The live parity check remains open.
+**Complete for CPU training.** The [cloud workflow](cloud.md) covers the installed CLI and Python API. See the [Milestone 4 record](checkpoint.md#milestone-4-cpu-parity) for the live SageMaker comparison, repeated sync and independent recovery checks.
 
 ### How consumer code reaches SageMaker
 

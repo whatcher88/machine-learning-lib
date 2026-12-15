@@ -16,16 +16,17 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements/py311-*.lock
-      - name: Install locked test dependencies and the application wheel
+      - name: Build both distributions and install the wheel
         run: |
           python -m pip install -r requirements/py311-test.lock
-          python -m hatchling build -t wheel
-          python -m pip install --no-index --no-deps dist/*.whl
+          python -m hatchling build
+          python -m pip install --no-index dist/*.whl
           python -m pip check
       - name: Test outside the source checkout
         env:
           PIP_NO_INDEX: "1"
           ML_TEST_CACHE: ${{ runner.temp }}/ml-test-cache
+          ML_TEST_CLOUD_EXPORT: ${{ runner.temp }}/versions.json
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: |
@@ -34,12 +35,64 @@ jobs:
           ml --help
           python -I -W error -m pytest -q tests
 
+      - name: Upload installable distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+      - name: Transfer the synthetic object store without the training database
+        uses: actions/upload-artifact@v7
+        with:
+          name: synthetic-cloud-run
+          path: ${{ runner.temp }}/versions.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Check AWS SDK requests with offline clients
         run: |
           python -m pip install -r requirements/py311-aws.lock
           python -m pip check
           cd "$RUNNER_TEMP"
           PIP_NO_INDEX=1 python -I -W error -m pytest -q tests/cloud/sagemaker/test_sdk.py
+
+  fresh-runner-recovery:
+    needs: installed-wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements/py311-test.lock
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-distributions
+          path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: synthetic-cloud-run
+          path: ${{ runner.temp }}/mirror
+      - name: Install test dependencies
+        run: python -m pip install -r requirements/py311-test.lock
+      - name: Rebuild from source, sync twice and reload offline
+        env:
+          PIP_NO_INDEX: "1"
+          ML_TEST_CLOUD_IMPORT: ${{ runner.temp }}/mirror/versions.json
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          cp -R tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          python -m pip wheel --no-build-isolation --no-deps dist/*.tar.gz -w rebuilt
+          cmp dist/*.whl rebuilt/*.whl
+          python -m pip install rebuilt/*.whl
+          python -m pip check
+          ml --help
+          python -I -W error -m pytest -v tests/cloud/s3/test_workflow.py::test_recover_on_clean_runner
 
   optional-models:
     runs-on: ubuntu-latest

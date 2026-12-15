@@ -172,7 +172,22 @@ With the [AWS dependency overlay](../requirements/py311-aws.lock), `python -I -B
 
 The [public workflow test](../tests/cloud/s3/test_workflow.py) used injected service clients and an isolated interpreter. It covered a lost create response, cancellation, retry lineage, read-only previews, training, restart after a tracking failure, sync from a fresh project and isolated model reload. The [parity script](../examples/cloud_parity.py) reproduced local test units MAE `0.46751955031445863` and matched all four keyed predictions from the offline worker. A separate generated rehearsal project failed cloud validation as expected before a verified image receipt existed.
 
-The [live parity check](cloud.md#prepare-a-live-parity-check) remains open. These checks published no image, wrote no AWS objects, submitted no training jobs and made no live W&B publications. A real Linux image build, authorized deployment of test resources and recovery on a second host remain to be verified.
+## Milestone 4 CPU parity
+
+On December 15, 2026, the [merged implementation](https://github.com/whatcher88/machine-learning-lib/commit/8886d05ed91cbebed848cc085588bd424799749e) passed the [CPU rehearsal](cloud.md#prepare-a-live-parity-check). The fixture was `example.baseline` with seed 42, a synthetic Parquet snapshot and the example consumer wheel. The build used Linux amd64, Python 3.11.18 and the CPU training entry point.
+
+| Check | Evidence |
+|---|---|
+| Docker | Local base and consumer builds succeeded. Restarting the launcher reused the completion with zero new writes. |
+| Managed training | A single `ml.m5.large` in `us-east-1` completed on the first attempt. The limit was 300 seconds and SageMaker reported 53 billable seconds. |
+| Parity | Local and managed test units MAE both measured `0.46751955031445863`. Both prediction fields matched on all four test keys. The largest absolute difference was `2.22e-16`, within the `1e-12` tolerance. |
+| Recovery | The live result imported into a fresh DuckDB database. Reload in a Linux container on the same Mac with networking disabled and an empty cache preserved all 14 input keys. |
+| Idempotence | Replaying the verified object copies into another empty database returned `imported` then `refreshed`. Both passes retained one run, two artifacts, one model chunk and four prediction rows. |
+| Tracking and cleanup | The submitting host published five synthetic metrics to W&B and verified them through the SDK. Cleanup removed the temporary execution role, ECR repository, bucket and object versions. |
+
+The separate [fresh-runner CI job](../.github/workflows/offline-local.yml) uses a synthetic versioned object store produced by the [container test](../tests/cloud/s3/test_workflow.py). The second runner rebuilds the wheel from its source distribution, compares the bytes, installs it and imports the run twice. It clears the object store before inspecting the local result and reloading the model. Only the generated fixture crosses runners. No live AWS objects, credentials, training database or runtime cache are transferred.
+
+The live model archive SHA-256 was `e2d5c5fa075970764739f5bf1a93179b68b4d58a85f0df9f6aa9095aeeb26e93`. The tested ECR manifest digest was `sha256:3cd718cf5b20afe4c57bf18408af7fab09b4758d57de14c605301be97c98a167`. GPU execution, W&B credentials inside a training container and production serving are outside this CPU verification.
 
 ## Remaining ownership and acceptance criteria
 
@@ -180,6 +195,6 @@ Use the [design checklist](design.md#build-checklist) for cross-milestone gates.
 
 | Area | Remaining check |
 |---|---|
-| [Clients and tracking](design.md#agent-skills) | Exercise discovery and submission in the two actual clients. Check live W&B readback in an authorized project. Local automation uses CLI processes and an offline provider. |
-| [Cloud execution](design.md#running-on-aws) | Milestone 4 covers remote discovery, S3 artifacts, CPU and GPU images, SageMaker logs, reconnect and cost limits. Prove local and remote parity in a separately authorized job. |
+| [Clients and tracking](design.md#agent-skills) | Exercise discovery and submission in the two actual clients. The CPU run verified W&B metric readback. Cross-client ranking and publication from inside SageMaker remain separate checks. |
+| [Cloud extensions](design.md#running-on-aws) | Verify the CUDA recipe on a GPU host before claiming hardware parity. Production serving still needs its deployment and rollback checks. |
 | [Adoption](design.md#project-adoption) | Start Fortify and PC Factory translators, original artifact compatibility and project-specific parity when each consumer begins migration. |
