@@ -1,0 +1,8 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY wheelhouse/ /opt/wheelhouse/
+COPY target.json requirements.lock /opt/ml-image/
+RUN --mount=type=bind,target=/mnt/context python -I -m pip --isolated install --no-index --no-deps --no-cache-dir --no-compile \
+    --only-binary=:all: --force-reinstall --require-hashes -r /opt/ml-image/requirements.lock \
+    && python -I -m pip --isolated check \
+    && python -I -B -m machine_learning_lib.backends.cloud.build.probe --seal
