@@ -48,7 +48,11 @@ def test_offline_parity_and_recovery_on_another_machine(cloud, objects, task, tm
     plan = ml.validate(
         "example.baseline", profile="remote", project=root, task=task, request_id="remote-example"
     )
-    job = TrainingRequest.from_plan(plan, run_id="remote-one", attempt=1)
+    # A replacement training job starts on a new machine with no previous DuckDB.
+    if task == "train":
+        job = TrainingRequest.from_plan(plan, run_id="remote-two", attempt=2, retry_of="remote-one")
+    else:
+        job = TrainingRequest.from_plan(plan, run_id="remote-one", attempt=1)
     inputs = stage(objects, job, plan, (root / "data/rows.parquet").read_bytes())
     resolved, data = read_inputs(objects, inputs)
     work = tmp_path / "isolated"
@@ -81,6 +85,10 @@ def test_offline_parity_and_recovery_on_another_machine(cloud, objects, task, tm
     for status in ("imported", "refreshed"):
         rows = ml.sync(source=source, project=fresh, run_id=job.run_id)
         assert rows[0]["status"] == status, rows
+    imported = ResultStore(ml.project(fresh).results_path, job.project_name).get_manifest(
+        job.run_id
+    )
+    assert (imported["attempt"], imported["retry_of"]) == (job.attempt, job.retry_of)
     restored = ml.get_run(job.run_id, project=fresh)
     assert restored.metrics == pytest.approx(baseline.metrics, rel=1e-12, abs=1e-12)
     assert restored.backend == "sagemaker"

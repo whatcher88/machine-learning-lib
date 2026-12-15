@@ -42,8 +42,12 @@ class Completion(Record):
             or receipt["project_name"] != project
             or receipt["run_id"] != run_id
             or receipt["request_id"] != job.request_id
+            or receipt["attempt"] != job.attempt
+            or receipt["retry_of"] != job.retry_of
         ):
             raise ValueError("Completion has a different owner or request")
+        if not isinstance(receipt.get("finished_at"), str) or not receipt["finished_at"]:
+            raise ValueError("Missing completion time")
         outputs = receipt["outputs"]
         names = {table.name for table in self.tables}
         if len(names) != len(self.tables) or names != outputs.keys() - {"model"}:
@@ -111,15 +115,36 @@ class CloudSource:
         record.check(self.project_name, run_id)
         return record
 
+    def _scope(self, run_id: str) -> tuple[str, str, str]:
+        try:
+            record = self._completion(run_id)
+            return record.template, record.receipt["task"], record.receipt["finished_at"]
+        except Exception:  # noqa: BLE001 - recover scope from the independent input record
+            prefix = self.root + run_id + "/"
+            inputs = Inputs.model_validate_json(self.store.get(prefix + "request.json"))
+            if inputs.request.prefix != prefix:
+                raise ValueError("Unexpected request owner") from None
+            plan = inputs.read_plan(self.store)
+            return plan["model_name"], plan["task"], ""
+
     def discover(self, *, template: str, task: str | None):
         records = []
         for key in self.store.keys(self.root):
             parts = key.removeprefix(self.root).split("/")
             if len(parts) != 2 or parts[1] != "manifest.json":
                 continue
-            record = self._completion(parts[0])
-            if record.template == template and (task is None or record.receipt["task"] == task):
-                records.append((record.receipt["finished_at"], parts[0]))
+            run_id = parts[0]
+            try:
+                TypeAdapter(Identifier).validate_python(run_id)
+            except ValueError:
+                continue
+            try:
+                model, kind, finished = self._scope(run_id)
+            except Exception:  # noqa: BLE001 - per-ID sync verifies scope and reports pending
+                records.append(("", run_id))
+                continue
+            if model == template and (task is None or kind == task):
+                records.append((finished, run_id))
         return [key for _, key in sorted(records)]
 
     def manifest(self, run_id: str) -> dict:

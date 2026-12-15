@@ -68,7 +68,7 @@ def execute(
     batch = dataset.scoring_data(request.options.score_on)
     if scoring_fingerprint(plan, batch) != plan["fingerprints"]["scoring"]:
         raise ValueError("Scoring evidence differs from validated input")
-    run_id, acquired = store.reserve(request, plan, assigned_run_id=job.run_id)
+    run_id, acquired = store.reserve(request, plan, assigned=job.assignment)
     if not acquired:
         return store.get_run(run_id)
     try:

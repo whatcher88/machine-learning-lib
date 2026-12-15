@@ -14,6 +14,7 @@ import pandas as pd
 from ..config._identity import _without_credentials
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
 from . import _artifacts, _receipts, _tables
+from ._attempts import RunAssignment
 from ._database import connection
 from ._tables import Table, canonical, digest
 
@@ -202,34 +203,38 @@ class ResultStore:
         plan: dict,
         *,
         retry_failed: bool = False,
-        assigned_run_id: str | None = None,
+        assigned: RunAssignment | None = None,
     ) -> tuple[str, bool]:
         """Acquire the one execution slot for this request or return its final run."""
         self._check_owner(request)
         plan, request_hash = _request(request, plan)
         with self._connection(write=True) as db:
-            row = db.execute(
-                "SELECT run_id, request_hash, status, attempt FROM runs "
-                "WHERE request_id=? ORDER BY attempt DESC LIMIT 1",
-                [request.request_id],
-            ).fetchone()
-            retry_of, attempt = None, 1
-            if row:
-                previous_id, previous, status, number = row
-                if assigned_run_id is not None and previous_id != assigned_run_id:
-                    raise ValueError("Worker run ID conflicts with this request")
-                if previous != request_hash:
-                    raise ValueError("Conflicting body for an existing request ID")
+            if assigned:
+                if request.backend != "sagemaker" or retry_failed:
+                    raise ValueError("Only a staged cloud worker can supply an attempt")
+                run_id, attempt, retry_of = assigned.run_id, assigned.attempt, assigned.retry_of
+                status = assigned.check_history(db, request.request_id, request_hash)
                 if status == "running":
-                    raise RunInProgress(previous_id)
-                if status != "failed" or not retry_failed:
-                    return previous_id, False
-                retry_of, attempt = previous_id, number + 1
-            if assigned_run_id is not None and (request.backend != "sagemaker" or retry_failed):
-                raise ValueError("Only a staged cloud worker can supply a run ID")
-            run_id = (
-                assigned_run_id if assigned_run_id is not None else f"{request.task}-{uuid4().hex}"
-            )
+                    raise RunInProgress(run_id)
+                if status:
+                    return run_id, False
+            else:
+                row = db.execute(
+                    "SELECT run_id, request_hash, status, attempt FROM runs "
+                    "WHERE request_id=? ORDER BY attempt DESC LIMIT 1",
+                    [request.request_id],
+                ).fetchone()
+                retry_of, attempt = None, 1
+                if row:
+                    previous_id, previous, status, number = row
+                    if previous != request_hash:
+                        raise ValueError("Conflicting body for an existing request ID")
+                    if status == "running":
+                        raise RunInProgress(previous_id)
+                    if status != "failed" or not retry_failed:
+                        return previous_id, False
+                    retry_of, attempt = previous_id, number + 1
+                run_id = f"{request.task}-{uuid4().hex}"
             if "ranking_reference" in plan:
                 from ._ranking import reserve_attempt
 
@@ -278,14 +283,32 @@ class ResultStore:
             self._commit(db, run_id, request, request_hash, plan, tables, summary, archive, "local")
             return _get_run(db, self, run_id)
 
-    def _commit(self, db, run_id, request, request_hash, plan, tables, summary, archive, origin):
+    def _commit(
+        self,
+        db,
+        run_id,
+        request,
+        request_hash,
+        plan,
+        tables,
+        summary,
+        archive,
+        origin,
+        *,
+        assigned=None,
+    ):
         if request.task != "train" and archive is not None:
             raise ValueError("Only train runs can publish a model archive")
         match = db.execute(
             "SELECT request_hash, status, summary FROM runs WHERE run_id=?", [run_id]
         ).fetchone()
         if not match:
-            if db.execute("SELECT 1 FROM runs WHERE request_id=?", [request.request_id]).fetchone():
+            if (
+                not assigned
+                and db.execute(
+                    "SELECT 1 FROM runs WHERE request_id=?", [request.request_id]
+                ).fetchone()
+            ):
                 raise ValueError("Run ID or request ID conflict")
             record = (
                 summary["diagnostics"]["ranking"]
@@ -298,8 +321,8 @@ class ResultStore:
                 request,
                 plan,
                 request_hash,
-                attempt=record.get("attempt", 1),
-                retry_of=record.get("retry_of"),
+                attempt=assigned.attempt if assigned else record.get("attempt", 1),
+                retry_of=assigned.retry_of if assigned else record.get("retry_of"),
             )
         else:
             previous, status, previous_summary = match
@@ -444,6 +467,17 @@ class ResultStore:
             reports = list(findings)
             with self._connection(write=True) as db:
                 _receipts.check_manifest(source, run_id, request, request_hash, summary)
+                assigned = None
+                if request.backend == "sagemaker":
+                    assigned = RunAssignment(run_id, source["attempt"], source["retry_of"])
+                    assigned.check_history(db, request.request_id, request_hash)
+                    if "ranking_reference" in plan:
+                        ranked = summary["diagnostics"]["ranking"]
+                        if (ranked["attempt"], ranked["retry_of"]) != (
+                            assigned.attempt,
+                            assigned.retry_of,
+                        ):
+                            raise ValueError("Ranking disagrees with the assigned attempt")
                 created = self._commit(
                     db,
                     run_id,
@@ -454,6 +488,7 @@ class ResultStore:
                     summary,
                     archive,
                     "sync",
+                    assigned=assigned,
                 )
                 if created:
                     if "ranking_reference" in plan:

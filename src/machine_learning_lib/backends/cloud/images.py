@@ -34,6 +34,8 @@ def catalog(registry):
 
 def bind_image(project, plan: dict) -> None:
     """Validate locally. ECR and S3 access checks belong to the submitting backend."""
+    if plan["task"] == "evaluate":
+        raise ValueError("SageMaker evaluation requires staging a frozen model")
     profile = project.marker.profiles[plan["profile"]]
     image = project.marker.images.get(profile.image)
     if image is None or not image.receipt:

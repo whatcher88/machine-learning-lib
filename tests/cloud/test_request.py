@@ -70,7 +70,7 @@ def test_request_binds_the_actual_snapshot_and_plan(cloud):
     plan = ml.validate("example.baseline", project=root, profile="remote", request_id="test id")
     first = TrainingRequest.from_plan(plan, run_id="train-1", attempt=1)
     assert first.job_name == TrainingRequest.from_plan(plan, run_id="train-1", attempt=1).job_name
-    retry = TrainingRequest.from_plan(plan, run_id="train-2", attempt=2)
+    retry = TrainingRequest.from_plan(plan, run_id="train-2", attempt=2, retry_of=first.run_id)
     assert retry.job_name != first.job_name
     assert first.prefix == "projects/example/runs/train-1/"
     assert first.image_uri == receipt["image_uri"]
@@ -83,3 +83,28 @@ def test_request_binds_the_actual_snapshot_and_plan(cloud):
         first.verify(changed)
     with pytest.raises(ValueError):
         TrainingRequest.from_plan(plan, run_id="../another", attempt=1)
+
+
+def test_evaluation_requires_frozen_model_staging(cloud):
+    root, _, _ = cloud
+    trained = ml.run("example.baseline", project=root)
+    with pytest.raises(ValueError, match="SageMaker.*frozen model"):
+        ml.validate(
+            "example.baseline",
+            project=root,
+            profile="remote",
+            task="evaluate",
+            source=trained.run_id,
+        )
+    assert len(ml.list_runs(project=root)) == 1
+
+
+def test_retry_requires_a_distinct_parent(cloud):
+    from machine_learning_lib.backends.cloud.request import TrainingRequest
+
+    root, _, _ = cloud
+    plan = ml.validate("example.baseline", project=root, profile="remote")
+    with pytest.raises(ValueError, match="retry_of"):
+        TrainingRequest.from_plan(plan, run_id="train-2", attempt=2)
+    with pytest.raises(ValueError, match="retry_of"):
+        TrainingRequest.from_plan(plan, run_id="train-2", attempt=2, retry_of="train-2")

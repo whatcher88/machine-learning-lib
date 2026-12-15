@@ -137,3 +137,73 @@ def test_worker_transport_preserves_range_and_explicit_integer_indexes(tmp_path)
         loaded = restored.tables[name]
         assert Table.prepare(original).sha256 == Table.prepare(loaded).sha256
         pd.testing.assert_index_equal(loaded.index, original.index, exact=True)
+
+
+def test_discovery_isolates_damaged_completions(staged, objects, example_project):
+    from machine_learning_lib.backends.cloud.objects import stage
+    from machine_learning_lib.backends.cloud.outputs import CloudSource, publish_outputs
+
+    inputs, worker = staged
+    publish_outputs(objects, inputs, worker)
+    plan = worker.get_plan(inputs.request.run_id)
+    data = objects.data[inputs.request.prefix + "input.parquet"][1]
+    for key, template in [("damaged", "example.baseline"), ("unrelated", "other")]:
+        updated = {**plan, "request_id": key, "model_name": template}
+        job = TrainingRequest.from_plan(updated, run_id=key, attempt=1)
+        stage(objects, job, updated, data)
+        objects.put(job.prefix + "manifest.json", b"{")
+    source = CloudSource(objects, project_name="example")
+    rows = ml.sync(
+        project=example_project, source=source, template="example.baseline", task="train"
+    )
+    assert {r["run_id"]: r["status"] for r in rows} == {
+        "train-1": "imported",
+        "damaged": "pending",
+    }
+    assert ml.db_status(project=example_project)["pending_imports"]
+    assert [row["run_id"] for row in ml.list_runs(project=example_project)] == ["train-1"]
+
+
+@pytest.mark.parametrize("has_history", [False, True])
+def test_worker_and_sync_keep_retry_lineage(
+    staged,
+    objects,
+    example_project,
+    example_request,
+    example_result,
+    sample_archive,
+    tmp_path,
+    has_history,
+):
+    from machine_learning_lib.backends.cloud.objects import stage
+    from machine_learning_lib.backends.cloud.outputs import CloudSource, publish_outputs
+
+    first, original = staged
+    request = replace(example_request, backend="sagemaker", profile="remote")
+    plan = original.get_plan(first.request.run_id)
+    worker = ResultStore(tmp_path / "next.duckdb", "example")
+    target = ResultStore(ml.project(example_project).results_path, "example")
+    if has_history:
+        for db in (worker, target):
+            db.reserve(request, plan, assigned=first.request.assignment)
+            db.fail(first.request.run_id, "interrupted")
+    job = TrainingRequest.from_plan(
+        plan, run_id="train-2", attempt=2, retry_of=first.request.run_id
+    )
+    data = request.dataset.uri.read_bytes()
+    inputs = stage(objects, job, plan, data)
+    if has_history:
+        wrong = TrainingRequest.from_plan(plan, run_id="train-2", attempt=2, retry_of="different")
+        with pytest.raises(ValueError, match="attempt"):
+            worker.reserve(request, plan, assigned=wrong.assignment)
+    assert worker.reserve(request, plan, assigned=job.assignment) == (job.run_id, True)
+    worker.persist(job.run_id, request, example_result, plan=plan, archive=sample_archive)
+    assert worker.reserve(request, plan, assigned=job.assignment) == (job.run_id, False)
+    publish_outputs(objects, inputs, worker)
+    source = CloudSource(objects, project_name="example")
+    for expected in ("imported", "refreshed"):
+        rows = ml.sync(project=example_project, source=source, run_id=job.run_id)
+        assert rows[0]["status"] == expected, rows
+    for db in (worker, target):
+        receipt = db.get_manifest(job.run_id)
+        assert (receipt["attempt"], receipt["retry_of"]) == (2, first.request.run_id)
