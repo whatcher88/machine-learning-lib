@@ -65,7 +65,7 @@ def _bins(values, count):
     low, high = float(values.min()), float(values.max())
     if low == high:
         low, high = low - 0.5, high + 0.5
-    return dict(start=low, end=high, size=(high - low) / count)
+    return {"start": low, "end": high, "size": (high - low) / count}
 
 
 def create_chart(
@@ -104,6 +104,7 @@ def create_chart(
     bins=20,
     statistic=None,
     category_x=False,
+    observed_ticks=False,
 ):
     """Draw a standard figure from a DataFrame or records, without modifying the input."""
     try:
@@ -202,12 +203,20 @@ def create_chart(
         panel = _subset(_subset(frame, facet_row, rv), facet_col, cv)
         if panel.empty:
             continue
-        slot = dict(row=ri, col=ci)
+        slot = {"row": ri, "col": ci}
         for gi, group in enumerate(groups):
             part = _subset(panel, color, group)
             if part.empty:
                 continue
-            if order_by or chart_type == "line" and not category_x:
+            if order_by or (
+                chart_type == "line"
+                and not category_x
+                and (
+                    pd.api.types.is_numeric_dtype(part[x])
+                    or pd.api.types.is_datetime64_any_dtype(part[x])
+                    or isinstance(part[x].dtype, pd.CategoricalDtype)
+                )
+            ):
                 part = part.sort_values(order_by or x, kind="stable")
             for mi, measure in enumerate(ys or [None]):
                 key = f"{gi}-{mi}"
@@ -218,12 +227,12 @@ def create_chart(
                 options = (series_options or {}).get(name, {})
                 style = mi if color else 0
                 ink = palette(gi if color else mi)
-                common = dict(
-                    name=label(name),
-                    legendgroup=key,
-                    legendrank=gi * max(len(ys), 1) + mi,
-                    showlegend=bool(names) and key not in legend,
-                )
+                common = {
+                    "name": label(name),
+                    "legendgroup": key,
+                    "legendrank": gi * max(len(ys), 1) + mi,
+                    "showlegend": bool(names) and key not in legend,
+                }
                 legend.add(key)
                 draw(
                     fig,
@@ -254,6 +263,7 @@ def create_chart(
                 line_width=1.3,
                 line_color=palette(ref.get("index", 0)),
                 annotation_text=label(ref.get("label", "")),
+                annotation_bgcolor="rgba(255,255,255,0.93)",
                 **slot,
             )
     measure_label = ys[0] if len(ys) == 1 else "Value" if ys else "Count"
@@ -275,6 +285,8 @@ def create_chart(
         chart_type,
         len(frame[x].unique()),
     )
+    if observed_ticks and frame[x].nunique() <= 12:
+        fig.update_xaxes(tickmode="array", tickvals=sorted(frame[x].unique().tolist()))
     return ChartResult(fig, frame, width=width)
 
 

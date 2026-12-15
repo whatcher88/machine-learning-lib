@@ -76,33 +76,36 @@ def finish(
         template="plotly_white",
         height=height,
         autosize=True,
-        margin=dict(l=80, r=50, t=top, b=bottom),
-        font=dict(family="Arial, sans-serif", color=INK, size=13),
+        margin={"l": 80, "r": 50, "t": top, "b": bottom},
+        font={"family": "Arial, sans-serif", "color": INK, "size": 13},
         plot_bgcolor="white",
         paper_bgcolor="white",
-        title=dict(
-            text="<br>".join(titles),
-            x=0.035,
-            xanchor="left",
-            y=1 - 14 / height,
-            yanchor="top",
-            font=dict(size=21, weight=600),
-            subtitle=dict(text="<br>".join(subtitles), font=dict(color=MUTED, size=14)),
-        ),
-        legend=dict(
-            orientation="h",
-            x=0,
-            xanchor="left",
-            y=0,
-            yanchor="top",
-            yref="paper",
-            traceorder="normal",
-            groupclick="togglegroup",
-            font_size=12,
-        ),
+        title={
+            "text": "<br>".join(titles),
+            "x": 0.035,
+            "xanchor": "left",
+            "y": 1 - 14 / height,
+            "yanchor": "top",
+            "font": {"size": 21, "weight": 600},
+            "subtitle": {
+                "text": "<br>".join(subtitles),
+                "font": {"color": MUTED, "size": 14},
+            },
+        },
+        legend={
+            "orientation": "h",
+            "x": 0,
+            "xanchor": "left",
+            "y": 0,
+            "yanchor": "top",
+            "yref": "paper",
+            "traceorder": "normal",
+            "groupclick": "togglegroup",
+            "font_size": 12,
+        },
         barmode="stack" if stacked else "overlay" if kind == "histogram" else "group",
         boxmode="group",
-        hoverlabel=dict(font_size=13),
+        hoverlabel={"font_size": 13},
         hovermode="closest",
     )
     # Anchor the legend below tick and axis titles even on a narrow plot.
@@ -120,16 +123,18 @@ def finish(
             yanchor="top",
             showarrow=False,
             align="left",
-            font=dict(color=MUTED, size=12),
+            font={"color": MUTED, "size": 12},
         )
-    xopts = dict(
-        title_text=label(x_label), showgrid=False, tickformat=_format(x_format, None)
-    )
-    yopts = dict(
-        title_text=label(y_label),
-        gridcolor="#E3E9ED",
-        tickformat=_format(y_format, decimals),
-    )
+    xopts = {
+        "title_text": label(x_label),
+        "showgrid": False,
+        "tickformat": _format(x_format, None),
+    }
+    yopts = {
+        "title_text": label(y_label),
+        "gridcolor": "#E3E9ED",
+        "tickformat": _format(y_format, decimals),
+    }
     if category_x or horizontal:
         xopts["type"] = "category"
     if horizontal:

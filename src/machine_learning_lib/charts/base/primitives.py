@@ -45,9 +45,12 @@ def draw(
             "%{x} · %{y}" + details + "<extra>%{fullData.name}</extra>"
         )
     if error_y:
-        common["error_x" if horizontal else "error_y"] = dict(
-            type="data", array=_values(part[error_y]), thickness=1.3, width=5
-        )
+        common["error_x" if horizontal else "error_y"] = {
+            "type": "data",
+            "array": _values(part[error_y]),
+            "thickness": 1.3,
+            "width": 5,
+        }
     if kind in ("line", "scatter"):
         mode = (
             "markers"
@@ -56,19 +59,19 @@ def draw(
             if markers
             else "lines"
         )
-        marker = dict(
-            color=ink,
-            size=8,
-            symbol=options.get(
+        marker = {
+            "color": ink,
+            "size": 8,
+            "symbol": options.get(
                 "symbol", ["circle", "diamond", "square", "triangle-up"][style % 4]
             ),
-        )
-        line = dict(
-            color=ink,
-            width=2.5,
-            dash=["solid", "dash", "dot", "dashdot"][style % 4],
-            shape="hv" if options.get("step", step) else "linear",
-        )
+        }
+        line = {
+            "color": ink,
+            "width": 2.5,
+            "dash": ["solid", "dash", "dot", "dashdot"][style % 4],
+            "shape": "hv" if options.get("step", step) else "linear",
+        }
         trace = go.Scatter(
             x=xs,
             y=ys,
@@ -113,7 +116,12 @@ def draw(
                     showlegend=False,
                     legendgroup=common["legendgroup"],
                     hoverinfo="skip",
-                    marker=dict(symbol="circle-open", size=16, color=ink, line_width=2),
+                    marker={
+                        "symbol": "circle-open",
+                        "size": 16,
+                        "color": ink,
+                        "line_width": 2,
+                    },
                 ),
                 **slot,
             )

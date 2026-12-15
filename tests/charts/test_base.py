@@ -22,13 +22,13 @@ def test_grid_and_legend(charts, kind):
         product(["A", "B", "C"], range(3), ["Web", "Store"], [2, 1]),
         columns=["region", "category", "channel", "month"],
     ).assign(actual=1, forecast=2)
-    opts = dict(
-        x="month",
-        metrics=["actual", "forecast"],
-        color="channel",
-        facet_col="region",
-        facet_row="category",
-    )
+    opts = {
+        "x": "month",
+        "metrics": ["actual", "forecast"],
+        "color": "channel",
+        "facet_col": "region",
+        "facet_row": "category",
+    }
     figure = charts.create_chart(data, kind, **opts).figure
     assert len(figure.data) == 36
     assert len({trace.xaxis for trace in figure.data}) == 9
@@ -79,7 +79,7 @@ def test_aliases(charts):
 )
 def test_bad_mappings(charts, opts):
     with pytest.raises((ValueError, TypeError)):
-        charts.line(pd.DataFrame(dict(n=[1], a=[2], name=["abc"])), x="n", **opts)
+        charts.line(pd.DataFrame({"n": [1], "a": [2], "name": ["abc"]}), x="n", **opts)
 
 
 def test_numeric_color_and_repeated_x(charts):
