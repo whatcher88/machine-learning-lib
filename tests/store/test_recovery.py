@@ -86,7 +86,11 @@ def test_interrupted_publication_and_explicit_retry(
     assert store.get_run(retry).diagnostics == {"failure": "worker stopped"}
     with pytest.raises(ValueError, match="request"):
         store.reserve(failed, {"recipe": "changed"}, retry_failed=True)
-    assert store.reserve(failed, plan, retry_failed=True) == (retry, True)
+    first = retry
+    retry, acquired = store.reserve(failed, plan, retry_failed=True)
+    assert acquired and retry != first
+    assert store.get_run(first).status == "failed"
+    assert store.get_run(first).diagnostics == {"failure": "worker stopped"}
     result = store.persist(retry, failed, example_result, plan=plan)
     assert result.status == "completed"
     assert store.reserve(failed, plan, retry_failed=True) == (retry, False)
@@ -190,3 +194,35 @@ def test_missing_and_foreign_database_reads(tmp_path):
         db.execute("CREATE TABLE other(i INTEGER)")
     with pytest.raises(ValueError, match="project"):
         store.get_run("unknown")
+
+
+def test_read_v1_then_migrate_on_retry(tmp_path, example_request):
+    from machine_learning_lib.results._database import _MIGRATIONS
+    from machine_learning_lib.results._store import _request
+
+    store = ResultStore(tmp_path / "v1.duckdb", "example")
+    plan, body_hash = _request(example_request, {"stage": 1})
+    with duckdb.connect(str(store.path)) as db:
+        db.execute(_MIGRATIONS[0])
+        db.execute("INSERT INTO store_info VALUES ('example', 1)")
+        db.execute(
+            """INSERT INTO runs (
+                run_id, request_id, request_hash, project_name, template, task,
+                profile, backend, status, plan, failure
+            ) VALUES ('previous', ?, ?, 'example', ?, 'train', 'local', 'local',
+                      'failed', ?, 'interrupted')""",
+            [example_request.request_id, body_hash, example_request.model_name, json.dumps(plan)],
+        )
+    assert store.get_run("previous").diagnostics == {"failure": "interrupted"}
+    with store._connection() as db:
+        assert db.execute("SELECT version FROM store_info").fetchone() == (1,)
+    retry_id, acquired = store.reserve(example_request, plan, retry_failed=True)
+    assert acquired and retry_id != "previous"
+    with store._connection() as db:
+        assert db.execute("SELECT version FROM store_info").fetchone() == (2,)
+        assert db.execute(
+            "SELECT run_id, status, attempt, retry_of FROM runs ORDER BY attempt"
+        ).fetchall() == [
+            ("previous", "failed", 1, None),
+            (retry_id, "running", 2, "previous"),
+        ]

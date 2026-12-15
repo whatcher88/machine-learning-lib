@@ -80,6 +80,7 @@ def test_task_columns_and_full_precision(key, store, persist, provider, examples
         "git_revision": "abcdef",
         "package_versions": {"example": "1"},
         "partitions": {"test": ["row-1"]},
+        "scored_keys": ["row-2"],
         "hypothesis": "candidate",
         "pipeline": {"nested": [{"token": "private-value"}]},
         "parent_run_id": "parent",
@@ -94,6 +95,7 @@ def test_task_columns_and_full_precision(key, store, persist, provider, examples
     assert "private-value" not in json.dumps(run.config) and "row-1" not in json.dumps(
         run.config
     )
+    assert "row-2" not in json.dumps(run.config)
     remote = provider.lookup("example", key)
     for field in (
         "actor",
@@ -181,4 +183,51 @@ def test_wrong_review_artifact_is_disputed(store, persist, provider):
     assert (
         reconcile(store, provider, "baseline", finding_id="first")["status"]
         == "disputed"
+    )
+
+
+def test_configured_provider_and_local_board_share_decisions(
+    example_project, tmp_path, monkeypatch, provider
+):
+    import os
+
+    import machine_learning_lib as ml
+
+    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
+    monkeypatch.setitem(sys.modules, "wandb", provider.client)
+    marker = example_project / "mlproject.yaml"
+    with marker.open("a") as stream:
+        stream.write("\ntracking: {provider: wandb, entity: team, required: true}\n")
+    recipe = (example_project / "templates/example.search.yaml").read_text()
+    (example_project / "templates/variant.yaml").write_text(
+        recipe.replace("model_name: example.search", "model_name: variant") + "\ntrainer: {seed: 73}\n"
+    )
+    project = ml.project(example_project)
+    base = project.run("example.search", agent="one")
+    cv = project.run("example.search", task="cross_validation", agent="one")
+    winner = project.run("variant", task="validation_curves", agent="two")
+    diagnostic = project.run("variant", task="adversarial_validation", agent="two")
+    local = ml.leaderboard("units", project=project)
+    remote = ml.leaderboard("units", project=project, source="wandb")
+    assert local["entries"] == remote["entries"]
+    assert len(provider.client.starts) == len(remote["entries"]) == 4
+    entries = {r["run_id"]: r for r in remote["entries"]}
+    assert local["baseline_run_id"] == base.run_id
+    assert entries[diagnostic.run_id]["rank"] is None
+    assert entries[diagnostic.run_id]["headline"] is None
+    assert provider.client.runs_by_id[winner.run_id].config["record"]["seed"] == 73
+    for result in (base, cv, winner):
+        entry = entries[result.run_id]
+        assert entry["eligible"] and entry["rank"] is not None
+        assert entry["tracking_status"] == "confirmed"
+        summary = provider.client.runs_by_id[result.run_id].summary
+        assert summary["selected_point"] == entry["selected_point"] == result.selected_point
+        for key, value in entry["headline"].items():
+            assert summary[f"headline/{key}"] == value == getattr(result.headline, key)
+    provider.client.runs_by_id[winner.run_id].summary["headline/value"] = 999
+    checked = ml.leaderboard("units", project=project, source="wandb")
+    assert checked["entries"] == ml.leaderboard("units", project=project)["entries"]
+    assert (
+        next(e for e in checked["entries"] if e["run_id"] == winner.run_id)["reason"]
+        == "tracking_disputed"
     )

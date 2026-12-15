@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..artifacts.archive import _VerifiedArchive
 from ..runtime import load_verified
+from ..tracking import lookup_run
 from ..types import RunResult
 from .locations import resolve_archive, result_store
 from .projects import _project
@@ -30,6 +31,7 @@ def describe(result: RunResult) -> dict:
 def inspect_run(run_id, *, project=None) -> dict:
     store = result_store(_project(project))
     return {
+        **lookup_run(store, run_id),
         **describe(store.get_run(run_id)),
         "plan": store.get_plan(run_id),
         "tables": store.table_descriptors(run_id),

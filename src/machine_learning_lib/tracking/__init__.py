@@ -1,5 +1,6 @@
 """Optional tracking and local experiment queries."""
 
+from .local_source import local_ids
 from .publication import (
     PublicationConflict,
     Tracker,
@@ -32,6 +33,7 @@ __all__ = [
     "findings",
     "fold_summary",
     "list_runs",
+    "local_ids",
     "lookup_run",
     "pending_publications",
     "publication_record",

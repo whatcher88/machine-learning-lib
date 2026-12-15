@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from .ledger import _has_boards
+from .ledger import _SPEND, _has_boards
 from .policy import Reference
 
 
@@ -55,7 +55,13 @@ def _records(db, query, parameters):
 
 
 def standings(
-    db, name: str, version: int, *, task: str | None = None, fold_plan: str | None = None
+    db,
+    name: str,
+    version: int,
+    *,
+    task: str | None = None,
+    fold_plan: str | None = None,
+    confirmations: dict[str, str] | None = None,
 ) -> Standings:
     """Filter candidate scores, keeping attempt spend across the entire version."""
     reference, baseline = _board(db, name, version)
@@ -66,6 +72,18 @@ def standings(
             AND (? IS NULL OR task=?) AND (? IS NULL OR fold_plan=?)
     """
     params = [key, task, task, fold_plan, fold_plan]
+    if confirmations is not None:
+        candidates = f"""
+            SELECT * EXCLUDE (reason, scores, confirmation),
+                coalesce(reason, CASE WHEN confirmation != 'confirmed'
+                    THEN 'tracking_' || confirmation END) AS reason,
+                CASE WHEN confirmation='confirmed' THEN scores END AS scores
+            FROM (
+                SELECT *, coalesce(map(?::VARCHAR[], ?::VARCHAR[])[run_id], 'pending') AS confirmation
+                FROM ({candidates}) AS local_scores
+            )
+        """
+        params = [list(confirmations), list(confirmations.values()), *params]
     entries = _records(
         db,
         f"""
@@ -83,10 +101,7 @@ def standings(
         WITH candidates AS ({candidates}), best AS (
             SELECT * FROM candidates WHERE enabled
             QUALIFY row_number() OVER (PARTITION BY agent ORDER BY scores NULLS LAST, run_id)=1
-        ), spend AS (
-            SELECT agent, count(*) AS attempts, sum(cost) AS cost
-            FROM ranking_attempts WHERE comparability_key=? AND enabled GROUP BY agent
-        )
+        ), spend AS ({_SPEND})
         SELECT agent, attempts, spend.cost,
             CASE WHEN reason IS NULL THEN run_id END AS run_id,
             CASE WHEN reason IS NULL THEN template END AS template,

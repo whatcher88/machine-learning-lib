@@ -1,4 +1,4 @@
-# Cross-validation
+# Experiments and cross-validation
 
 Use `cross_validation` to measure how a recipe performs across independent fits. Each fit gets a fresh pipeline and trainer. The local task produces one run, one fold table and one summary. Use `train` separately to publish a reusable model.
 
@@ -111,6 +111,96 @@ Test-scored `train` and `evaluate` runs use `single`, one fit and a null deviati
 
 The [versioned fixture](../tests/fixtures/experiments/summaries-v1.json) contains synthetic examples for ranking and tracking. Its comparison keys stand for verified groups. The `evidence`, `expected_ranks` and `excluded` sections are test expectations. The fixture includes a failed search attempt and retry with distinct run IDs, two tied scores, a diagnostic, an incomplete result, an opt-out and an incompatible maximization objective. The local CV executor rejects incomplete scores before publication.
 
-## Next integrations
+## Compare the search with training
 
-The local [executor](../src/machine_learning_lib/tasks/cross_validation.py) fits the folds sequentially and retains fitted models in memory through the validation pass. Future search tasks can call `fit_point` for each candidate and `score_point` only for the validation winner. Keep the current best point and release other models. Tuning, feature selection, curves, leaderboard verification and W&B publication remain on the [Milestone 3 plan](implementation.md#milestone-3--search-shared-ranking-and-agents).
+Follow [the quickstart](../README.md#try-the-local-fixture) and [run both recipes](../README.md#compare-experiments-on-a-leaderboard). With `ML_PROJECT` still set, use the train ID for `BASELINE` and the validation curve ID for `CANDIDATE`.
+
+```sh
+ml db status --json
+ml runs --template example.search --status completed --limit 5 --json
+ml compare CANDIDATE BASELINE --segments --json
+ml folds CANDIDATE --json
+ml table CANDIDATE folds --limit 6 --json
+```
+
+For this synthetic example the train run scores about 0.46752 units MAE. The grid winner scores 0.47913 with a sample deviation of 0.01642. Its test error is about 0.01161 units higher. Compare returns candidate minus baseline and lists mismatches when a delta would be misleading. Validation selected the winning point before any test scoring. Four of the six fold rows have no test values.
+
+Python can reuse the CLI runs by supplying the same request and agent IDs.
+
+```python
+import machine_learning_lib as ml
+
+base = ml.run("example.search", agent="baseline", request_id="units-train")
+curve = ml.run("example.search", task="validation_curves", agent="search", request_id="units-grid")
+print(ml.compare_runs(baseline_run_id=base.run_id, run_id=curve.run_id, segments=True))
+print(ml.fold_summary(curve.run_id))
+print(ml.leaderboard("units")["agents"])
+```
+
+The [template](../tests/fixtures/example/templates/example.search.yaml) includes all the local experiments. Use `ml run example.search --task TASK --agent search --json` for another task. Only `train` returns a reusable fitted model.
+
+| Task | How the reported point is chosen |
+|---|---|
+| `cross_validation` | Use all planned folds for a single recipe |
+| `validation_curves` | Compare declared parameter values on validation |
+| `tune` | Sample a finite grid with Optuna and compare trials on validation |
+| `feature_selection` | Compare subsets after eliminating low-importance features |
+| `learning_curves` | Report the nominated fraction of the training batch |
+| `time_learning_curves` | Report the nominated trailing window in days |
+| `adversarial_validation` | Diagnose population differences and inspect the `drift` table. No competition score |
+
+Install `python -m pip install --no-build-isolation '.[optuna]'` from the repository root before using `tune`. The other tasks work with the core installation.
+
+### Competition rules
+
+The [units policy](../tests/fixtures/example/leaderboards/units.yaml) allows changes to the estimator, seed, model name and segment definitions. Keep the reference fixed. Create a separate template for a variant. Inheritance shares recipe fields. Declare the model name, profile, tasks and leaderboard on the child itself.
+
+The first reservation pins the board version. A changed reference requires a new version. Each eligible entry must reproduce the scoring fingerprint, selected folds, metric and direction. Exact ties share rank. Check `reason` on excluded entries. A validation preview checks the budget without reserving an attempt. A failed enabled attempt still counts. The time limit excludes over-budget results at completion.
+
+Use `--agent` or `ML_AGENT` to distinguish competitors. The default is `local`. CLI `--leaderboard` or `--no-leaderboard` overrides task `log_to_leaderboard`, which overrides template `leaderboard.enabled`. A named board is required to opt in. Replays and adversarial diagnostics stay outside the competition. Tracking and leaderboard membership are separate settings.
+
+### Findings and sync
+
+Substitute the actual IDs in both the command and the JSON. The store calculates measured values from the cited runs. The author supplies the interpretation.
+
+```sh
+ml report CANDIDATE --stdin --json <<'JSON'
+{
+  "finding_id": "units-grid-review",
+  "author": "search",
+  "baseline_run_id": "BASELINE",
+  "conclusion": "The validation winner increased test MAE.",
+  "evidence": {"metric": "test/units_mae", "tables": ["folds"]}
+}
+JSON
+ml findings units --include-failures --json
+ml findings --run-id CANDIDATE --json
+```
+
+For a second writable copy of the same project, select the destination with `--project`. Supply a trusted source directory. Template scope brings in the baseline and the candidate in completion order. Repeating sync refreshes findings without creating another fit.
+
+```sh
+ml sync --project DESTINATION --from-project "$ML_PROJECT" --template example.search --json
+ml db status --project DESTINATION --json
+```
+
+Local transfer supports completed runs. Failed attempts stay in the source store. A transferred retry retains its attempt number and counts prior failures against the agent’s budget. For individual imports, sync the referenced baseline before a finding that cites it.
+
+### Optional tracking
+
+Install the `wandb` extra and configure credentials in the publishing environment only when provider writes are intended. Enable publication in `mlproject.yaml` with this optional section.
+
+```yaml
+tracking:
+  provider: wandb
+  entity: your-team
+  required: true
+```
+
+A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
+
+Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. With no `--from-project`, `ml sync --run-id RUN_ID --json` checks provider records already known locally. Cloud discovery and S3 import are planned for Milestone 4.
+
+## Agent workflows
+
+Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion.

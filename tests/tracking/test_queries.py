@@ -46,7 +46,7 @@ def test_bounded_id_lookup_and_latest(store, persist, tracker, monkeypatch):
         list_runs(store, limit=0)
     with pytest.raises(KeyError):
         lookup_run(store, "missing")
-    assert db_status(store)["schema_version"] == 1
+    assert db_status(store)["schema_version"] == 2
     publish(store, tracker, "cv")
     row = lookup_run(store, "cv")
     assert row["report_pending"] and row["tracking"]["status"] == "confirmed"

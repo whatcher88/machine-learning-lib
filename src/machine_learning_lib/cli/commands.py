@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .. import api
+from . import experiments
 
 
 def _parser():
@@ -13,10 +14,20 @@ def _parser():
         prog="ml", description="Train, inspect and export a local model"
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("components", "validate", "run", "inspect", "export", "table"):
+    for command in (
+        "components",
+        "validate",
+        "run",
+        "inspect",
+        "export",
+        "table",
+        *experiments.COMMANDS,
+    ):
         sub = commands.add_parser(command)
         sub.add_argument("--project", type=Path)
         sub.add_argument("--json", action="store_true", help="Write machine-readable output")
+        if command in experiments.COMMANDS:
+            experiments.arguments(command, sub)
         if command == "components":
             sub.add_argument("--kind")
         if command in ("validate", "run"):
@@ -24,13 +35,21 @@ def _parser():
             sub.add_argument("--task", default="train")
             sub.add_argument("--profile")
             sub.add_argument("--request-id")
+            sub.add_argument("--agent")
+            sub.add_argument("--actor")
+            sub.add_argument("--experiment-label")
+            sub.add_argument("--hypothesis")
+            sub.add_argument("--parent-run-id")
             sub.add_argument("--source", help="Frozen model URI or run ID for evaluate")
             sub.add_argument(
                 "--source-run-id", help="Replay the training run's pinned scoring plan"
             )
             sub.add_argument("--segments-file", type=Path, help="New report definitions for replay")
             sub.add_argument(
-                "--no-leaderboard", dest="log_to_leaderboard", action="store_false", default=None
+                "--leaderboard",
+                dest="log_to_leaderboard",
+                action=argparse.BooleanOptionalAction,
+                default=None,
             )
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
@@ -41,6 +60,7 @@ def _parser():
         if command == "table":
             sub.add_argument("name")
             sub.add_argument("--dimension")
+            sub.add_argument("--limit", type=int)
         if command == "export":
             sub.add_argument("name", nargs="?", default="model")
             sub.add_argument("--path", type=Path)
@@ -49,6 +69,8 @@ def _parser():
 
 
 def _execute(command, kwargs):
+    if command in experiments.COMMANDS:
+        return experiments.execute(command, kwargs)
     if command == "components":
         return api.components(**kwargs)
     if command == "validate":
@@ -66,6 +88,8 @@ def _execute(command, kwargs):
                 "resources",
                 "options",
                 "leaderboard",
+                "log_to_leaderboard",
+                "agent",
                 "fingerprints",
             )
         }
@@ -76,6 +100,10 @@ def _execute(command, kwargs):
     if command == "table":
         run = api.get_run(kwargs["run_id"], project=kwargs["project"])
         frame = run.table(kwargs["name"], dimension=kwargs["dimension"])
+        if kwargs["limit"] is not None:
+            if not 1 <= kwargs["limit"] <= 1000:
+                raise ValueError("Expected a limit between 1 and 1000")
+            frame = frame.head(kwargs["limit"])
         if kwargs["name"] != "segments":
             frame = frame.reset_index()
         return json.loads(frame.to_json(orient="records", date_format="iso", double_precision=15))

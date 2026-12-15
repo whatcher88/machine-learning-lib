@@ -19,8 +19,8 @@ def test_one_publication_per_shared_attempt(
         key = row["run_id"]
         origin = store
         if row["status"] == "failed":
-            # The v1 store has a unique constraint on request_id. Give the
-            # failed attempt a separate store, keeping the same provider project.
+            # The synthetic fixture supplies fixed IDs. Managed retry coverage
+            # in test_experiments uses the actual generated IDs in a single store.
             origin = ResultStore(tmp_path / "failed.db", store.project_name)
             request = replace(
                 example_request, task=row["task"], request_id=row["request_id"]

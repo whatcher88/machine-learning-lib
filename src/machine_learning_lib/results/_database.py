@@ -48,6 +48,20 @@ _MIGRATIONS = (
         last_success TIMESTAMPTZ, last_error VARCHAR
     );
     """,
+    """
+    CREATE TABLE attempts_v2 (
+        run_id VARCHAR PRIMARY KEY, request_id VARCHAR NOT NULL, request_hash VARCHAR NOT NULL,
+        project_name VARCHAR NOT NULL, template VARCHAR NOT NULL, task VARCHAR NOT NULL,
+        profile VARCHAR NOT NULL, backend VARCHAR NOT NULL,
+        status VARCHAR CHECK (status IN ('running','completed','failed')),
+        started_at TIMESTAMPTZ DEFAULT current_timestamp, finished_at TIMESTAMPTZ,
+        plan JSON NOT NULL, scoring_fingerprint VARCHAR, summary JSON, failure VARCHAR,
+        attempt INTEGER NOT NULL DEFAULT 1, retry_of VARCHAR UNIQUE, UNIQUE(request_id, attempt)
+    );
+    INSERT INTO attempts_v2 SELECT *, 1, NULL FROM runs;
+    DROP TABLE runs;
+    ALTER TABLE attempts_v2 RENAME TO runs;
+    """,
 )
 
 
@@ -75,7 +89,8 @@ def _migrate(db, project_name: str, write: bool) -> None:
             raise ValueError(f"Unsupported result store version {version}")
     if version < len(_MIGRATIONS):
         if not write:
-            raise ValueError("Upgrade the result store before querying")
+            # All v1 read columns remain valid. Migrate on the first writer.
+            return
         for index in range(version, len(_MIGRATIONS)):
             db.execute(_MIGRATIONS[index])
             db.execute("UPDATE store_info SET version = ?", [index + 1])

@@ -85,7 +85,11 @@ class Selection:
         return entry, ComponentSpec(entry.name, params)
 
     def options(self, task: str, *, segments=None) -> TaskOptions:
+        from ..tasks.experiments import resolve_experiment_options, uses_task_settings
+
         entry = self.select("task", "task", task)
+        if uses_task_settings(entry):
+            return resolve_experiment_options(self.document, entry, self.registry)
         key = f"tasks.{task}"
         selected = self.document.data.get("tasks", {}).get(task, {})
         declared = selected.get("outputs", {})

@@ -12,7 +12,7 @@ This plan turns [the behavior design](design.md) into a Python package. [Compone
 
 [Consumer migrations](#consumer-migrations) start when each project adopts the library.
 
-**For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
+For new sessions, check [remaining ownership](checkpoint.md#remaining-ownership-and-acceptance-criteria) and use the [parallel development plan](#parallel-development-plan) for handoffs. The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
 ## First working release
 
@@ -279,7 +279,7 @@ Agents use YAML and structured CLI commands for reproducible experiments. Develo
 
 ## Milestone 3 — Search, shared ranking and agents
 
-Use the [local CV executor](experiments.md) for tuning, selection and curves. Build ranking and tracking in parallel against the [shared summaries](../tests/fixtures/experiments/summaries-v1.json). Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
+The [local walkthrough](experiments.md#compare-the-search-with-training) uses one fold executor for tuning, selection and curves. The [integration checks](checkpoint.md#milestone-3-local-workflows) cover dispatch, queries, ranking and tracking against the [shared summaries](../tests/fixtures/experiments/summaries-v1.json) and real fits. Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
 
 - Freeze the test key, label, score weight and evaluation context digest. Run candidate selection on validation. After selection, report one mean of the selected models’ shared-test metrics. Verify incomplete folds cannot rank. Preserve individual test scores and the sample standard deviation.
 - Add W&B publication behind the tracking interface. Use one tracker writer per attempt. Reconcile failures by ID, preserve disabled leaderboard flags, and keep local and remote standings consistent. Test that a later report links to its source without competing.

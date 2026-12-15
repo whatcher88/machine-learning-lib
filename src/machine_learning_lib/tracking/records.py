@@ -87,7 +87,7 @@ def publication_record(
         }
 
     # Membership can contain millions of row IDs. Publish its fingerprint only.
-    config = {k: v for k, v in plan.items() if k != "partitions"}
+    config = {k: v for k, v in plan.items() if k not in {"partitions", "scored_keys"}}
     return _without_credentials(
         {
             **row,

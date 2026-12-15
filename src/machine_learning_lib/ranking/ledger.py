@@ -28,6 +28,16 @@ CREATE TABLE IF NOT EXISTS ranking_attempts (
 """
 
 
+# A scoped import can deliver a completed retry without its failed parents.
+# The attempt number still counts those fits against the original agent's budget.
+_SPEND = """
+    SELECT agent, sum(attempts) AS attempts, sum(cost) AS cost FROM (
+        SELECT agent, request_id, max(attempt) AS attempts, sum(cost) AS cost
+        FROM ranking_attempts WHERE comparability_key=? AND enabled GROUP BY agent, request_id
+    ) GROUP BY agent
+"""
+
+
 def _existing(db, request_id, plan_hash, agent, retry_of):
     rows = db.execute(
         """
@@ -94,10 +104,7 @@ def _check(db, reference, plan, agent, retry_of):
         return existing, attempt
     if enabled and spec.budget.runs_per_agent is not None:
         used = db.execute(
-            """
-            SELECT count(*) FROM ranking_attempts
-            WHERE comparability_key=? AND agent=? AND enabled
-        """,
+            f"SELECT coalesce(sum(attempts), 0) FROM ({_SPEND}) WHERE agent=?",
             [key, agent],
         ).fetchone()[0]
         if used >= spec.budget.runs_per_agent:
@@ -131,6 +138,13 @@ def reserve(
         return existing, False
     if db.execute("SELECT 1 FROM ranking_attempts WHERE run_id=?", [run_id]).fetchone():
         raise ValueError("Run ID already reserved")
+    _insert_attempt(db, reference, plan, run_id, agent, attempt, retry_of)
+    return run_id, True
+
+
+def _insert_attempt(db, reference, plan, run_id, agent, attempt, retry_of, started_at=None):
+    if type(attempt) is not int or attempt < 1 or (attempt == 1) != (retry_of is None):
+        raise ValueError("Invalid attempt history")
     enabled = reference.enabled_for(plan)
     request_id = plan["request_id"]
     key = reference.comparability_key
@@ -144,8 +158,8 @@ def reserve(
         """
         INSERT INTO ranking_attempts (
             run_id, request_id, attempt, retry_of, plan_digest, comparability_key,
-            agent, template, task, fold_plan, enabled, status, reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
+            agent, template, task, fold_plan, enabled, started_at, status, reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce(?::TIMESTAMPTZ, current_timestamp), 'running', ?)
     """,
         [
             run_id,
@@ -159,10 +173,10 @@ def reserve(
             plan["task"],
             plan["fingerprints"].get("membership"),
             enabled,
+            started_at,
             "running" if enabled else "opted_out",
         ],
     )
-    return run_id, True
 
 
 def _reservation(db, run_id, seconds, cost):
@@ -253,6 +267,8 @@ def persist(
     train_rows = []
     folds = result.tables.get("folds")
     if folds is not None and "train_rows" in folds:
+        if "point_id" in folds:
+            folds = folds.loc[folds.point_id == result.selected_point]
         train_rows = [int(v) for v in folds["train_rows"] if finite(v)]
     elif plan["task"] == "train":
         train_rows = [len(plan["partitions"]["partitions"]["train"])]
@@ -280,3 +296,44 @@ def persist(
             [run_id, key],
         )
     return result
+
+
+def import_attempt(db, reference, plan, run_id, result, started_at):
+    """Replay a trusted completed receipt without reserving a new fit or budget slot."""
+    record = result.diagnostics["ranking"]
+    db.execute(_SCHEMA)
+    _insert_attempt(
+        db,
+        reference,
+        plan,
+        run_id,
+        plan["agent"],
+        record["attempt"],
+        record["retry_of"],
+        started_at,
+    )
+    stored = db.execute(
+        "SELECT comparability_key FROM ranking_boards WHERE name=? AND version=?",
+        [reference.spec.name, reference.spec.version],
+    ).fetchone()
+    if stored != (reference.comparability_key,):
+        raise ValueError("Imported leaderboard conflicts with the frozen reference")
+    verified = persist(
+        db,
+        reference,
+        plan,
+        run_id,
+        result,
+        scoring_fingerprints=record["scoring_fingerprints"],
+        seconds=record["seconds"],
+        cost=result.diagnostics.get("cost"),
+    )
+    reason = db.execute("SELECT reason FROM ranking_attempts WHERE run_id=?", [run_id]).fetchone()[
+        0
+    ]
+    if (
+        verified.headline != result.headline
+        or record["reason"] != reason
+        or record["eligible"] != (reason is None)
+    ):
+        raise ValueError("Imported ranking evidence does not reproduce the stored decision")

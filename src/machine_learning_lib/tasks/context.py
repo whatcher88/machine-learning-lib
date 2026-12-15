@@ -19,6 +19,7 @@ class LocalTaskContext:
         dataset,
         *,
         predictor=None,
+        observe_test=None,
         frozen_scoring=None,
         required_diagnostics=frozenset(),
     ):
@@ -28,6 +29,7 @@ class LocalTaskContext:
         self._dataset = dataset
         self._pipeline = None
         self.predictor = predictor
+        self._observe_test = observe_test
         self._frozen_scoring = frozen_scoring or {}
         self._required_diagnostics = required_diagnostics
 
@@ -66,7 +68,11 @@ class LocalTaskContext:
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot fit another model")
         return LocalTaskContext(
-            self.project, request, self._dataset, required_diagnostics=required_diagnostics
+            self.project,
+            request,
+            self._dataset,
+            required_diagnostics=required_diagnostics,
+            observe_test=self._observe_test,
         )
 
     def fold_contexts(self):
@@ -122,7 +128,10 @@ class LocalTaskContext:
             and (self._pipeline is None or self._pipeline.output_schema is None)
         ):
             raise RuntimeError("Cannot request test rows before fitting the selected model")
-        return self._dataset.scoring_data(split)
+        batch = self._dataset.scoring_data(split)
+        if split == "test" and self._observe_test is not None:
+            self._observe_test(batch)
+        return batch
 
     def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema

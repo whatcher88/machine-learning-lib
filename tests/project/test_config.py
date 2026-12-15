@@ -142,10 +142,10 @@ def test_task_profile_and_leaderboard_do_not_inherit(project):
 def test_only_selected_task_options_are_validated(project):
     path = project.templates / f"{MODEL}.yaml"
     with path.open("a") as stream:
-        stream.write("  tune: {trials: 4}\n")
+        stream.write("  unknown_search: {trials: 4}\n")
     assert project.resolve(MODEL).options.outputs == {"predictions": True}
-    with pytest.raises(ConfigError, match="unknown task 'tune'.*train"):
-        project.resolve(MODEL, task="tune")
+    with pytest.raises(ConfigError, match="unknown task 'unknown_search'.*train"):
+        project.resolve(MODEL, task="unknown_search")
     with pytest.raises(ConfigError, match="nope.*local"):
         project.resolve(MODEL, profile="nope")
 

@@ -194,6 +194,7 @@ class Project:
             selection.entries,
             template.leaderboard,
             metric_definitions(metrics, self.registry),
+            task_logging=template.tasks.get(task, {}).get("log_to_leaderboard"),
         )
 
     def resolve(

@@ -124,14 +124,14 @@ def _get_run(db, store, run_id: str) -> RunResult:
     )
 
 
-def _insert_run(db, run_id, request, plan, request_hash):
+def _insert_run(db, run_id, request, plan, request_hash, *, attempt=1, retry_of=None):
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", run_id):
         raise ValueError("Expected a valid run ID")
     db.execute(
         """
         INSERT INTO runs (run_id, request_id, request_hash, project_name, template, task,
-                          profile, backend, status, plan, scoring_fingerprint)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+                          profile, backend, status, plan, scoring_fingerprint, attempt, retry_of)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
     """,
         [
             run_id,
@@ -144,6 +144,8 @@ def _insert_run(db, run_id, request, plan, request_hash):
             request.backend,
             canonical(plan),
             plan.get("fingerprints", {}).get("scoring"),
+            attempt,
+            retry_of,
         ],
     )
 
@@ -202,27 +204,26 @@ class ResultStore:
         plan, request_hash = _request(request, plan)
         with self._connection(write=True) as db:
             row = db.execute(
-                "SELECT run_id, request_hash, status FROM runs WHERE request_id=?",
+                "SELECT run_id, request_hash, status, attempt FROM runs "
+                "WHERE request_id=? ORDER BY attempt DESC LIMIT 1",
                 [request.request_id],
             ).fetchone()
+            retry_of, attempt = None, 1
             if row:
-                run_id, previous, status = row
+                previous_id, previous, status, number = row
                 if previous != request_hash:
                     raise ValueError("Conflicting body for an existing request ID")
                 if status == "running":
-                    raise RunInProgress(run_id)
-                if status == "failed" and retry_failed:
-                    db.execute(
-                        """
-                        UPDATE runs SET status='running', failure=NULL, finished_at=NULL
-                        WHERE run_id=?
-                    """,
-                        [run_id],
-                    )
-                    return run_id, True
-                return run_id, False
+                    raise RunInProgress(previous_id)
+                if status != "failed" or not retry_failed:
+                    return previous_id, False
+                retry_of, attempt = previous_id, number + 1
             run_id = f"{request.task}-{uuid4().hex}"
-            _insert_run(db, run_id, request, plan, request_hash)
+            if "ranking_reference" in plan:
+                from ._ranking import reserve_attempt
+
+                reserve_attempt(db, plan, run_id, retry_of)
+            _insert_run(db, run_id, request, plan, request_hash, attempt=attempt, retry_of=retry_of)
             return run_id, True
 
     def fail(self, run_id: str, reason: str) -> None:
@@ -230,12 +231,16 @@ class ResultStore:
             row = db.execute(
                 """
                 UPDATE runs SET status='failed', failure=?, finished_at=current_timestamp
-                WHERE run_id=? AND status='running' RETURNING run_id
+                WHERE run_id=? AND status='running' RETURNING plan
             """,
                 [reason, run_id],
             ).fetchone()
             if not row:
                 raise ValueError(f"Run {run_id!r} is not running")
+            if "ranking_reference" in json.loads(row[0]):
+                from ..ranking import fail
+
+                fail(db, run_id)
             db.execute(
                 "INSERT INTO attempt_failures(event_id, run_id, reason) VALUES (?, ?, ?)",
                 [uuid4().hex, run_id, reason],
@@ -249,28 +254,45 @@ class ResultStore:
         *,
         archive: bytes | None = None,
         plan: dict | None = None,
+        scoring_fingerprints: tuple[str, ...] = (),
     ) -> RunResult:
         self._check_owner(request)
         plan, request_hash = _request(request, plan)
         tables, summary = _prepare(result, archive)
         with self._connection(write=True) as db:
+            if "ranking_reference" in plan:
+                from ._ranking import seal_attempt
+
+                seal_attempt(db, plan, run_id, result, summary, scoring_fingerprints)
             self._commit(db, run_id, request, request_hash, plan, tables, summary, archive, "local")
             return _get_run(db, self, run_id)
 
     def _commit(self, db, run_id, request, request_hash, plan, tables, summary, archive, origin):
         if request.task != "train" and archive is not None:
             raise ValueError("Only train runs can publish a model archive")
-        matches = db.execute(
-            """
-            SELECT run_id, request_hash, status, summary FROM runs WHERE run_id=? OR request_id=?
-        """,
-            [run_id, request.request_id],
-        ).fetchall()
-        if not matches:
-            _insert_run(db, run_id, request, plan, request_hash)
+        match = db.execute(
+            "SELECT request_hash, status, summary FROM runs WHERE run_id=?", [run_id]
+        ).fetchone()
+        if not match:
+            if db.execute("SELECT 1 FROM runs WHERE request_id=?", [request.request_id]).fetchone():
+                raise ValueError("Run ID or request ID conflict")
+            record = (
+                summary["diagnostics"]["ranking"]
+                if origin == "sync" and "ranking_reference" in plan
+                else {}
+            )
+            _insert_run(
+                db,
+                run_id,
+                request,
+                plan,
+                request_hash,
+                attempt=record.get("attempt", 1),
+                retry_of=record.get("retry_of"),
+            )
         else:
-            key, previous, status, previous_summary = matches[0]
-            if len(matches) != 1 or key != run_id or previous != request_hash:
+            previous, status, previous_summary = match
+            if previous != request_hash:
                 raise ValueError("Run ID or request ID conflict")
             if status == "completed":
                 if previous_summary != canonical(summary):
@@ -423,6 +445,13 @@ class ResultStore:
                     "sync",
                 )
                 if created:
+                    if "ranking_reference" in plan:
+                        from ..ranking.ledger import import_attempt
+                        from ._ranking import reference
+
+                        import_attempt(
+                            db, reference(plan), plan, run_id, result, source["started_at"]
+                        )
                     db.execute(
                         "UPDATE runs SET started_at=?, finished_at=? WHERE run_id=?",
                         [source["started_at"], source["finished_at"], run_id],

@@ -1,0 +1,42 @@
+schema_version: 1
+extends: base.yaml
+model_name: example.search
+profile: local
+leaderboard: {name: units}
+evaluation:
+  segments:
+    Traffic:
+      low: "visits < 5"
+      high: "visits >= 5"
+tasks:
+  train:
+    outputs: {predictions: true}
+  cross_validation:
+    folds: 2
+    splitter: forward_time
+    gap_days: 1
+  validation_curves:
+    cv: cross_validation
+    parameter: pipeline.estimator.parameters.C
+    values: [0.1, 1.0, 10.0]
+    outputs: {predictions: true}
+  tune:
+    cv: cross_validation
+    trials: 3
+    search:
+      pipeline.estimator.parameters.C: [0.1, 1.0, 10.0]
+  feature_selection:
+    cv: cross_validation
+    min_features: 1
+    step: 1
+  learning_curves:
+    cv: cross_validation
+    fractions: [0.75, 1.0]
+    report_at: 1.0
+  time_learning_curves:
+    cv: cross_validation
+    window_days: [2]
+    report_at: 2
+  adversarial_validation:
+    folds: 2
+    log_to_leaderboard: false

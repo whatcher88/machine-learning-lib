@@ -44,15 +44,6 @@ Selected fields from a comparison of the fixture's baseline and diagnostic follo
 
 The publishing environment needs an optional `wandb` dependency for live use. `WandbTracker().client` raises `ImportError` with the core lock. The fake exercises the SDK surface including `reinit="create_new"`, exact run ID lookup and versioned artifacts. No live provider was used.
 
-The v1 store reuses the ID of a failed fit. Reproduce with a fresh request and store.
+The [v2 store tests](../store/test_recovery.py) cover first-write migration and retention of failed attempts. The [managed retry test](../api/test_experiments.py) exercises two attempts against the same project database and provider. A publication retry reuses the original attempt ID. A fit retry gets a new ID and consumes a new enabled attempt.
 
-```python
-first, _ = store.reserve(request, plan)
-store.fail(first, "fit interrupted")
-retry, _ = store.reserve(request, plan, retry_failed=True)
-assert first != retry  # Fails on the integration base.
-```
-
-For a new fit, integration needs an attempt-aware `reserve(request, plan, *, retry_failed=False) -> tuple[str, bool]` that preserves the first run and returns a new ID. The fixture test uses two temporary stores to exercise both attempts against one provider. Reusing a published ID with changed evidence yields a disputed receipt.
-
-The current store imports completed manifests. A failed attempt can already be queried, reported and published locally. Sync of a remote failure would need a verified failed-attempt import in the shared store. For now `store.get_manifest(failed_id)` raises `KeyError`. A matching receipt refresh uses the store's existing transactional finding and receipt helpers. No schema migration is included.
+The [trusted local source](../../src/machine_learning_lib/tracking/local_source.py) imports completed manifests. Failed attempts remain queryable and publishable in the original project. Provider reconciliation can refresh known records. Importing missing cloud results belongs to the cloud milestone.

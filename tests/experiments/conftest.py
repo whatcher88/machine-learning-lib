@@ -5,32 +5,15 @@ import sys
 import pytest
 
 from machine_learning_lib.config import open_project
-from machine_learning_lib.config._resolve import Selection
 from machine_learning_lib.data import load_dataset
-from machine_learning_lib.registry import catalog
-from machine_learning_lib.tasks import LocalTaskContext
-from machine_learning_lib.tasks.experiments import (
-    experiment_dataset,
-    resolve_experiment_options,
-    uses_task_settings,
-)
+from machine_learning_lib.tasks import LocalTaskContext, run_task
+from machine_learning_lib.tasks.experiments import experiment_dataset
 
 
 @pytest.fixture
 def project(example_project, monkeypatch):
     monkeypatch.syspath_prepend(str(example_project / "src"))
     before = set(sys.modules)
-    # The shared dispatcher is owned by integration. Model its two config hooks here.
-    monkeypatch.setitem(catalog._MODULES, "task", ("tasks.experiments",))
-    original = Selection.options
-
-    def options(self, task, *, segments=None):
-        entry = self.select("task", "task", task)
-        if uses_task_settings(entry):
-            return resolve_experiment_options(self.document, entry, self.registry)
-        return original(self, task, segments=segments)
-
-    monkeypatch.setattr(Selection, "options", options)
     try:
         yield open_project(example_project)
     finally:
@@ -64,10 +47,7 @@ def context(project):
 
 @pytest.fixture
 def run():
-    def execute(ctx):
-        return ctx.project.registry.lookup("task", ctx.request.task).create().run(ctx)
-
-    return execute
+    return run_task
 
 
 @pytest.fixture

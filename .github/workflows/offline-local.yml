@@ -25,6 +25,7 @@ jobs:
       - name: Test outside the source checkout
         env:
           PIP_NO_INDEX: "1"
+          ML_TEST_CACHE: ${{ runner.temp }}/ml-test-cache
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: |
@@ -56,7 +57,7 @@ jobs:
           if [ "${{ matrix.family }}" = torch ]; then
             python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements/py311-torch.lock
           else
-            python -m pip install -r requirements/py311-boosting.lock
+            python -m pip install -r requirements/py311-boosting.lock -r requirements/py311-optuna.lock
           fi
           python -m hatchling build -t wheel
           python -m pip install --no-index --no-deps dist/*.whl
@@ -64,11 +65,12 @@ jobs:
       - name: Exercise model and worker contracts outside the checkout
         env:
           PIP_NO_INDEX: "1"
+          ML_TEST_CACHE: ${{ runner.temp }}/ml-test-cache
         run: |
           cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
           python -I -W error -m pytest -q tests/models tests/api/test_model_reports.py \
-            tests/api/test_native.py tests/api/test_native_parity.py
+            tests/api/test_native.py tests/api/test_native_parity.py tests/experiments tests/api/test_experiments.py
       - name: Run the Python examples against the installed wheel
         if: matrix.family == 'boosting'
         env:

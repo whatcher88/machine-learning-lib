@@ -44,6 +44,7 @@ _BUILTINS = (
 
 # A family exports its own public adapters. Keep framework imports inside adapter methods.
 _MODULES = {
+    "task": ("tasks.experiments",),
     "calibrator": ("pipeline.calibrators",),
     "postprocessor": ("pipeline.postprocessors",),
     "preprocessor": ("pipeline.preprocessors",),

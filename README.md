@@ -53,7 +53,7 @@ report = project.run("example.baseline", task="evaluate", source=result.run_id)
 assert report.metrics == result.metrics and report.model_uri is None
 ```
 
-A request ID identifies one resolved request. Repeating it returns the same run. Changing the request under that ID fails. Use a new ID for another training run. After a failed fit, pass `retry_failed=True` or `--retry-failed` with the original ID to retry.
+A request ID identifies one resolved request. Repeating it returns the same run. Changing the request under that ID fails. Use a new ID for another training run. After a failed fit, pass `retry_failed=True` or `--retry-failed` with the original request ID. This creates a new run ID and preserves the failed attempt.
 
 Use the printed run ID in place of `RUN_ID` below.
 
@@ -85,6 +85,19 @@ print(cv.headline.metric, cv.headline.value, cv.headline.std)
 ```
 
 Each fold fits its own pipeline. Both score the same four test rows. The result reports the mean of the two test scores and their sample standard deviation. Use `train` to produce a loadable model. See [fold planning and results](docs/experiments.md) for the splitters, CatBoost example and table fields.
+
+## Compare experiments on a leaderboard
+
+Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population.
+
+```sh
+ml run example.search --agent baseline --request-id units-train --json
+ml validate example.search --task validation_curves --agent search --request-id units-grid --json
+ml run example.search --task validation_curves --agent search --request-id units-grid --json
+ml leaderboard units --json
+```
+
+Three candidates each fit two folds. Only the validation winner scores the four shared test rows. The [experiment walkthrough](docs/experiments.md#compare-the-search-with-training) shows how to compare the two run IDs, inspect the winning folds, record a finding and recover a pending publication. [Shared agent skills](docs/experiments.md#agent-workflows) use the same YAML and CLI.
 
 ## Choose a model
 

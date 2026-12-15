@@ -28,6 +28,17 @@ def _folds_match(reference, result, planned, rows):
     table = result.tables.get("folds")
     if table is None or not table.columns.is_unique:
         return False
+    if "selected" in table:
+        if "point_id" not in table or not table.selected.equals(
+            table.point_id == result.selected_point
+        ):
+            return False
+        # Search retains validation rows for every candidate. Only the winner sees test.
+        other = table.loc[~table.selected]
+        test_fields = [k for k in table if k == "test_rows" or k.startswith("test/")]
+        if other[test_fields].notna().any().any():
+            return False
+        table = table.loc[table.selected]
     records = table.to_dict("records")
     if len(records) != planned or any(
         type(r.get("fold")) is not int
@@ -112,7 +123,7 @@ def exclusion(
             return "incomplete"
     if headline.value != result.metrics[f"test/{headline.metric}"]:
         return "disputed"
-    keys = plan["partitions"]["partitions"]["test"]
+    keys = plan.get("scored_keys", plan["partitions"]["partitions"]["test"])
     if task in _SINGLE:
         planned = 1
         if (

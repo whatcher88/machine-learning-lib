@@ -1,6 +1,6 @@
 # Architecture checkpoint
 
-The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) includes the native Python checkpoint between models and experiments. The remaining work concerns experiments and cloud execution. Consumer adoption has its own schedule.
+The [quickstart](../README.md#try-the-local-fixture) and [model guide](models.md) describe local training, evaluation, persistence and reload. The [design](design.md) describes the larger product. The [implementation plan](implementation.md) includes the native Python checkpoint between models and experiments. The [experiment guide](experiments.md) covers local search, leaderboards and agent workflows. Consumer adoption has its own schedule.
 
 ## Shared decisions
 
@@ -114,37 +114,43 @@ The installed Python 3.11 wheel has SHA-256 `0562a07af4f9bfa4ac2790f4e57b18e9502
 
 ## Milestone 3 first integration
 
-Base `b994f7b` is the Milestone 2.5 merge on `codex/m2-integration`. Its installed-wheel, boosting and Torch CI jobs passed. The [experiment guide](experiments.md) describes the local task, the shared score and what remains outside this first integration.
+Base `b994f7b` is the Milestone 2.5 merge on `codex/m2-integration`. Its installed-wheel, boosting and Torch CI jobs passed. The [experiment guide](experiments.md) describes the local task and the shared score.
 
 On December 14, 2026, all 146 Python modules and the type marker matched both installations and the wheel with SHA-256 `5cf2519396be9316047979b00b8b1046c419d1a999d5a38bea7dbec666a8df68`. Tests ran offline outside the checkout on Python 3.11.8 with warnings treated as errors. The full installation passed 470 tests. Core passed 397 and skipped 73 optional cases. A subsequent 38-test contract, task and fold check passed in each environment, including 14 additional cases. Across both passes, the full installation passed **484 distinct tests** and core passed **411**. Ruff passed on all changed Python files.
 
 - [Fold tests](../tests/data/test_folds.py) exercise all four splitters, composite keys, outcome availability, overlap rejection and the order of inner holdouts.
 - [Task tests](../tests/project/test_cross_validation.py) exercise independent fits, validation before test access, missing tie-breaks, duplicate folds, regression, weighted multiclass scoring, class order and sparse segments.
 - [The example CLI test](../tests/api/test_local_run.py) recomputes both test scores from keyed predictions. The [CatBoost test](../tests/api/test_native_parity.py) covers mixed data, sampling, fold diagnostics, two inner holdouts and segment counts.
-- [Summary tests](../tests/contracts/test_experiment_summaries.py) check the fixture against the same aggregation used by CV. Its proposed standings remain acceptance cases for ranking.
+- [Summary tests](../tests/contracts/test_experiment_summaries.py) check the fixture against the same aggregation used by CV. The ranking tests check its expected standings.
+
+## Milestone 3 local workflows
+
+The integration on top of `bf1ec06` connects the experiment tasks, ranking and tracking workstreams. The [search recipe](../tests/fixtures/example/templates/example.search.yaml) and [leaderboard](../tests/fixtures/example/leaderboards/units.yaml) are executable from the [quickstart](../README.md#compare-experiments-on-a-leaderboard).
+
+- **Selection.** The [installed API checks](../tests/api/test_experiments.py) exercise the real task dispatcher. Three validation candidates yield six fold rows with exactly two test scores. Training scores about 0.46752 MAE and the selected curve point scores 0.47913. The diagnostic returns drift evidence with no headline.
+- **Ranking and tracking.** The [configured adapter test](../tests/tracking/test_wandb.py) uses the W&B SDK interface with a local double. It compares the stored headline fields and selected point across training, CV and a search with a second seed. It checks the diagnostic exclusion and disputes a modified score. No live account or credentials are used.
+- **Recovery.** The [store tests](../tests/store/test_recovery.py) read a version 1 database and migrate it on the first write. A fit retry creates a distinct attempt. Repeating a publication or importing a verified run preserves its ID. Local sync transfers completed runs and findings. A missing failed parent still counts toward an imported retry’s budget.
+- **Agents.** Both client directories link to seven [shared skills](../skills/). The [CLI workflow](experiments.md#agent-workflows) uses YAML, bounded result queries, selected folds, pinned comparisons and attributed findings.
+
+### Installed verification on December 15, 2026
+
+The wheel has SHA-256 `bd207e73437920fd8c09a79587410c48c4eb0457d82a2f7a8552a66a54c772ce`. All 171 modules and `py.typed` matched the checkout and both installations. Each suite ran outside the checkout with Python 3.11.8, package indexes disabled and warnings treated as errors. Both environments passed `uv pip check`.
+
+| Installation | Tests passed | Optional skips |
+|---|---:|---:|
+| Core | 553 | 88 |
+| Core with CatBoost, LightGBM, XGBoost, Torch on CPU and Optuna | 641 | 0 |
+
+Two simultaneous CLI processes submitted identical recipes under different agent IDs. Both ranked first on the three rows remaining after the evaluation filter. The test verified that the provider received no row keys. The [documented comparison](experiments.md#compare-the-search-with-training) reused both CLI run IDs in Python and reproduced the MAE difference of +0.01161275. Syncing twice to a second store refreshed both results without duplicates.
+
+All four [example notebooks](../examples/) ran as Python cells against the full installation. Ruff passed on the changed Python files and the repository-wide E4, E7, E9 and F checks. The skill validator accepted all seven definitions. Both directories resolve to the same seven files.
 
 ## Remaining ownership and acceptance criteria
 
-Use the [design checklist](design.md#build-checklist) for work that spans milestones. Start consumer compatibility checks when each project begins migration.
+Use the [design checklist](design.md#build-checklist) for cross-milestone gates. The [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) separates image building, S3 and the SageMaker lifecycle once the request and completion manifests are agreed.
 
-| Design area | Owner and timing | Remaining acceptance test |
-|---|---|---|
-| [Segments](design.md#segment-evaluation) | M3 Experiments | Apply the existing selected-point segment aggregation to searches. Keep fold-specific operating points visible. |
-| [Experiment tasks](design.md#how-tasks-use-the-training-pool) | M3 Experiments | Reuse the fold executor for Optuna tuning, curves and feature selection. Add temporal analysis, adversarial validation, drift and custom task options. |
-| [Ranking and tracking](design.md#ranking-and-tracking) | M3 Ranking and Tracking | Frozen scoring population and objective, budgets and reservations, selection and ties, retry recovery, opt-out precedence, W&B and DuckDB summary parity |
-| [Agent workflows](design.md#agent-skills) | M3 Agent workflows | Install both clients' experiment and result skills, compare runs by ID, attach versioned findings, verify concurrent writes, attribution and audit history |
-| [Cloud execution](design.md#running-on-aws) | M4 Cloud | S3 mirror and sync, CPU/GPU images, SageMaker logs, reconnect and cost limits. Prove local/remote parity in a separately authorized job |
-| [Adoption](design.md#project-adoption) | Each consumer migration | Fortify and PC Factory translators, fixtures, original artifact compatibility and project-specific parity when that consumer begins migrating |
-
-## Parallel restart
-
-Branch from the same tested `codex/m3-integration` commit in separate worktrees. Use the [shared examples](../tests/fixtures/experiments/summaries-v1.json) and [score contract](experiments.md#shared-summary) in each session. Integration owns shared types, registry contracts, configuration dispatch and fixtures. Keep assignment tests with their implementations.
-
-| Session | First independent proof | Dependency for combining |
-|---|---|---|
-| Integration | Maintain the shared score, fold and CLI contracts. Coordinate task configuration and registration | Preserve train, evaluate, reload and rollback behavior |
-| Experiments | Start with validation curves on a small parameter grid. Choose by validation mean, direction and tie-breaks | Reuse `fit_point` and `score_point`. Prove only the chosen parameter reaches test before sharing selection with tuning and feature selection |
-| Ranking | Rank fixture summaries in DuckDB with ties, exclusions, retries and incomplete folds | Compare fixture and real CV summaries. Require a verified comparison key before ranking |
-| Tracking and queries | Use a local tracker double to test publication and lookup by run ID | Compare with local standings, then exercise agent workflows after CLI output is stable |
-
-The [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) lists follow-on dependencies. Continue to run checks A–E and the public release checks at each integration point.
+| Area | Remaining check |
+|---|---|
+| [Clients and tracking](design.md#agent-skills) | Exercise discovery and submission in the two actual clients. Check live W&B readback in an authorized project. Local automation uses CLI processes and an offline provider. |
+| [Cloud execution](design.md#running-on-aws) | Milestone 4 covers remote discovery, S3 artifacts, CPU and GPU images, SageMaker logs, reconnect and cost limits. Prove local and remote parity in a separately authorized job. |
+| [Adoption](design.md#project-adoption) | Start Fortify and PC Factory translators, original artifact compatibility and project-specific parity when each consumer begins migration. |

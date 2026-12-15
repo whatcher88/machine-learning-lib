@@ -23,7 +23,12 @@ def run_task(ctx: LocalTaskContext) -> TaskResult:
             raise ValueError("Evaluation requires a frozen model")
         task = EvaluateTask(ctx.predictor)
     else:
-        task = ctx.project.registry.lookup("task", name).create(**ctx.options.parameters)
+        from .experiments import uses_task_settings
+
+        entry = ctx.project.registry.lookup("task", name)
+        task = (
+            entry.create() if uses_task_settings(entry) else entry.create(**ctx.options.parameters)
+        )
     result = task.run(ctx)
     if not isinstance(result, TaskResult) or result.schema_version != 1:
         raise ValueError("Expected a version 1 TaskResult")

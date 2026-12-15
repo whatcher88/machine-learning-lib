@@ -20,6 +20,7 @@ Choices = Annotated[list[Choice], Field(min_length=1)]
 class TaskSettings(Schema):
     """An opt-in options_schema for tasks that read typed fields from ctx.options."""
 
+    log_to_leaderboard: bool | None = None
     supports_segments: ClassVar[bool] = True
     score_on: Literal["test", "validation"] = "test"
     outputs: Outputs = Field(default_factory=Outputs)
@@ -61,7 +62,7 @@ def resolve_experiment_options(document: Document, entry: Entry, registry: Regis
     key = f"tasks.{entry.name}"
     options = document.validate(entry.symbol.options_schema, key=key)
     template = document.validate(Template)
-    params = options.model_dump(exclude={"outputs", "score_on"})
+    params = options.model_dump(exclude={"outputs", "score_on", "log_to_leaderboard"})
     if isinstance(options, ExperimentOptions):
         # Only borrow split settings. Unselected CV outputs need not be resolvable.
         policy = template.tasks.get(options.cv, {}).copy()

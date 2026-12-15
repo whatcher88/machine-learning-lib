@@ -52,6 +52,14 @@ The [visits project](fixtures/visits/templates/visits.yaml) is read-only. Copy i
 
 Run `python -I -W error -m pytest -q tests/api/test_native.py tests/api/test_native_parity.py` from the copied test directory's parent after installing the wheel. Core checks cover local stages and metrics, repeated fits, class order, held-out correction, trust and a managed logistic regression comparison. The optional checks include both Torch networks, all three boosters, the [documented CLI workflow](../docs/python.md#run-a-managed-experiment) and replay after editing YAML. The threshold tests edit the cutoff before fitting, after fitting and after reload. The comparison notebook checks that two CatBoost candidates keep independent results. Run the three notebooks with the CatBoost extra and a Python 3.11 Jupyter kernel. The custom component example also runs with the core wheel alone. The boosting CI job also runs the Python cells against the installed wheel outside the checkout. Keep the examples executable as plain Python. No notebook dependency is needed by the library.
 
+## Experiments, ranking and tracking
+
+The [end-to-end tests](api/test_experiments.py) use the installed CLI and isolated workers. The [W&B checks](tracking/test_wandb.py) use a fake SDK. They need no credentials and make no provider requests. Install the [Optuna pins](../requirements/py311-optuna.lock) to include tuning. Run these checks from the directory that holds the copied tests.
+
+```sh
+python -I -W error -m pytest -q tests/api/test_experiments.py tests/experiments tests/ranking tests/tracking tests/store
+```
+
 ## Optional CPU models
 
 The core suite skips tests that need an absent model library. To include them all, install the [boosting pins](../requirements/py311-boosting.lock) and [Torch pins](../requirements/py311-torch.lock) alongside the test lock. The Linux x86-64 Torch build comes from the [PyTorch CPU index](https://download.pytorch.org/whl/cpu). The optional files pin the model libraries. Each trained model records the full runtime dependency set and content digests in its own environment lock.
@@ -60,7 +68,7 @@ With cached packages and the wheel environment from the preceding section, run t
 
 ```sh
 uv pip install --offline --python "$work/env/bin/python" \
-  -r requirements/py311-test.lock -r requirements/py311-boosting.lock -r requirements/py311-torch.lock
+  -r requirements/py311-test.lock -r requirements/py311-boosting.lock -r requirements/py311-torch.lock -r requirements/py311-optuna.lock
 uv pip check --python "$work/env/bin/python"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PIP_NO_INDEX=1
 (cd "$work" && env/bin/python -I -W error -m pytest -q tests)
