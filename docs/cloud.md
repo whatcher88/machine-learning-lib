@@ -81,13 +81,13 @@ The store must be trusted independently of the file digests. A checksum alone ca
 
 ## Parallel assignments
 
-Start each branch at the same tested `codex/m4-integration` commit. Keep shared contract changes with integration. Each branch can run its tests with local doubles. The shared fixture uses CPU, a single worker and a small Parquet file. The following paths are relative to `src/machine_learning_lib/backends/cloud/`. Each owner adds tests under the corresponding subdirectory of `tests/cloud/` and uses an independent worktree and cache.
+All three adapters started at `d87816a` and were combined on `codex/m4-integration`. Their tests use local doubles and the shared CPU fixture. The paths below are relative to `src/machine_learning_lib/backends/cloud/`. Follow the [parallel development plan](implementation.md#parallel-work-after-the-first-local-run) for new PRs targeting `main`.
 
-| Branch | Owns | First independent proof |
+| Branch | Implementation | Offline checks |
 |---|---|---|
-| `codex/m4-images` | `build/` and the top-level `docker/` directory for CPU and GPU images, build context and push adapter | Build offline from pinned wheels. Exclude data and credentials. Emit a receipt from inside the image and reject a missing category, stale wheel or wrong target. |
-| `codex/m4-s3` | `s3/` for the S3 implementation of `ArtifactStore`, discovery and versioned findings | Reuse [the object tests](../tests/cloud/test_objects.py). Prove conditional replay, pinned revision reads, pagination, missing objects, interrupted uploads and late findings. |
-| `codex/m4-sagemaker` | `sagemaker/` for the SageMaker API adapter and durable handles | Reconcile by job name before submitting, preserve IDs on disconnect, enforce timeout and concurrency, expose logs and recover failures and cancellation. |
+| `codex/m4-images` | `build/` and the top-level `docker/` directory for CPU and GPU images, build context and push adapter | The [image tests](../tests/cloud/images/) check the pinned build context, exclusions, installed exports and image receipts. See the [Docker handoff](../docker/README.md) for the launcher contract. |
+| `codex/m4-s3` | `s3/` for the S3 implementation of `ArtifactStore`, discovery and versioned findings | The [storage tests](../tests/cloud/s3/) cover conditional replay, pinned revision reads, pagination, missing objects, interrupted uploads and late findings. |
+| `codex/m4-sagemaker` | `sagemaker/` for the SageMaker API adapter and durable handles | The [job tests](../tests/cloud/sagemaker/) check reconnection, job identity, concurrency, timeouts, logs and cancellation. |
 
 Run `python -I -W error -m pytest -q tests/contracts tests/cloud` against the installed wheel and copied tests. Return the branch, base and handoff commit, verification output and any shared interface needed by the adapter. Keep the synthetic overlay free of credentials. Use a local double for every provider operation in this stage.
 

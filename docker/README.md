@@ -88,6 +88,7 @@ The launcher owns publication and completion handling. The probe uses
 any project files. It can run before the launcher has been integrated.
 Check the launcher import in the installed wheel before releasing a base.
 
-Run `python -I -W error -m pytest -q tests/cloud/build` explicitly when pytest's
-default recursion excludes directories called `build`. Check that the installed
-wheel includes the Python modules and all three recipes before running tests.
+The standard test suite includes the image checks. To run them separately,
+use `python -I -W error -m pytest -q tests/cloud/images` against an installed wheel
+and a copy of the tests outside the checkout. The wheel must include the Python
+modules and all three Dockerfile recipes.
