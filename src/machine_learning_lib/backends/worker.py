@@ -100,6 +100,12 @@ def _execute(work: Path, control) -> None:
     bind_board(project, resolution, plan, frame, inputs["log_to_leaderboard"])
     plan["runtime_digest"] = sha256(lock).hexdigest()
     plan["package_versions"] = {k: v["version"] for k, v in json.loads(lock)["packages"].items()}
+    if request.backend == "sagemaker":
+        from .cloud.images import bind_image
+
+        if frame is not None:
+            raise ValueError("SageMaker requires an immutable snapshot, not an in-memory frame")
+        bind_image(project, plan)
     plan["sources"] = {k: str(v) for k, v in resolution.sources.items()}
     plan["parent_digests"] = {str(k): v for k, v in resolution.parent_digests.items()}
     if inputs["source_sha256"]:
@@ -115,6 +121,7 @@ def _execute(work: Path, control) -> None:
                 plan["log_to_leaderboard"],
                 plan.get("ranking_reference"),
                 inputs["metadata"],
+                *([plan["cloud"]] if "cloud" in plan else []),
             ],
             sort_keys=True,
         ).encode()

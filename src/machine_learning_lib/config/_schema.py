@@ -1,4 +1,4 @@
-"""YAML shapes supported by the local training request."""
+"""YAML shapes for project training requests."""
 
 from datetime import date
 from typing import Annotated, Literal
@@ -48,6 +48,17 @@ class SageMaker(Schema):
     instance_count: PositiveInt
     image: Text
     timeout_seconds: PositiveInt
+    region: Text
+    role_arn: Annotated[Text, Field(pattern=r"^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$")]
+    s3_prefix: Text
+    max_concurrent_jobs: PositiveInt
+    device: Literal["cpu", "cuda"] = "cpu"
+
+
+class Image(Schema):
+    base: Text
+    repository: Text
+    receipt: Text | None = None
 
 
 class Results(Schema):
@@ -62,6 +73,7 @@ class Tracking(Schema):
 
 
 class Marker(Schema):
+    images: dict[Text, Image] = Field(default_factory=dict)
     project_name: Text
     templates: Text = "templates"
     profiles: dict[Text, Annotated[Local | SageMaker, Field(discriminator="backend")]] = Field(
