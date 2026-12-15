@@ -14,7 +14,7 @@ from ...contracts import Task
 from ...types import Batch, DatasetSpec, ResolvedRequest, TaskResult, TrainingData
 from ..context import LocalTaskContext
 from .options import ExperimentOptions
-from .search import Search
+from .search import ExperimentRunner
 
 Fraction = Annotated[float, Field(gt=0, le=1)]
 
@@ -85,11 +85,11 @@ def _prepare(data: TrainingData, *, size, seed, time_col) -> TrainingData:
 
 def _curve(ctx, sizes, attribute, *, time_col=None):
     report = sizes.index(ctx.options.parameters["report_at"])
-    search = Search(ctx, report_point=f"point_{report}")
+    runner = ExperimentRunner(ctx, report_point=f"point_{report}")
     for i, size in enumerate(sizes):
         prepare = partial(_prepare, size=size, seed=ctx.request.trainer.seed, time_col=time_col)
-        search.fit(ctx, f"point_{i}", prepare_fold=prepare, **{attribute: size})
-    return search.finish("curve")
+        runner.run_candidate(ctx, f"point_{i}", prepare_fold=prepare, **{attribute: size})
+    return runner.evaluate_selected_candidate("curve")
 
 
 @register.task("learning_curves")

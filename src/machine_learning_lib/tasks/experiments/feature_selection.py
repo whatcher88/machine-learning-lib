@@ -12,10 +12,10 @@ from ... import register
 from ...contracts import Task
 from ...types import TaskResult, TrainingData
 from ..context import LocalTaskContext
-from ..cross_validation import FittedPoint
+from ..cross_validation import CrossValidationResult
 from ..scoring import predict_batch
 from .options import ExperimentOptions
-from .search import Search
+from .search import ExperimentRunner
 
 
 class FeatureSelectionOptions(ExperimentOptions):
@@ -63,7 +63,7 @@ def _training_subset(data: TrainingData, features: tuple[str, ...]) -> TrainingD
     )
 
 
-def _native(point: FittedPoint, features):
+def _native(point: CrossValidationResult, features):
     """Sum expanded columns within a fold, then weight each fold equally."""
     scores = {name: [] for name in features}
     methods = set()
@@ -120,7 +120,7 @@ class FeatureSelectionTask(Task):
             "estimator", ctx.request.pipeline.estimator.name, problem=ctx.request.problem
         )
         native = estimator.capabilities.feature_importance
-        search = Search(ctx)
+        runner = ExperimentRunner(ctx)
         while len(features) >= minimum:
             required = (
                 frozenset({"feature_importance"})
@@ -128,7 +128,7 @@ class FeatureSelectionTask(Task):
                 else frozenset()
             )
             candidate = ctx.for_point(_subset(ctx.request, features), required_diagnostics=required)
-            point = search.fit(
+            point = runner.run_candidate(
                 candidate,
                 f"features_{len(features)}",
                 prepare_fold=partial(_training_subset, features=features),
@@ -143,4 +143,4 @@ class FeatureSelectionTask(Task):
             dropped = set(sorted(features, key=scores.get)[:count])
             features = tuple(name for name in features if name not in dropped)
             del point
-        return search.finish("selection")
+        return runner.evaluate_selected_candidate("selection")

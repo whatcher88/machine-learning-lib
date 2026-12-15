@@ -235,7 +235,17 @@ Store the factor together with the correction cutoff, group key, input and outpu
 | Train | One fitted pipeline. After reload, the same keys and features reproduce the same ordered predictions within the adapter tolerance |
 | Evaluate | Frozen model or stored predictions. No fitting. Preserve the parent run ID and every input digest |
 | CV | One fresh instance per fold. Each model scores the exact same filtered test keys. Preserve validation scores separately |
-| Search | Select by validation before requesting test access. Retain diagnostics according to scope. Publish the selected point once |
+| CV experiments | Select by validation or use the learning curve’s preset `report_at`. Score only the selected candidate on test. Retain diagnostics according to scope |
 | Diagnostic | Label the result diagnostic and omit a competitive rank |
 
 See the [output matrix](design.md#the-task-result-contract) for table names, storage and optional diagnostics. A new component is ready when a consumer can discover it by name, exercise it through a real task, inspect supported outputs and reproduce predictions after a clean reload.
+
+### How the task loops fit together
+
+The [example validation curve](../tests/fixtures/example/templates/example.search.yaml) tries three values of `C` on two folds. Each value is one candidate, identified by `point_id` in the result tables.
+
+1. [`ValidationCurvesTask`](../src/machine_learning_lib/tasks/experiments/validation_curves.py) calls [`ExperimentRunner.run_candidate()`](../src/machine_learning_lib/tasks/experiments/search.py) once per value.
+2. [`fit_cross_validation()`](../src/machine_learning_lib/tasks/cross_validation.py) loops over the folds. Each fold calls the same [`ctx.fit()`](../src/machine_learning_lib/tasks/context.py) as [`TrainTask`](../src/machine_learning_lib/tasks/train.py), then predicts and scores its validation rows. The resulting `CrossValidationResult` holds the candidate’s fitted models and validation scores.
+3. After all six fits, `runner.evaluate_selected_candidate()` calls `evaluate_folds_on_test()` once. It reuses both models from the candidate with the lowest mean validation error and averages their scores on the same test rows.
+
+Plain cross-validation runs steps 2 and 3 for one candidate directly. [Tuning](../src/machine_learning_lib/tasks/experiments/tune.py) runs the outer loop over Optuna trials. [Learning curves](../src/machine_learning_lib/tasks/experiments/learning_curves.py) vary the training rows within each fold and fix the test candidate with `report_at` before fitting.

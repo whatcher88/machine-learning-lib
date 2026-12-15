@@ -79,7 +79,10 @@ def test_fixture_validation_decides_then_test_evidence_defines_headline(
 
     from machine_learning_lib import Report
     from machine_learning_lib.tasks import LocalTaskContext
-    from machine_learning_lib.tasks.experiments.search import Search, parameter_point
+    from machine_learning_lib.tasks.experiments.search import (
+        ExperimentRunner,
+        parameter_point,
+    )
 
     fixture = Path(__file__).parents[1] / "fixtures/experiments/summaries-v1.json"
     data = json.loads(fixture.read_text())
@@ -105,10 +108,11 @@ tasks:
         return Report({"units_mae": next(test if include_segments else validation)})
 
     monkeypatch.setattr(LocalTaskContext, "evaluate", report)
-    search = Search(ctx)
+    runner = ExperimentRunner(ctx)
     for key, value in zip(evidence["validation"], [0.1, 1.0], strict=True):
-        search.fit(parameter_point(ctx, {"pipeline.estimator.parameters.C": value}), key)
-    result = search.finish("trials")
+        candidate = parameter_point(ctx, {"pipeline.estimator.parameters.C": value})
+        runner.run_candidate(candidate, key)
+    result = runner.evaluate_selected_candidate("trials")
     assert result.metrics == expected["metrics"]
     assert result.selected_point == expected["selected_point"]
     assert asdict(result.headline) == {**expected["headline"], "comparability_key": None}
