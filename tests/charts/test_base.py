@@ -1,0 +1,129 @@
+"""The public chart API works on frames that have no associated project."""
+
+import json
+from itertools import product
+
+import pandas as pd
+import pytest
+
+pytest.importorskip("plotly")
+
+
+@pytest.fixture
+def charts():
+    from machine_learning_lib import charts
+
+    return charts
+
+
+@pytest.mark.parametrize("kind", ["line", "scatter", "bar"])
+def test_grid_and_legend(charts, kind):
+    data = pd.DataFrame(
+        product(["A", "B", "C"], range(3), ["Web", "Store"], [2, 1]),
+        columns=["region", "category", "channel", "month"],
+    ).assign(actual=1, forecast=2)
+    opts = dict(
+        x="month",
+        metrics=["actual", "forecast"],
+        color="channel",
+        facet_col="region",
+        facet_row="category",
+    )
+    figure = charts.create_chart(data, kind, **opts).figure
+    assert len(figure.data) == 36
+    assert len({trace.xaxis for trace in figure.data}) == 9
+    legend = [trace for trace in figure.data if trace.showlegend]
+    assert [t.name for t in legend] == [
+        "Web · actual",
+        "Web · forecast",
+        "Store · actual",
+        "Store · forecast",
+    ]
+    assert len({t.legendgroup for t in figure.data}) == 4
+    assert legend[0].marker.color == legend[1].marker.color != legend[2].marker.color
+    if kind == "line":
+        assert list(legend[0].x) == [1, 2]
+        assert legend[0].line.dash != legend[1].line.dash
+    sparse = data[(data.region != "B") | (data.category != 1)]
+    fig = charts.create_chart(sparse, kind, **opts).figure
+    assert "xaxis9" in fig.layout and len(fig.data) == 32
+    assert all(t.xaxis != "x5" for t in fig.data)
+
+
+def test_aliases(charts):
+    frame = pd.DataFrame(
+        {"step": [1, 2], "metric": [2, 3], "value": [8, 9], "unused": [3, 3]}
+    )
+    saved = frame.copy()
+    one = charts.line(frame, x="step", metric="metric")
+    assert list(one.figure.data[0].y) == [2, 3]
+    assert not one.figure.data[0].showlegend
+    for kw in ({"metrics": ["metric", "value"]}, {"y": ["metric", "value"]}):
+        result = charts.line(frame, x="step", **kw)
+        assert [list(t.y) for t in result.figure.data] == [[2, 3], [8, 9]]
+        assert "unused" not in result.data
+    pd.testing.assert_frame_equal(saved, frame)
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"metric": "a", "y": "a"},
+        {"y": []},
+        {"metrics": ["a", "a"]},
+        {"y": "missing"},
+        {"y": "name"},
+        {"y": "a", "color": "missing"},
+        {"y": "a", "imaginary": True},
+    ],
+)
+def test_bad_mappings(charts, opts):
+    with pytest.raises((ValueError, TypeError)):
+        charts.line(pd.DataFrame(dict(n=[1], a=[2], name=["abc"])), x="n", **opts)
+
+
+def test_numeric_color_and_repeated_x(charts):
+    rows = pd.DataFrame({"step": [1, 1], "fold": [0, 1], "value": [2, 3]})
+    with pytest.raises(ValueError, match="color"):
+        charts.line(rows, x="step", y="value")
+    plotted = charts.line(rows, x="step", y="value", color="fold")
+    assert [t.name for t in plotted.figure.data] == ["0", "1"]
+    assert all("markers" in t.mode for t in plotted.figure.data)
+    assert len(charts.scatter(rows, x="step", y="value").figure.data[0].x) == 2
+
+
+def test_eda_distributions_and_ranked_bars(charts):
+    data = pd.DataFrame(
+        {"name": ["A", "B", "A", "B"], "value": [0, 3, 1, 4], "rank": [2, 1, 1, 2]}
+    )
+    hist = charts.histogram(data, x="value", color="name", bins=4).figure
+    assert hist.data[0].xbins == hist.data[1].xbins
+    assert hist.data[0].xbins.size == 1
+    assert list(charts.box(data, x="name", y="value").figure.data[0].y) == [0, 3, 1, 4]
+    bars = charts.bar(
+        data.iloc[:2], x="name", y="value", order_by="rank", orientation="horizontal"
+    ).figure
+    assert list(bars.data[0].y) == ["B", "A"] and bars.data[0].orientation == "h"
+    assert bars.layout.yaxis.autorange == "reversed"
+
+
+def test_figure_text_and_safe_offline_html(charts):
+    data = pd.DataFrame({"x": [1, 2], "y": [3, 4], "group": ["North", "South"]})
+    result = charts.line(
+        data,
+        x="x",
+        y="y",
+        facet_col="group",
+        title="Amounts <b>",
+        subtitle="By region",
+        caption="First line\nSecond line </script>",
+    )
+    assert "Amounts &lt;b&gt;" in result.figure.layout.title.text
+    payload = json.loads(result.to_json())
+    assert "By region" in json.dumps(payload["layout"])
+    captions = [a for a in result.figure.layout.annotations if "First line" in a.text]
+    assert len(captions) == 1 and "<br>" in captions[0].text
+    html = result.to_html()
+    assert "Plotly.newPlot" in html and '<script src="https://' not in html
+    assert "Second line </script>" not in html
+    assert len(html) > 1_000_000
