@@ -1,6 +1,8 @@
 """Drive the public front doors and real AWS adapters with offline provider doubles."""
 
 import json
+import os
+from base64 import b64decode, b64encode
 from pathlib import Path
 
 import pytest
@@ -135,10 +137,15 @@ def test_dry_run_does_not_reconcile_or_reserve(cloud, services, capsys):
     assert len(services.training.creates) == 1
 
 
+def restore_objects(client, path):
+    for bucket, key, versions in json.loads(path.read_bytes()):
+        client.versions[bucket, key] = {
+            v: b64decode(data, validate=True) for v, data in versions.items()
+        }
+
+
 def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, tmp_path):
-    import os
     import subprocess
-    from base64 import b64decode, b64encode
     from hashlib import sha256
     from shutil import copyfile, copytree
 
@@ -212,10 +219,10 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     assert [json.loads(line) for line in check.stdout.splitlines()] == [
         {"run_id": handle.run_id, "tracking": "pending"}
     ] * 2
-    for bucket, key, versions in json.loads((image / "versions.json").read_bytes()):
-        services.storage.versions[bucket, key] = {
-            v: b64decode(data) for v, data in versions.items()
-        }
+    # CI hands only the synthetic versioned objects to a fresh runner, never the database.
+    if output := os.environ.get("ML_TEST_CLOUD_EXPORT"):
+        copyfile(image / "versions.json", output)
+    restore_objects(services.storage, image / "versions.json")
     body["TrainingJobStatus"] = "Completed"
     assert handle.completion().template == MODEL
     assert ml.project(root).run_handle(handle.run_id).wait().status == "Completed"
@@ -241,6 +248,47 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     with ml.load(restored.model_uri, project=fresh, isolated=True) as model:
         features = pd.read_parquet(fresh / "data/rows.parquet").set_index("id")[["visits", "price"]]
         assert model.predict(features).keys.equals(features.index)
+
+
+def test_recover_on_clean_runner(example_project, services, capsys, monkeypatch, tmp_path):
+    """Only the producing job fits. The receiving job starts with empty stores."""
+    import pandas as pd
+    import yaml
+
+    mirror = os.environ.get("ML_TEST_CLOUD_IMPORT")
+    if not mirror:
+        pytest.skip("Set ML_TEST_CLOUD_IMPORT to the producing job's synthetic objects")
+    monkeypatch.setenv("ML_CACHE_DIR", str(tmp_path / "empty-cache"))
+    marker = example_project / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_bytes())
+    overlay = Path(__file__).parents[2] / "fixtures/sagemaker.yaml"
+    config["profiles"].update(yaml.safe_load(overlay.read_bytes())["profiles"])
+    marker.write_text(yaml.safe_dump(config))
+    project = ml.project(example_project)
+    assert not project.results_path.exists()
+    restore_objects(services.storage, Path(mirror))
+    (row,) = cli(capsys, example_project, "sync", "--profile", "remote", "--template", MODEL)
+    assert row["status"] == "imported", row
+    run_id = row["run_id"]
+    (again,) = project.sync(profile="remote", run_id=run_id)
+    assert again["status"] == "refreshed", again
+    assert not services.training.creates
+    assert all(call[0] != "put" for call in services.storage.calls)
+
+    # Remove the remote objects and verify inspection and inference from DuckDB alone.
+    services.storage.versions.clear()
+    calls = len(services.storage.calls)
+    assert len(ml.list_runs(project=project)) == 1
+    report = cli(capsys, example_project, "inspect", run_id)
+    assert report["metrics"]["test/units_mae"] == pytest.approx(0.46751955031445863, abs=1e-12)
+    result = project.get_run(run_id)
+    predictions = result.table("predictions")
+    assert list(predictions.index) == ["r11", "r12", "r13", "r14"]
+    rows = pd.read_parquet(example_project / "data/rows.parquet").set_index("id")
+    with project.load(result.model_uri, isolated=True) as model:
+        actual = model.predict(rows.loc[predictions.index, ["visits", "price"]]).fields
+        pd.testing.assert_frame_equal(actual, predictions, atol=1e-12, rtol=1e-12)
+    assert len(services.storage.calls) == calls
 
 
 class Recorder:

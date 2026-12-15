@@ -4,6 +4,34 @@
 
 Developers can also [train the same model in a notebook](docs/python.md) with keyed data and Python objects. Both paths use the same preprocessing, estimators, fit order, metrics and model codecs for binary classification, multiclass classification and regression.
 
+## Install and import
+
+Use Python 3.11 in a virtual environment on Linux or macOS. With Git installed, install the revision verified on SageMaker from any directory.
+
+```sh
+python -m pip install "machine-learning-lib @ git+https://github.com/whatcher88/machine-learning-lib.git@8886d05ed91cbebed848cc085588bd424799749e"
+ml --help
+```
+
+The distribution name uses hyphens. The Python package uses underscores.
+
+```python
+import machine_learning_lib as ml
+
+trainer = ml.Trainer(seed=42)
+```
+
+For a project dependency, put the quoted requirement above in `requirements.txt` without the quotes. To request extras, replace `machine-learning-lib` before the `@` with, for example, `machine-learning-lib[aws,catboost]`. Use the Git URL or a built wheel until the project is published to a package index.
+
+From a checkout, `python -m pip install .` installs the current code. To build a wheel and source archive for another environment, run the following from the repository root in a clean build environment.
+
+```sh
+python -m pip install "hatchling>=1.27"
+python -m hatchling build
+python -m pip install dist/machine_learning_lib-*.whl
+python -m pip check
+```
+
 ## Try the local fixture
 
 Use Python 3.11 on a POSIX system with `venv` and `ensurepip`. From the checkout root, install the pinned dependencies and copy the synthetic project to a writable directory.
@@ -143,7 +171,7 @@ Replace `REPORT_ID` with the ID returned by the evaluation. This creates a linke
 
 ## Development
 
-- [Milestone 4 offline cloud preview and parallel assignments](docs/cloud.md)
+- [Milestone 4 cloud workflow and verification](docs/cloud.md)
 - [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)

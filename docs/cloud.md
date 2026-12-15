@@ -1,6 +1,6 @@
 # Milestone 4 · Cloud execution
 
-A project can select SageMaker through the same YAML used by local training. Start with a [synthetic offline preview](#try-an-offline-preview) or [prepare a real rehearsal](#prepare-a-live-parity-check). The [installed-wheel test](../tests/cloud/s3/test_workflow.py) runs the training entry point with provider doubles, restores the outputs into a fresh project and checks the predictions. The live exit check remains open.
+A project can select SageMaker through the same YAML used by local training. Start with a [synthetic offline preview](#try-an-offline-preview) or [prepare a real rehearsal](#prepare-a-live-parity-check). The [installed-wheel test](../tests/cloud/s3/test_workflow.py) runs the training entry point with provider doubles, restores the outputs into a fresh project and checks the predictions. The [live CPU run](checkpoint.md#milestone-4-cpu-parity) matched the local result. The commands below describe how to repeat that rehearsal.
 
 | Operation | Effect |
 |---|---|
@@ -177,4 +177,4 @@ Fortify separates CPU and GPU images and stages a configuration for each job in 
 
 ### Exit checks
 
-Run `python -I -W error -m pytest -q tests/cloud` against an installed wheel and a copy of the tests outside the checkout. The offline checks compare seeded metrics within 1e-12, keyed predictions, fold records and isolated model reload. Keep [the release gates](implementation.md#release-gates) in effect. Milestone 4 still requires one explicitly authorized, budgeted SageMaker training job, the same comparison against local results, and offline recovery on another machine.
+Run `python -I -W error -m pytest -q tests/cloud` against an installed wheel and a copy of the tests outside the checkout. The offline checks compare seeded metrics within 1e-12, keyed predictions, fold records and isolated model reload. Keep [the release gates](implementation.md#release-gates) in effect. The [verified CPU run](checkpoint.md#milestone-4-cpu-parity) used a single SageMaker job. The [fresh-runner check](../.github/workflows/offline-local.yml) exercises recovery using an independent synthetic run, with no credentials or cloud charges.
