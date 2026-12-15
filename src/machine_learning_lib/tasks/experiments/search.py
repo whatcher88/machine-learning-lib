@@ -1,4 +1,4 @@
-"""Select by complete validation means while retaining at most one previous fit set."""
+"""Run cross-validation for each candidate and test only the selected candidate."""
 
 from collections import defaultdict
 from dataclasses import replace
@@ -8,7 +8,11 @@ import pandas as pd
 from ...evaluation import metric_definitions
 from ...types import TaskResult
 from ..context import LocalTaskContext
-from ..cross_validation import FittedPoint, fit_point, score_point
+from ..cross_validation import (
+    CrossValidationResult,
+    evaluate_folds_on_test,
+    fit_cross_validation,
+)
 from .options import checked_parameters
 
 
@@ -22,7 +26,9 @@ def parameter_point(ctx: LocalTaskContext, updates: dict) -> LocalTaskContext:
     return ctx.for_point(replace(request, pipeline=pipeline))
 
 
-class Search:
+class ExperimentRunner:
+    """Select by validation scores unless a learning curve specifies a report point."""
+
     def __init__(self, ctx: LocalTaskContext, *, report_point: str | None = None):
         self.report_point = report_point
         self.ctx = ctx
@@ -33,7 +39,7 @@ class Search:
             if name not in definitions:
                 raise ValueError(f"Unknown tie-break metric {name}")
             self.order.append((name, definitions[name]["direction"]))
-        self.best: FittedPoint | None = None
+        self.best: CrossValidationResult | None = None
         self.points = []
         self.folds = []
         self.diagnostics = []
@@ -45,10 +51,11 @@ class Search:
             for name, direction in self.order
         )
 
-    def fit(
+    def run_candidate(
         self, ctx: LocalTaskContext, point_id: str, *, prepare_fold=None, **details
-    ) -> FittedPoint:
-        point = fit_point(ctx, point_id, prepare_fold=prepare_fold)
+    ) -> CrossValidationResult:
+        """Record every fold's validation scores and keep the selected models for testing."""
+        point = fit_cross_validation(ctx, point_id, prepare_fold=prepare_fold)
         self.points.append(
             {
                 "point_id": point_id,
@@ -71,7 +78,7 @@ class Search:
             self._discard(point)
         return point
 
-    def _discard(self, point: FittedPoint) -> None:
+    def _discard(self, point: CrossValidationResult) -> None:
         for fold in point.folds:
             identity = {"point_id": point.point_id, "fold": fold.number}
             status = {}
@@ -88,10 +95,11 @@ class Search:
                     {**identity, "validation_undefined": fold.undefined, **status}
                 )
 
-    def finish(self, table: str) -> TaskResult:
+    def evaluate_selected_candidate(self, table: str) -> TaskResult:
+        """Add the selected candidate's test scores to the experiment's validation results."""
         if self.best is None:
             raise ValueError("Expected at least one complete validation point")
-        result = score_point(self.ctx, self.best)
+        result = evaluate_folds_on_test(self.ctx, self.best)
         tables = dict(result.tables)
         points = pd.DataFrame(self.points)
         tables[table] = points.assign(selected=points.point_id == result.selected_point)

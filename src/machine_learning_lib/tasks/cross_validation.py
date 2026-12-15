@@ -1,4 +1,4 @@
-"""Fit and select on validation before scoring a fixed point on shared test data."""
+"""Fit one candidate across folds and evaluate its models on test only after selection."""
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -34,15 +34,19 @@ class FittedFold:
 
 
 @dataclass(frozen=True)
-class FittedPoint:
+class CrossValidationResult:
+    """One candidate's fitted fold models, mean validation scores and fold statistics."""
+
     point_id: str
     folds: tuple[FittedFold, ...]
     validation: dict[str, float]
     stats: dict
 
 
-def fit_point(ctx: LocalTaskContext, point_id: str, *, prepare_fold=None) -> FittedPoint:
-    """Run the validation pass without requesting test features, outcomes or scores."""
+def fit_cross_validation(
+    ctx: LocalTaskContext, point_id: str, *, prepare_fold=None
+) -> CrossValidationResult:
+    """Fit a fresh pipeline per fold and score it on that fold's validation rows."""
     folds = []
     for number, (local, data) in enumerate(ctx.fold_contexts()):
         if prepare_fold is not None:
@@ -70,11 +74,11 @@ def fit_point(ctx: LocalTaskContext, point_id: str, *, prepare_fold=None) -> Fit
         planned=ctx.options.parameters["folds"],
         policy=ctx.request.trainer,
     )
-    return FittedPoint(point_id, tuple(folds), means, stats)
+    return CrossValidationResult(point_id, tuple(folds), means, stats)
 
 
-def score_point(ctx: LocalTaskContext, selected: FittedPoint) -> TaskResult:
-    """Evaluate only the selected fits, then discard their temporary models."""
+def evaluate_folds_on_test(ctx: LocalTaskContext, selected: CrossValidationResult) -> TaskResult:
+    """Reuse the selected fold models on the shared test rows and average their scores."""
     planned = ctx.options.parameters["folds"]
     if [f.number for f in selected.folds] != list(range(planned)):
         raise ValueError(f"Expected all {planned} folds before test scoring")
@@ -140,4 +144,5 @@ def score_point(ctx: LocalTaskContext, selected: FittedPoint) -> TaskResult:
 
 class CrossValidationTask(Task):
     def run(self, ctx: LocalTaskContext) -> TaskResult:
-        return score_point(ctx, fit_point(ctx, "all_folds"))
+        result = fit_cross_validation(ctx, "all_folds")
+        return evaluate_folds_on_test(ctx, result)

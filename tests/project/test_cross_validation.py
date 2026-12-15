@@ -8,7 +8,10 @@ import pytest
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.data import load_dataset
 from machine_learning_lib.tasks import LocalTaskContext, run_task
-from machine_learning_lib.tasks.cross_validation import fit_point, score_point
+from machine_learning_lib.tasks.cross_validation import (
+    evaluate_folds_on_test,
+    fit_cross_validation,
+)
 from machine_learning_lib.types import TaskOptions
 
 
@@ -46,14 +49,14 @@ def test_fit_all_before_accessing_shared_test_and_isolate_models(project, monkey
         return original(self, split)
 
     monkeypatch.setattr(type(dataset), "scoring_data", watch)
-    point = fit_point(ctx, "all_folds")
+    point = fit_cross_validation(ctx, "all_folds")
     assert reads == []
     first, second = point.folds
     assert first.context.trainer is not second.context.trainer
     assert first.predictor is not second.predictor
     assert first.predictor.estimator is not second.predictor.estimator
     assert first.predictor.postprocessors[0] is not second.predictor.postprocessors[0]
-    result = score_point(ctx, point)
+    result = evaluate_folds_on_test(ctx, point)
     assert reads == ["test", "test"]
     assert result.model is None
     assert result.headline.fits == len(dataset.folds)
@@ -61,7 +64,7 @@ def test_fit_all_before_accessing_shared_test_and_isolate_models(project, monkey
     reads.clear()
     duplicate = replace(point, folds=(first, first))
     with pytest.raises(ValueError, match="Expected all 2 folds"):
-        score_point(ctx, duplicate)
+        evaluate_folds_on_test(ctx, duplicate)
     assert not reads
     with pytest.raises(ValueError, match="finite scores for absent"):
         run_task(
@@ -80,9 +83,9 @@ def test_regression_cv_uses_fresh_preprocessors_and_no_optional_outputs(project)
     request = replace(req, task="cross_validation", options=TaskOptions(parameters=cv))
     dataset = load_dataset(request.dataset, cv=cv)
     ctx = LocalTaskContext(project, request, dataset)
-    selected = fit_point(ctx, "all_folds")
+    selected = fit_cross_validation(ctx, "all_folds")
     assert len({id(f.predictor.preprocessors[0]) for f in selected.folds}) == 3
-    result = score_point(ctx, selected)
+    result = evaluate_folds_on_test(ctx, selected)
     assert set(result.tables) == {"folds"}
     assert result.headline.fits == 3
     assert result.headline.metric == "units_mae"

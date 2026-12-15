@@ -164,6 +164,8 @@ The [model guide](docs/models.md) covers feature handling, stopping metrics, hel
 
 ## Work directly in Python
 
+The [task walkthrough](docs/task-examples.md) runs all nine tasks through the JSON CLI and managed Python. Its [native Python example](examples/native_tasks.py) shows the training and validation loops directly, including Optuna tuning, learning curves and feature selection.
+
 Start with [one pipeline, three questions](examples/pipeline_problems.ipynb) to fit binary, multiclass and regression models with the core installation. The [native Python guide](docs/python.md#choose-a-problem) uses `Pipeline`, `Trainer` and `PipelineEvaluator` without a task or project.
 
 The [single-model notebook](examples/train_catboost.ipynb) trains, scores and reloads a CatBoost classifier. The [manual comparison](examples/compare_models.ipynb) keeps two CatBoost depths and a forest in separate named results. Both notebooks generate synthetic data and use the CatBoost extra.

@@ -33,7 +33,7 @@ def _folds_match(reference, result, planned, rows):
             table.point_id == result.selected_point
         ):
             return False
-        # Search retains validation rows for every candidate. Only the winner sees test.
+        # Only the selected candidate may have test scores or test row counts.
         other = table.loc[~table.selected]
         test_fields = [k for k in table if k == "test_rows" or k.startswith("test/")]
         if other[test_fields].notna().any().any():

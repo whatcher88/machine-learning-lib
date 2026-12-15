@@ -1,5 +1,7 @@
 # Experiments and cross-validation
 
+Follow the [nine-task walkthrough](task-examples.md) for an agent prompt, runnable CLI and Python examples, and the equivalent loops using Python objects.
+
 Use `cross_validation` to measure how a recipe performs across independent fits. Each fit gets a fresh pipeline and trainer. The local task produces one run, one fold table and one summary. Use `train` separately to publish a reusable model.
 
 ## Run the example

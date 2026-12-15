@@ -5,7 +5,7 @@ from ...contracts import Task
 from ...types import TaskResult
 from ..context import LocalTaskContext
 from .options import Choices, ExperimentOptions, Parameter, check_choices
-from .search import Search, parameter_point
+from .search import ExperimentRunner, parameter_point
 
 
 class ValidationCurvesOptions(ExperimentOptions):
@@ -23,8 +23,8 @@ class ValidationCurvesTask(Task):
     def run(self, ctx: LocalTaskContext) -> TaskResult:
         params = ctx.options.parameters
         path = params["parameter"]
-        search = Search(ctx)
+        runner = ExperimentRunner(ctx)
         for index, value in enumerate(params["values"]):
             candidate = parameter_point(ctx, {path: value})
-            search.fit(candidate, f"point_{index}", parameter=path, value=value)
-        return search.finish("curve")
+            runner.run_candidate(candidate, f"point_{index}", parameter=path, value=value)
+        return runner.evaluate_selected_candidate("curve")

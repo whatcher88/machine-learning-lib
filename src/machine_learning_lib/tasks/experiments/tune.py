@@ -9,7 +9,7 @@ from ...contracts import Task
 from ...types import TaskResult
 from ..context import LocalTaskContext
 from .options import Choices, ExperimentOptions, Parameter, check_choices
-from .search import Search, parameter_point
+from .search import ExperimentRunner, parameter_point
 
 
 class TuneOptions(ExperimentOptions):
@@ -33,7 +33,7 @@ class TuneTask(Task):
         params = ctx.options.parameters
         policy = ctx.request.trainer
         grid = params["search"]
-        search = Search(ctx)
+        runner = ExperimentRunner(ctx)
         study = optuna.create_study(
             direction="minimize" if policy.direction == "min" else "maximize",
             sampler=optuna.samplers.GridSampler(grid, seed=policy.seed),
@@ -43,7 +43,7 @@ class TuneTask(Task):
             values = {
                 path: trial.suggest_categorical(path, choices) for path, choices in grid.items()
             }
-            point = search.fit(
+            point = runner.run_candidate(
                 parameter_point(ctx, values),
                 f"trial_{trial.number}",
                 trial=trial.number,
@@ -52,7 +52,7 @@ class TuneTask(Task):
             return point.validation[policy.optimize]
 
         study.optimize(objective, n_trials=params["trials"])
-        # Optuna knows only the primary direction. Search owns the full tie-break policy.
-        if len(search.points) != params["trials"]:
+        # Optuna knows only the primary direction. The runner also applies tie-breaks.
+        if len(runner.points) != params["trials"]:
             raise ValueError("Expected all planned trials to complete")
-        return search.finish("trials")
+        return runner.evaluate_selected_candidate("trials")
