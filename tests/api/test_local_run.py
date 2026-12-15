@@ -237,3 +237,41 @@ tasks:
     eval_plan = ml.inspect_run(evaluated.run_id, project=project)["plan"]
     assert eval_plan["fingerprints"]["scoring"] == train_plan["fingerprints"]["scoring"]
     pd.testing.assert_frame_equal(evaluated.table("predictions"), predicted, check_exact=True)
+
+
+def test_cross_validation_cli_and_duckdb_share_one_summary(local):
+    model = "example.baseline"
+    flags = ("--task", "cross_validation", "--request-id", "cv-example")
+    plan = cli(local.root, "validate", model, "--show-resolved", *flags)
+    train = ml.validate(model, project=local.root)
+    assert plan["fingerprints"]["scoring"] == train["fingerprints"]["scoring"]
+    assert plan["fingerprints"]["membership"] != train["fingerprints"]["membership"]
+    assert len(plan["partitions"]["folds"]) == 2
+    assert not local.results_path.exists()
+
+    summary = cli(local.root, "run", model, *flags)
+    result = local.run(model, task="cross_validation", request_id="cv-example")
+    assert result.run_id == summary["run_id"]
+    assert result.model_uri is None
+    assert set(result.artifacts) == {"folds", "predictions"}
+    assert result.selected_point == "all_folds"
+    assert summary["headline"] == vars(result.headline)
+    assert summary["headline"] == cli(local.root, "inspect", result.run_id)["headline"]
+    folds = result.table("folds")
+    assert folds.fold.tolist() == [0, 1]
+    assert folds.train_rows.tolist() == [2, 5]
+    assert folds.validation_rows.tolist() == [3, 3]
+    assert folds.test_rows.tolist() == [4, 4]
+    predictions = result.table("predictions")
+    assert predictions.index.names == ["fold", "id"]
+    rows = pd.read_parquet(local.root / "data/rows.parquet").set_index("id")
+    for i, frame in predictions.groupby(level="fold"):
+        values = frame.droplevel("fold").value
+        assert values.index.tolist() == plan["partitions"]["partitions"]["test"]
+        expected = (rows.loc[values.index, "units"] - values).abs().mean()
+        assert folds.loc[i, "test/units_mae"] == pytest.approx(expected)
+    assert result.headline.value == pytest.approx(folds["test/units_mae"].mean())
+    assert result.headline.std == pytest.approx(folds["test/units_mae"].std(ddof=1))
+    assert result.metrics["test/units_mae"] == result.headline.value
+    assert result.metrics["validation/units_mae"] == pytest.approx(folds["validation/units_mae"].mean())
+    assert len(cli(local.root, "table", result.run_id, "folds")) == 2

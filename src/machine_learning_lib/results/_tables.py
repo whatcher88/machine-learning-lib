@@ -180,5 +180,9 @@ def read_table(db, run_id: str, key: str) -> pd.DataFrame:
     frame.index.names = schema["index_names"]
     if "range" in schema:
         frame.index = pd.RangeIndex(*schema["range"], name=frame.index.name)
+    elif isinstance(frame.index, pd.RangeIndex):
+        # Pandas may infer a range from a materialized integer axis. Preserve
+        # the original descriptor when verifying a staged copy in another store.
+        frame.index = pd.Index(frame.index.to_numpy(), name=frame.index.name)
     frame.columns = pd.Index(schema["columns"], name=schema["column_name"])
     return frame

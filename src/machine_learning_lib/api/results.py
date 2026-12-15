@@ -1,10 +1,11 @@
 """Inspect and export saved runs and load verified predictors."""
 
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 
 from ..artifacts.archive import _VerifiedArchive
 from ..runtime import load_verified
+from ..tracking import lookup_run
 from ..types import RunResult
 from .locations import resolve_archive, result_store
 from .projects import _project
@@ -22,12 +23,15 @@ def describe(result: RunResult) -> dict:
         if f.name not in ("table", "artifacts")
     }
     body["artifacts"] = {k: vars(v) for k, v in result.artifacts.items()}
+    if result.headline is not None:
+        body["headline"] = asdict(result.headline)
     return body
 
 
 def inspect_run(run_id, *, project=None) -> dict:
     store = result_store(_project(project))
     return {
+        **lookup_run(store, run_id),
         **describe(store.get_run(run_id)),
         "plan": store.get_plan(run_id),
         "tables": store.table_descriptors(run_id),

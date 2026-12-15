@@ -1,0 +1,15 @@
+name: units
+version: 1
+reference: example.search
+score_on: test
+select_on: validation
+fold_aggregation: mean
+vary:
+  - model_name
+  - pipeline.estimator
+  - trainer.seed
+  - evaluation.segments
+budget:
+  backend: local
+  runs_per_agent: 8
+  seconds_per_run: 300

@@ -41,3 +41,9 @@ tasks:
   train:
     score_on: validation
     outputs: {predictions: true, training_history: true, feature_importance: true}
+  cross_validation:
+    folds: 2
+    splitter: forward_time
+    outputs:
+      training_history: selected
+      feature_importance: {method: native, top_k: 1}

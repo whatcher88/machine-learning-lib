@@ -1,0 +1,112 @@
+"""One local writer per attempt, including across independent agent processes."""
+
+import fcntl
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Protocol
+
+from ..results import ResultStore
+from ..results._tables import digest
+from .records import publication_record
+
+
+class Tracker(Protocol):
+    """A missing ID returns None. Unavailable providers must raise instead."""
+
+    def lookup(self, project_name: str, run_id: str) -> dict | None: ...
+
+    def write(self, record: dict) -> None: ...
+
+
+class PublicationConflict(ValueError):
+    """The provider ID already holds incompatible evidence."""
+
+
+def _path(store: ResultStore, run_id: str) -> Path:
+    directory = store.path.with_name(store.path.name + ".tracking")
+    return directory / (digest([store.project_name, run_id]) + ".json")
+
+
+def tracking_state(store: ResultStore, run_id: str) -> dict | None:
+    """Last observation, also available after a restart or without a provider."""
+    try:
+        return json.loads(_path(store, run_id).read_text())
+    except FileNotFoundError:
+        return None
+
+
+def pending_publications(store: ResultStore) -> list[dict]:
+    """Return unresolved attempts and reviews with the IDs needed for retry."""
+    pending = []
+    directory = store.path.with_name(store.path.name + ".tracking")
+    for path in sorted(directory.glob("*.json")):
+        receipt = json.loads(path.read_text())
+        if receipt["status"] != "confirmed" and path == _path(store, receipt["run_id"]):
+            pending.append(receipt)
+    return pending
+
+
+def _save(path, record, checksum, status, error=None):
+    receipt = {
+        "run_id": record["run_id"],
+        "sha256": checksum,
+        "status": status,
+        "checked_at": datetime.now(UTC).isoformat(),
+        "error": error,
+    }
+    if "finding_id" in record:
+        receipt.update(
+            finding_id=record["finding_id"], source_run_id=record["source_run_id"]
+        )
+    with NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
+        json.dump(receipt, staged)
+    Path(staged.name).replace(path)
+    return receipt
+
+
+def _check(store, tracker, record, *, write):
+    run_id = record["run_id"]
+    checksum = digest(record)
+    path = _path(store, run_id)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Never keep a DuckDB transaction open across a provider call. The lock and
+    # receipt use different files so replacing the receipt cannot release the lock.
+    with path.with_suffix(".lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = tracking_state(store, run_id)
+        if previous and previous["sha256"] != checksum:
+            return _save(path, record, previous["sha256"], "disputed", "LocalConflict")
+        pending = _save(path, record, checksum, "pending")
+        try:
+            remote = tracker.lookup(store.project_name, run_id)
+            if write and remote is None:
+                tracker.write(record)
+                remote = tracker.lookup(store.project_name, run_id)
+            if remote is None:
+                return pending
+            if digest(remote) != checksum:
+                raise PublicationConflict(run_id)
+        except PublicationConflict:
+            return _save(path, record, checksum, "disputed", "PublicationConflict")
+        except Exception as exc:  # noqa: BLE001 - isolate optional provider failures
+            # Provider exceptions may contain sensitive connection information.
+            return _save(path, record, checksum, "pending", type(exc).__name__)
+        return _save(path, record, checksum, "confirmed")
+
+
+def publish(
+    store: ResultStore, tracker: Tracker, run_id: str, *, finding_id: str | None = None
+) -> dict:
+    """Retry a persisted publication by ID. Only matching readback confirms it."""
+    record = publication_record(store, run_id, finding_id=finding_id)
+    return _check(store, tracker, record, write=True)
+
+
+def reconcile(
+    store: ResultStore, tracker: Tracker, run_id: str, *, finding_id: str | None = None
+) -> dict:
+    """Refresh the local receipt without opening or modifying a provider run."""
+    record = publication_record(store, run_id, finding_id=finding_id)
+    return _check(store, tracker, record, write=False)

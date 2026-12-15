@@ -2,11 +2,12 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pandas import DataFrame
 
 from .batches import Predictions
+from .requests import Direction
 
 Tables = Mapping[str, DataFrame]
 Diagnostics = Mapping[str, object]
@@ -25,6 +26,20 @@ class Report:
 
 
 @dataclass(frozen=True)
+class Headline:
+    """Decision score for a single selected point on a shared test population."""
+
+    metric: str
+    value: float
+    direction: Direction
+    best_point: str
+    aggregation: Literal["single", "mean"]
+    fits: int
+    std: float | None
+    comparability_key: str | None = None
+
+
+@dataclass(frozen=True)
 class TaskResult:
     metrics: Mapping[str, float]
     tables: Tables = field(default_factory=dict)
@@ -32,6 +47,7 @@ class TaskResult:
     selected_point: str | None = None
     model: Pipeline | None = None
     schema_version: int = 1
+    headline: Headline | None = None
 
 
 @dataclass(frozen=True)
@@ -57,3 +73,4 @@ class RunResult:
     model_uri: str | None = None
     selected_point: str | None = None
     diagnostics: Diagnostics = field(default_factory=dict)
+    headline: Headline | None = None

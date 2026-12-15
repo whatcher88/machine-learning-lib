@@ -57,6 +57,7 @@ class Results(Schema):
 
 class Tracking(Schema):
     provider: Literal["wandb"]
+    entity: Text | None = None
     required: bool = False
 
 
@@ -245,9 +246,17 @@ class Outputs(Schema):
 
 
 class Options(Schema):
+    log_to_leaderboard: bool | None = None
     score_on: Literal["test", "validation"] = "test"
     outputs: Outputs = Field(default_factory=Outputs)
     parameters: dict[Text, JsonValue] = Field(default_factory=dict)
+
+
+class CrossValidation(Options):
+    score_on: Literal["test"] = "test"
+    folds: Annotated[int, Field(ge=2)]
+    splitter: Literal["forward_time", "random", "stratified", "grouped"]
+    gap_days: NonNegativeInt = 0
 
 
 class Recipe(Schema):

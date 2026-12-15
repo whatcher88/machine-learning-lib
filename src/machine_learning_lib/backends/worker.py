@@ -9,11 +9,12 @@ from pathlib import Path
 
 from ..artifacts import ArchiveWriter, read_wheel, verify_archive
 from ..config import open_project
-from ..data import load_dataset
 from ..pipeline import archive_metadata
+from ..ranking import scoring_fingerprint
 from ..runtime import assert_runtime
 from ..tasks import LocalTaskContext, run_task
 from .exchange import write_result
+from .planning import bind_board, task_dataset
 
 
 def _validate_source(schema, request):
@@ -78,39 +79,14 @@ def _execute(work: Path, control) -> None:
     request = resolution.request
     if request.backend != "local" and inputs["action"] == "run":
         raise ValueError(f"Unsupported execution backend {request.backend!r} for a local run")
-    if inputs["action"] == "run" and project.marker.tracking and project.marker.tracking.required:
-        raise ValueError("This local backend cannot satisfy required W&B tracking")
-    if (
-        inputs["action"] == "run"
-        and resolution.leaderboard
-        and resolution.leaderboard.enabled
-        and not inputs["no_leaderboard"]
-    ):
-        raise ValueError(
-            "Leaderboard publication requires Milestone 3. Use --no-leaderboard for a local run."
-        )
-    if inputs["no_leaderboard"]:
-        resolution = replace(resolution, leaderboard=None)
     source = None
     if request.task == "evaluate":
         source = verify_archive(
             (work / "source.tar.gz").read_bytes(), trusted_sha256=inputs["source_sha256"]
         )
         _validate_source(json.loads(source.read_bytes("schema.json")), request)
-    policy = request.trainer
     frame = pd_frame(work) if inputs["frame"] else None
-    dataset = load_dataset(
-        request.dataset,
-        registry=project.registry,
-        frame=frame,
-        gap_days=policy.gap_days,
-        inner_validation_days=policy.inner_validation_days,
-        correction_days=policy.correction_days,
-        calibration_days=policy.calibration_days,
-        train_filters=policy.train_filters,
-        score_only=request.options.score_on if request.task == "evaluate" else None,
-        replay=replay["plan"]["partitions"] if replay else None,
-    )
+    dataset = task_dataset(project, request, frame, replay)
     plan = resolution.execution_plan(dataset, package_digest=wheel.sha256 if wheel else None)
     if replay:
         original = replay["plan"]
@@ -120,7 +96,10 @@ def _execute(work: Path, control) -> None:
             raise ValueError("The original scoring population or metric policy changed")
         plan["source_run_id"] = replay["run_id"]
         plan["frozen_scoring"] = replay["scoring"]
+    plan.update(inputs["metadata"])
+    bind_board(project, resolution, plan, frame, inputs["log_to_leaderboard"])
     plan["runtime_digest"] = sha256(lock).hexdigest()
+    plan["package_versions"] = {k: v["version"] for k, v in json.loads(lock)["packages"].items()}
     plan["sources"] = {k: str(v) for k, v in resolution.sources.items()}
     plan["parent_digests"] = {str(k): v for k, v in resolution.parent_digests.items()}
     if inputs["source_sha256"]:
@@ -133,6 +112,9 @@ def _execute(work: Path, control) -> None:
                 plan.get("source_sha256"),
                 plan.get("source_run_id"),
                 plan["leaderboard"],
+                plan["log_to_leaderboard"],
+                plan.get("ranking_reference"),
+                inputs["metadata"],
             ],
             sort_keys=True,
         ).encode()
@@ -157,12 +139,18 @@ def _execute(work: Path, control) -> None:
                     cache_dir=Path(inputs["cache_dir"]),
                 )
             )
+        evidence = []
+
+        def observe(batch):
+            evidence.append(scoring_fingerprint(plan, batch))
+
         result = run_task(
             LocalTaskContext(
                 project,
                 request,
                 dataset,
                 predictor=predictor,
+                observe_test=observe if plan.get("ranking_reference") else None,
                 frozen_scoring=replay["scoring"] if replay else None,
             )
         )
@@ -187,6 +175,7 @@ def _execute(work: Path, control) -> None:
             )
             (work / "model.tar.gz").write_bytes(data)
         write_result(work, result)
+        (work / "evidence.json").write_text(json.dumps(evidence))
 
 
 def pd_frame(work):

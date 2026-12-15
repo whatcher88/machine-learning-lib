@@ -12,20 +12,32 @@ from ..types import Diagnostics, TrainingData
 
 
 class LocalTaskContext:
-    def __init__(self, project, request, dataset, *, predictor=None, frozen_scoring=None):
+    def __init__(
+        self,
+        project,
+        request,
+        dataset,
+        *,
+        predictor=None,
+        observe_test=None,
+        frozen_scoring=None,
+        required_diagnostics=frozenset(),
+    ):
         self.project = project
         self.request = request
         self.options = request.options
         self._dataset = dataset
         self._pipeline = None
         self.predictor = predictor
+        self._observe_test = observe_test
         self._frozen_scoring = frozen_scoring or {}
+        self._required_diagnostics = required_diagnostics
 
     @cached_property
     def trainer(self):
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot construct a trainer")
-        diagnostics = frozenset(
+        diagnostics = self._required_diagnostics | frozenset(
             key
             for key in ("training_history", "feature_importance")
             if self.options.outputs.get(key)
@@ -39,6 +51,39 @@ class LocalTaskContext:
         if self.predictor is not None:
             raise RuntimeError("Frozen evaluation cannot access training data")
         return self._dataset.training_data()
+
+    def diagnostic_features(self):
+        """Only the distribution diagnostic may compare populations without a fitted model."""
+        if self.request.task != "adversarial_validation" or self.predictor is not None:
+            raise RuntimeError("Population features require a distribution diagnostic")
+        data = self.training_data()
+        batches = (data.train, data.stopping, data.calibration, data.correction, data.validation)
+        train = pd.concat(
+            [batch.X for batch in batches if batch is not None], verify_integrity=True
+        )
+        return train, self._dataset.scoring_data("test").X
+
+    def for_point(self, request, *, required_diagnostics=frozenset()):
+        """Bind an independent candidate to the same frozen folds and test batch."""
+        if self.predictor is not None:
+            raise RuntimeError("Frozen evaluation cannot fit another model")
+        return LocalTaskContext(
+            self.project,
+            request,
+            self._dataset,
+            required_diagnostics=required_diagnostics,
+            observe_test=self._observe_test,
+        )
+
+    def fold_contexts(self):
+        """Each fit gets a fresh trainer and model, with only its own training batches."""
+        if self.predictor is not None:
+            raise RuntimeError("Frozen evaluation cannot fit folds")
+        for data in self._dataset.folds:
+            yield (
+                self.for_point(self.request, required_diagnostics=self._required_diagnostics),
+                data,
+            )
 
     def new_pipeline(self):
         if self.predictor is not None:
@@ -54,7 +99,10 @@ class LocalTaskContext:
         if self.request.trainer.name:
             fit = self.trainer.fit
             batches = trainer_batches(
-                fit, stopping=data.stopping, calibration=data.calibration, correction=data.correction
+                fit,
+                stopping=data.stopping,
+                calibration=data.calibration,
+                correction=data.correction,
             )
             result = fit(model, data.train, **batches)
         else:
@@ -80,9 +128,12 @@ class LocalTaskContext:
             and (self._pipeline is None or self._pipeline.output_schema is None)
         ):
             raise RuntimeError("Cannot request test rows before fitting the selected model")
-        return self._dataset.scoring_data(split)
+        batch = self._dataset.scoring_data(split)
+        if split == "test" and self._observe_test is not None:
+            self._observe_test(batch)
+        return batch
 
-    def evaluate(self, batch, predictions):
+    def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema
         report = score_predictions(
             schema,
@@ -90,7 +141,9 @@ class LocalTaskContext:
             predictions,
             self.request.evaluation,
             registry=self.project.registry,
-            segments=self.request.segments if self.options.outputs.get("segments") else None,
+            segments=self.request.segments
+            if include_segments and self.options.outputs.get("segments")
+            else None,
             **self._frozen_scoring,
         )
         objective = self.request.trainer.optimize
@@ -98,11 +151,17 @@ class LocalTaskContext:
             raise ValueError(f"Undefined objective {objective}: {report.undefined.get(objective)}")
         return report
 
-    def collect_diagnostics(self, fit, predictions):
-        collected = {"sampling": fit["sampling"]} if "sampling" in fit else {}
+    def collect_fit_diagnostics(self, fit, *, unselected=False):
+        """Unselected fits may only contribute diagnostics explicitly requested for all."""
+        collected = {}
+        if not unselected and "sampling" in fit:
+            collected["sampling"] = fit["sampling"]
         for name in ("training_history", "feature_importance"):
             config = self.options.outputs.get(name)
             if not config:
+                continue
+            scope = config.get("scope") if isinstance(config, dict) else config
+            if unselected and scope != "all":
                 continue
             value = fit.get(name)
             if not isinstance(value, pd.DataFrame):
@@ -125,7 +184,11 @@ class LocalTaskContext:
                 frame["rank"] = range(1, len(frame) + 1)
                 if isinstance(config, dict) and config.get("top_k"):
                     frame = frame.head(config["top_k"])
-            collected[name] = frame.assign(point_id="train", fold=0).reset_index(drop=True)
+            collected[name] = frame.reset_index(drop=True)
+        return collected
+
+    def collect_diagnostics(self, fit, predictions):
+        collected = self.collect_fit_diagnostics(fit)
         if self.options.outputs.get("predictions"):
             frame = predictions.fields.copy()
             if predictions.probabilities is not None:

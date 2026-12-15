@@ -67,6 +67,7 @@ class Resolution:
     components: dict[str, Entry]
     leaderboard: Leaderboard | None
     metric_definitions: dict = field(default_factory=dict)
+    task_logging: bool | None = None
 
     def _body(self, snapshot_digest, membership_digest, package_digest) -> dict:
         body = asdict(self.request)
@@ -192,5 +193,8 @@ class Resolution:
             ]
         )
         body["partitions"] = asdict(dataset.manifest)
+        # Evaluation filters run after assignment. Ranking verifies actual scored keys.
+        if self.request.options.score_on == "test" and self.request.dataset.eval_filters:
+            body["scored_keys"] = scores.keys.tolist()
         body["fingerprints"] = fingerprints
         return json.loads(json.dumps(body, default=_json_scalar, allow_nan=False))

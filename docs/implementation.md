@@ -12,7 +12,7 @@ This plan turns [the behavior design](design.md) into a Python package. [Compone
 
 [Consumer migrations](#consumer-migrations) start when each project adopts the library.
 
-**For the next set of sessions, start with the [parallel restart](checkpoint.md#parallel-restart) and use the [parallel development plan](#parallel-development-plan) for handoffs.** The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
+For new sessions, check [remaining ownership](checkpoint.md#remaining-ownership-and-acceptance-criteria) and use the [parallel development plan](#parallel-development-plan) for handoffs. The milestones describe what must work together. The [execution sequence](#execution-sequence) describes a single ML run. Independent sessions can build several of those steps at once.
 
 ## First working release
 
@@ -270,7 +270,7 @@ See the [local model guide](models.md) for the runnable interfaces and the [publ
 
 Agents use YAML and structured CLI commands for reproducible experiments. Developers use the [same components directly](python.md) to try a fit, write an extension or compare models in a notebook. Project registration is needed when publishing an extension for discovery and managed execution.
 
-- Let each problem pipeline accept stage instances and typed column groups. Share preprocessing, fit order and output validation with the project factory. Keep native frameworks optional and Torch networks modular.
+- Let one pipeline accept a problem definition, stage instances and typed column groups. Share preprocessing, fit order and output validation with the project factory. Keep native frameworks optional and Torch networks modular.
 - Return a fitted private copy and per-fit diagnostics from `Trainer.fit` for both constructor styles. Offer explicit `fit_in_place` for an owned recipe. Preserve registered trainers returning diagnostics on the supplied fitted model. Share one score implementation for metric objects, registered scalar functions and business evaluators. Preserve the public `Evaluator` contract.
 - Reuse the verified archive, lock and stage codecs for explicit standalone files. Require independent trust and direct authors of custom inference stages to the managed wheel workflow.
 - Run the [CatBoost notebook](../examples/train_catboost.ipynb), [manual comparison](../examples/compare_models.ipynb) and [custom component handoff](../examples/project_component.ipynb). Compare the CLI and Python fits on identical sessions in the [visits fixture](../tests/fixtures/visits/templates/visits.yaml).
@@ -279,7 +279,7 @@ Agents use YAML and structured CLI commands for reproducible experiments. Develo
 
 ## Milestone 3 — Search, shared ranking and agents
 
-Implement CV before tuning, selection and curves so they can share its fold executor. Build ranking and tracking in parallel against fixed examples of the agreed summary. Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
+The [local walkthrough](experiments.md#compare-the-search-with-training) uses one fold executor for tuning, selection and curves. The [integration checks](checkpoint.md#milestone-3-local-workflows) cover dispatch, queries, ranking and tracking against the [shared summaries](../tests/fixtures/experiments/summaries-v1.json) and real fits. Each task contributes one summary under its task name. Keep history and feature importance separate from final decision metrics. Enforce the requested output scope when temporary fits are discarded.
 
 - Freeze the test key, label, score weight and evaluation context digest. Run candidate selection on validation. After selection, report one mean of the selected models’ shared-test metrics. Verify incomplete folds cannot rank. Preserve individual test scores and the sample standard deviation.
 - Add W&B publication behind the tracking interface. Use one tracker writer per attempt. Reconcile failures by ID, preserve disabled leaderboard flags, and keep local and remote standings consistent. Test that a later report links to its source without competing.
