@@ -6,6 +6,7 @@ from dataclasses import asdict
 from .. import ranking, tracking
 from ..backends.planning import board_spec
 from ..backends.publication import publish_saved, tracker_for
+from ..results import _experiments
 from .locations import result_store
 from .projects import _project
 
@@ -27,6 +28,42 @@ def db_schema(*, project=None):
             GROUP BY table_name ORDER BY table_name
         """).fetchall()
         )
+
+
+def list_experiments(*, project=None, status=None, limit=50):
+    return _experiments.summaries(result_store(_project(project)), status=status, limit=limit)
+
+
+def get_experiment(experiment_id, *, project=None, limit=50):
+    if not isinstance(experiment_id, str) or not experiment_id.strip():
+        raise ValueError("Expected an experiment ID")
+    store = result_store(_project(project))
+    rows = _experiments.summaries(store, experiment_id=experiment_id)
+    if not rows:
+        raise KeyError(f"Unknown experiment {experiment_id!r}")
+    runs = tracking.list_runs(store, experiment_id=experiment_id, limit=limit)
+    return {**rows[0], "runs": runs}
+
+
+def finish_experiment(
+    experiment_id,
+    *,
+    conclusion,
+    project=None,
+    best_run_id=None,
+    next_experiment=None,
+    status="completed",
+):
+    handle = _project(project)
+    _experiments.finish(
+        result_store(handle),
+        experiment_id,
+        status=status,
+        conclusion=conclusion,
+        best_run_id=best_run_id,
+        next_experiment=next_experiment,
+    )
+    return get_experiment(experiment_id, project=handle)
 
 
 def list_runs(*, project=None, **filters):
@@ -93,7 +130,15 @@ def leaderboard(
         budget=spec.budget.model_dump(),
         last_sync=tracking.db_status(store)["last_sync"],
     )
+    with store._connection() as db:
+        groups = dict(
+            db.execute(
+                "SELECT run_id, experiment_id FROM runs WHERE run_id IN (SELECT unnest(?))",
+                [[e["run_id"] for e in board.entries]],
+            ).fetchall()
+        )
     for row in body["entries"]:
+        row["experiment_id"] = groups[row["run_id"]]
         row["tracking_status"] = receipts.get(row["run_id"])
     return body
 
@@ -109,6 +154,7 @@ def findings(run_id=None, *, project=None, name=None, include_failures=False, ve
     return [
         {
             "run_id": e["run_id"],
+            "experiment_id": e["experiment_id"],
             "status": e["status"],
             "failure": store.get_run(e["run_id"]).diagnostics.get("failure"),
             "findings": tracking.findings(store, e["run_id"]),

@@ -92,7 +92,11 @@ def manifest(db, run_id: str) -> dict:
         "started_at": started,
         "finished_at": finished,
         "revision": "1",
-        **({"attempt": attempt, "retry_of": retry_of} if backend == "sagemaker" else {}),
+        **(
+            {"attempt": attempt, "retry_of": retry_of}
+            if backend == "sagemaker" or attempt > 1
+            else {}
+        ),
     }
 
 

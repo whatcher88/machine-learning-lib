@@ -23,6 +23,7 @@ def _summary(store, run_id, plan):
     return {
         "run_id": run_id,
         "request_id": run.request_id,
+        "experiment_id": run.experiment_id,
         "project_name": run.project_name,
         "template": run.template,
         "task": run.task,
@@ -66,6 +67,9 @@ def publication_record(
     """Build a provider-neutral snapshot or an independent, noncompeting review."""
     plan = store.get_plan(run_id)
     row = _summary(store, run_id, plan)
+    # Preserve pre-v3 publication digests for plans without an experiment ID.
+    if "experiment_id" not in plan:
+        row.pop("experiment_id")
     if row["status"] == "running":
         raise ValueError(f"Run {run_id!r} is still running")
     if finding_id is not None:
@@ -78,6 +82,7 @@ def publication_record(
             "run_id": "report-" + digest([store.project_name, run_id, finding_id]),
             "source_run_id": run_id,
             "finding_id": finding_id,
+            **({"experiment_id": row["experiment_id"]} if "experiment_id" in row else {}),
             "finding": _without_credentials(finding),
             "status": "completed",
             "log_to_leaderboard": False,
@@ -95,7 +100,7 @@ def publication_record(
             "config_sha256": digest(plan),
             "dataset": plan.get("dataset_tag") or plan.get("snapshot"),
             "parent_run_id": plan.get("parent_run_id"),
-            "hypothesis": plan.get("hypothesis"),
+            "hypothesis": plan.get("hypothesis", plan.get("experiment", {}).get("hypothesis")),
             "git_revision": plan.get("git_revision"),
             "package_versions": plan.get("package_versions"),
         }

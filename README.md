@@ -146,6 +146,16 @@ Each fold fits its own pipeline. Both score the same four test rows. The result 
 
 Use the [cloud workflow](docs/cloud.md) to prepare a synthetic local reference, build and publish a project image, or recover a job by run ID. In a configured project, `ml validate` works offline and `ml submit --dry-run` checks the selected AWS resources without staging data or starting a job. The [parity example](examples/cloud_parity.py) compares imported metrics and keyed predictions with the local fit.
 
+## Group runs by experiment
+
+Every managed run belongs to one experiment. A single run creates its own by default. To test one question across tasks, reuse `--experiment-id` and choose a fresh `--request-id` for each task. The [experiment guide](docs/experiments.md#one-question-across-several-runs) covers budgets, retries and recording a conclusion.
+
+```sh
+ml experiments --json
+ml experiment EXPERIMENT_ID --json
+ml runs --experiment-id EXPERIMENT_ID --json
+```
+
 ## Compare experiments on a leaderboard
 
 Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population.

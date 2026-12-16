@@ -14,6 +14,7 @@ from ..artifacts import build_wheel, verify_archive
 from ..config import ConfigError, Project
 from ..registry import Registry
 from ..results import ResultStore
+from ..results._experiments import bind
 from ..results._ranking import preview
 from ..runtime import default_cache_dir, environment_lock, prepare_environment
 from ..runtime.predictor import _consumer
@@ -76,12 +77,14 @@ def dispatch(
     cache_dir=None,
     log_to_leaderboard=None,
     metadata=None,
+    experiment_options=None,
     tracker=None,
 ):
     if action not in ("components", "validate", "run"):
         raise ValueError(f"Invalid action {action}")
     if retry_failed and request_id is None:
         raise ValueError("A retry requires a request ID")
+    options = {k: v for k, v in (experiment_options or {}).items() if v is not None}
     metadata = {k: v for k, v in (metadata or {}).items() if v is not None}
     metadata.setdefault("agent", os.environ.get("ML_AGENT", "local"))
     if any(not isinstance(v, str) or not v.strip() for v in metadata.values()):
@@ -138,25 +141,27 @@ def dispatch(
         with _worker(python, work) as process:
             if action != "run":
                 _finish(process, work)
-                plan = json.loads((work / "plan.json").read_text())
-                if action == "validate":
-                    preview(store, plan)
-                return plan
-            state = process.stdout.readline().strip()
-            if state == "cloud":
-                from .cloud.workflow import run_remote
-
-                _finish(process, work)
-                plan = json.loads((work / "plan.json").read_text())
-                preview(store, plan)
-                return run_remote(project, plan, store, retry_failed=retry_failed, tracker=tracker)
-            if state != "planned":
-                _finish(process, work)
-                raise RuntimeError("Local worker exited before planning")
-            tracker = tracker_for(project, tracker)
+                if action == "components":
+                    return json.loads((work / "plan.json").read_text())
+                state = "preview"
+            else:
+                state = process.stdout.readline().strip()
+                if state != "planned":
+                    _finish(process, work)
+                    if state != "cloud":
+                        raise RuntimeError("Local worker exited before planning")
             payload = (work / "plan.json").read_text()
             plan = json.loads(payload)
             request = TypeAdapter(ResolvedRequest).validate_json(payload, strict=True)
+            bind(store, request, plan, options)
+            if state in {"preview", "cloud"}:
+                preview(store, plan)
+                if state == "preview":
+                    return plan
+                from .cloud.workflow import run_remote
+
+                return run_remote(project, plan, store, retry_failed=retry_failed, tracker=tracker)
+            tracker = tracker_for(project, tracker)
             if retry_failed:
                 run_id, acquired = store.reserve(request, plan, retry_failed=True)
             else:

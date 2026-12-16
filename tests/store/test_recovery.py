@@ -214,12 +214,16 @@ def test_read_v1_then_migrate_on_retry(tmp_path, example_request):
             [example_request.request_id, body_hash, example_request.model_name, json.dumps(plan)],
         )
     assert store.get_run("previous").diagnostics == {"failure": "interrupted"}
+    experiment = store.get_run("previous").experiment_id
+    assert experiment
     with store._connection() as db:
         assert db.execute("SELECT version FROM store_info").fetchone() == (1,)
     retry_id, acquired = store.reserve(example_request, plan, retry_failed=True)
     assert acquired and retry_id != "previous"
     with store._connection() as db:
-        assert db.execute("SELECT version FROM store_info").fetchone() == (2,)
+        assert db.execute("SELECT version FROM store_info").fetchone() == (3,)
+        assert db.execute("SELECT DISTINCT experiment_id FROM runs").fetchall() == [(experiment,)]
+        assert db.execute("SELECT experiment_id FROM experiments").fetchall() == [(experiment,)]
         assert db.execute(
             "SELECT run_id, status, attempt, retry_of FROM runs ORDER BY attempt"
         ).fetchall() == [

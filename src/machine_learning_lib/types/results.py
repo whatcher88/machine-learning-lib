@@ -61,6 +61,7 @@ class Artifact:
 class RunResult:
     run_id: str
     request_id: str
+    experiment_id: str
     project_name: str
     template: str
     task: str

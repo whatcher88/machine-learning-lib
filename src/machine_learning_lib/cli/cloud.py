@@ -30,6 +30,7 @@ def execute(command, kwargs):
             return job
         return {
             "run_id": job.run_id,
+            "experiment_id": job.experiment_id,
             "job_name": job.job_name,
             "provider_job_id": job.provider_job_id,
             "attempt": job.attempt,
@@ -57,4 +58,4 @@ def execute(command, kwargs):
         status = job.cancel()
     else:
         status = job.status()
-    return status.model_dump(mode="json")
+    return {**status.model_dump(mode="json"), "experiment_id": job.experiment_id}

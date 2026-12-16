@@ -76,9 +76,11 @@ def test_job_and_retry_across_python_and_cli(cloud, services, capsys):
     project = ml.project(root)
     job = project.submit(MODEL, profile="remote", request_id="joint")
     assert job.run_id == first["run_id"]
+    assert job.experiment_id == first["experiment_id"] == check["experiment_id"]
     assert len(services.training.creates) == 1
     resumed = ml.run_handle(job.run_id, project=root)
     assert resumed.provider_job_id == first["provider_job_id"]
+    assert resumed.experiment_id == job.experiment_id
     assert cli(capsys, root, "job", "status", job.run_id)["status"] == "InProgress"
     assert cli(capsys, root, "job", "logs", job.run_id)[0]["message"] == "synthetic event"
     assert cli(capsys, root, "job", "cancel", job.run_id)["status"] == "Stopping"
@@ -86,6 +88,7 @@ def test_job_and_retry_across_python_and_cli(cloud, services, capsys):
     assert cli(capsys, root, "job", "wait", job.run_id)["status"] == "Stopped"
     retry = cli(capsys, root, *args, "--retry-failed")
     assert retry["run_id"] != first["run_id"]
+    assert retry["experiment_id"] == first["experiment_id"]
     assert retry["attempt"] == 2 and retry["retry_of"] == first["run_id"]
     assert cli(capsys, root, *args)["run_id"] == retry["run_id"]
     assert cli(capsys, root, *args, "--retry-failed")["run_id"] == retry["run_id"]
@@ -231,6 +234,7 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     assert ml.publish(handle.run_id, project=root, tracker=tracker)["status"] == "confirmed"
     restored = ml.run(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
     assert restored.run_id == handle.run_id
+    assert restored.experiment_id == handle.experiment_id
     assert len(services.training.creates) == 1
     assert len(tracker.records) == 1
     pd.testing.assert_frame_equal(restored.table("predictions"), baseline.table("predictions"))
@@ -245,6 +249,7 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     assert (
         ml.project(fresh).sync(profile="remote", run_id=handle.run_id)[0]["status"] == "refreshed"
     )
+    assert ml.get_experiment(handle.experiment_id, project=fresh)["run_count"] == 1
     with ml.load(restored.model_uri, project=fresh, isolated=True) as model:
         features = pd.read_parquet(fresh / "data/rows.parquet").set_index("id")[["visits", "price"]]
         assert model.predict(features).keys.equals(features.index)
