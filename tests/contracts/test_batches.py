@@ -56,3 +56,16 @@ def test_reject_duplicate_keys_and_misalignment(example_batches, example_predict
         replace(batch, context=batch.context.iloc[::-1])
     with pytest.raises(ValueError, match="keys"):
         Predictions(example_predictions.fields.iloc[:-1]).check_keys(batch)
+
+
+@pytest.mark.parametrize("field", ["X", "context", "inference_context"])
+def test_reject_a_series_where_a_table_is_required(example_batches, field):
+    batch = example_batches["test"]
+    column = batch.context["units"]
+    with pytest.raises(TypeError, match=rf"{field} must be a DataFrame.*\[\['units'\]\]"):
+        replace(batch, **{field: column})
+
+
+def test_accept_a_one_column_table_as_context(example_batches):
+    batch = example_batches["test"]
+    assert replace(batch, context=batch.context[["units"]]).context.columns.tolist() == ["units"]

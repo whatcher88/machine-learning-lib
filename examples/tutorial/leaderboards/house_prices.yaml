@@ -1,0 +1,11 @@
+name: house_prices
+version: 1
+reference: house_prices
+select_on: validation
+score_on: test
+fold_aggregation: mean
+vary: [model_name, pipeline.estimator]
+budget:
+  backend: local
+  runs_per_agent: 8
+  seconds_per_run: 300
