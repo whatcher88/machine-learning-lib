@@ -13,7 +13,7 @@ import pandas as pd
 
 from ..config._identity import _without_credentials
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
-from . import _artifacts, _receipts, _tables
+from . import _artifacts, _experiments, _receipts, _tables
 from ._attempts import RunAssignment
 from ._database import connection
 from ._tables import Table, canonical, digest
@@ -85,14 +85,14 @@ def _prepare(result: TaskResult, archive: bytes | None):
 def _get_run(db, store, run_id: str) -> RunResult:
     row = db.execute(
         """
-        SELECT request_id, project_name, template, task, profile, backend, status, summary, failure
-        FROM runs WHERE run_id=?
+        SELECT request_id, project_name, template, task, profile, backend, status, summary, failure,
+               experiment_id FROM runs WHERE run_id=?
     """,
         [run_id],
     ).fetchone()
     if not row:
         raise KeyError(f"Unknown run {run_id!r}")
-    request_id, project, template, task, profile, backend, status, summary, failure = row
+    request_id, project, template, task, profile, backend, status, summary, failure, exp_id = row
     metadata = json.loads(summary) if summary else {}
     metrics = db.execute(
         "SELECT split, metric, value FROM metrics WHERE run_id=?", [run_id]
@@ -107,6 +107,7 @@ def _get_run(db, store, run_id: str) -> RunResult:
     return RunResult(
         run_id=run_id,
         request_id=request_id,
+        experiment_id=exp_id,
         project_name=project,
         template=template,
         task=task,
@@ -125,14 +126,18 @@ def _get_run(db, store, run_id: str) -> RunResult:
     )
 
 
-def _insert_run(db, run_id, request, plan, request_hash, *, attempt=1, retry_of=None):
+def _insert_run(
+    db, run_id, request, plan, request_hash, *, attempt=1, retry_of=None, importing=False
+):
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", run_id):
         raise ValueError("Expected a valid run ID")
+    experiment_id = _experiments.attach(db, request, plan, importing=importing)
     db.execute(
         """
         INSERT INTO runs (run_id, request_id, request_hash, project_name, template, task,
-                          profile, backend, status, plan, scoring_fingerprint, attempt, retry_of)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
+                          profile, backend, status, plan, scoring_fingerprint, attempt, retry_of,
+                          experiment_id, uses_test)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
     """,
         [
             run_id,
@@ -147,6 +152,8 @@ def _insert_run(db, run_id, request, plan, request_hash, *, attempt=1, retry_of=
             plan.get("fingerprints", {}).get("scoring"),
             attempt,
             retry_of,
+            experiment_id,
+            _experiments.uses_test(request),
         ],
     )
 
@@ -323,6 +330,7 @@ class ResultStore:
                 request_hash,
                 attempt=assigned.attempt if assigned else record.get("attempt", 1),
                 retry_of=assigned.retry_of if assigned else record.get("retry_of"),
+                importing=origin == "sync",
             )
         else:
             previous, status, previous_summary = match
@@ -468,7 +476,7 @@ class ResultStore:
             with self._connection(write=True) as db:
                 _receipts.check_manifest(source, run_id, request, request_hash, summary)
                 assigned = None
-                if request.backend == "sagemaker":
+                if request.backend == "sagemaker" or "attempt" in source:
                     assigned = RunAssignment(run_id, source["attempt"], source["retry_of"])
                     assigned.check_history(db, request.request_id, request_hash)
                     if "ranking_reference" in plan:

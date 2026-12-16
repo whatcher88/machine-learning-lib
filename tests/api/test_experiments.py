@@ -59,12 +59,35 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     assert cli(project, "db", "status")["schema_version"] is None
     assert "validation_curves" in {r["name"] for r in cli(project, "components", "--kind", "task")}
     baseline = project.run(MODEL, agent="a", request_id="baseline", tracker=tracker)
-    flags = ("--task", "validation_curves", "--request-id", "curve", "--agent", "b")
+    assert (
+        baseline.experiment_id
+        and tracker.records[baseline.run_id]["experiment_id"] == baseline.experiment_id
+    )
+    flags = (
+        "--task",
+        "validation_curves",
+        "--request-id",
+        "curve",
+        "--agent",
+        "b",
+        "--experiment-id",
+        "try-grid",
+        "--hypothesis",
+        "Will varying regularization help?",
+        "--baseline-run-id",
+        baseline.run_id,
+        "--max-runs",
+        "2",
+    )
     preview = cli(project, "validate", MODEL, "--show-resolved", *flags)
     assert preview["log_to_leaderboard"]
+    assert preview["experiment_id"] == "try-grid"
+    assert len(ml.list_experiments(project=project)) == 1
     assert len(ml.list_runs(project=project)) == 1
     row = cli(project, "run", MODEL, *flags)
     key = row["run_id"]
+    assert row["experiment_id"] == "try-grid"
+    assert cli(project, "runs", "--experiment-id", "try-grid")[0]["run_id"] == key
     assert cli(project, "inspect", key)["plan"] == preview
     assert row["headline"]["comparability_key"] == baseline.headline.comparability_key
     assert row["diagnostics"]["ranking"]["eligible"]
@@ -79,6 +102,7 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     local = cli(project, "leaderboard", "units")
     remote = ml.leaderboard("units", project=project, source="wandb", tracker=tracker)
     assert local["baseline_run_id"] == baseline.run_id
+    assert local["entries"][1]["experiment_id"] == "try-grid"
     assert [(e["run_id"], e["rank"]) for e in remote["entries"]] == [(baseline.run_id, 1), (key, 2)]
     assert [a["attempts"] for a in local["agents"]] == [1, 1]
     comparison = cli(project, "compare", key, baseline.run_id, "--segments")
@@ -103,11 +127,35 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     assert ml.findings(key, project=other)[0]["evidence"] == report["evidence"]
     assert ml.sync(project=other, from_project=project, run_id=key)[0]["status"] == "refreshed"
     assert len(ml.list_runs(project=other)) == 2
+    assert ml.get_experiment("try-grid", project=other)["baseline_run_id"] == baseline.run_id
+    again = project.run(MODEL, experiment_id="try-grid", agent="c", request_id="final")
+    group = cli(project, "experiment", "try-grid")
+    assert group["hypothesis"] == "Will varying regularization help?"
+    assert group["run_count"] == group["max_runs"] == 2
+    assert {r["run_id"] for r in group["runs"]} == {again.run_id, key}
+    assert len(cli(project, "experiments", "--status", "open")) == 2
+    with pytest.raises(ValueError, match="budget"):
+        project.validate(MODEL, experiment_id="try-grid", request_id="extra")
+    finished = cli(
+        project,
+        "finish-experiment",
+        "try-grid",
+        "--best-run-id",
+        again.run_id,
+        "--conclusion",
+        "Keep the baseline.",
+    )
+    assert finished["status"] == "completed"
+    assert (
+        project.run(MODEL, experiment_id="try-grid", agent="c", request_id="final").run_id
+        == again.run_id
+    )
     tracker.records[baseline.run_id]["headline"]["value"] = 999
     checked = ml.leaderboard("units", project=project, source="wandb", tracker=tracker)
     assert checked["entries"][0]["run_id"] == key
     assert checked["entries"][0]["rank"] == 1
-    assert checked["entries"][1]["reason"] == "tracking_disputed"
+    disputed = next(e for e in checked["entries"] if e["run_id"] == baseline.run_id)
+    assert disputed["reason"] == "tracking_disputed"
 
 
 def test_competition_retry_budget_and_provider_recovery(project, monkeypatch, tmp_path):

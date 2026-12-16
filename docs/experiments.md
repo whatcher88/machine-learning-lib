@@ -4,6 +4,60 @@ Follow the [nine-task walkthrough](task-examples.md) for an agent prompt, runnab
 
 Use `cross_validation` to measure how a recipe performs across independent fits. Each fit gets a fresh pipeline and trainer. The local task produces one run, one fold table and one summary. Use `train` separately to publish a reusable model.
 
+## One question across several runs
+
+Every managed run belongs to exactly one project experiment, including failed attempts and runs outside a leaderboard. A single `ml run` works without extra flags. It creates a stable experiment ID from the request ID and uses the task and template as a basic description. You can reuse the returned ID for more runs. An explicit ID is useful when an agent already knows the question it wants to answer.
+
+For example, use the [writable fixture](../README.md#try-the-local-fixture) to compare the default estimator with a validation grid. The first reservation creates the experiment. Validation previews the definition and checks the limits without writing anything.
+
+```sh
+set -- example.search --experiment-id units-grid-01 --agent search \
+  --hypothesis "Does varying C improve on the default?" \
+  --experiment-label "Regularization grid" --max-runs 2 --max-seconds 3600
+ml validate "$@" --task train --request-id grid-01-train --show-resolved --json
+ml run "$@" --task train --request-id grid-01-train --json
+ml validate "$@" --task validation_curves --request-id grid-01-curve --json
+ml run "$@" --task validation_curves --request-id grid-01-curve --json
+ml experiment units-grid-01 --json
+ml runs --experiment-id units-grid-01 --status completed --json
+```
+
+The experiment has two runs. The curve run holds three points and six fold fits. A `tune` task would add one run with its own trials and folds. Use a fresh request ID for each new task or changed recipe. Repeating an unchanged request returns its stored outcome. An explicit `--retry-failed` creates a new run in the same experiment. A label is a searchable description and can repeat across experiments.
+
+The first run pins the hypothesis, initiating agent, optional `--baseline-run-id` and limits. Supply a completed project run for an external baseline. Later tasks in the same store can supply just the experiment ID and their own run arguments. Other agents can contribute under their own names. The ID alone grants no leaderboard eligibility. Use `ml compare` for verified comparisons.
+
+| Local limit | Effect |
+|---|---|
+| `--max-runs` | Caps attempts across all agents and tasks in this experiment. Failures and retries count |
+| `--max-seconds` | Stops new reservations once this many seconds have elapsed since creation. Existing work can finish |
+| `--max-test-runs` | Caps attempts configured to score the test set. Failed test attempts count. Validation-only tasks and drift diagnostics can still run |
+
+All limits are optional positive integers. Leaderboard limits still apply separately. To keep test data out of the search, set `score_on: validation` for exploratory training and reserve a single test attempt with `--max-test-runs 1`. The current curve and tuning tasks each score their selected point on test, so each consumes one test attempt. Separate experiments share no test allowance.
+
+Inspect the stored outcomes before closing the experiment. For the fixture above, the default has the lower test MAE. The following Python uses the two saved runs without fitting again.
+
+```python
+import machine_learning_lib as ml
+
+study = ml.get_experiment("units-grid-01")
+ids = {row["task"]: row["run_id"] for row in study["runs"]}
+print(ml.compare_runs(baseline_run_id=ids["train"], run_id=ids["validation_curves"]))
+ml.finish_experiment(
+    study["experiment_id"],
+    best_run_id=ids["train"],
+    conclusion="The validation grid did not improve on the default.",
+    next_experiment="Does changing the feature set help?",
+)
+```
+
+Python accepts `ml.run(..., experiment_id="...", hypothesis="...")` and the equivalent keywords on `ml.validate` and `ml.submit`. Use `ml.list_experiments(status="open")` or `ml experiments --status open --json` to resume work. Experiment details include the most recent 50 runs by default. Use `--limit` up to 1,000 for a larger page. Counts include all stored runs.
+
+Use `ml finish-experiment ID --conclusion "..." --best-run-id RUN_ID --json` to close an experiment, or `--status abandoned` to record why you stopped. A selected run must be a completed member. Closing blocks new local attempts and requires all local runs to have stopped. Repeating the same closure or retrieving an existing result is safe.
+
+**Storage and sync.** The first write upgrades older DuckDB stores to schema 3. Reads use the same IDs before migration. Historical attempts sharing a request stay together. Reused labels alone never merge unrelated history. Stored plans and their hashes stay intact.
+
+SageMaker carries the experiment ID in the staged plan and job handle. Until the first result is synced, supply the same definition on all related submissions. Wait for outstanding jobs and sync them before closing locally. Sync imports the definition and completed runs. Conclusions and closure state belong to the local project database. Budget enforcement requires agents to share a local store, so capped experiments reject remote submission.
+
 ## Run the example
 
 Follow the [quickstart](../README.md#try-the-local-fixture) to set `ML_PROJECT` to a writable copy of the example project. The [baseline YAML](../tests/fixtures/example/templates/example.baseline.yaml) includes both tasks. Its CV block reads as follows.
@@ -55,6 +109,48 @@ The example uses one day of label history. The first fit uses January 1–2 and 
 | 1 | 5 | 3 | 4 | 0.45279 | 0.46752 |
 
 The mean test MAE is about 0.47913 units. The sample standard deviation across the two scores is about 0.01642. The four orders are counted once in population reports. The prediction table contains eight rows because each model predicts on each order. A mean of predictions would measure an ensemble.
+
+## Try CatBoost in one experiment
+
+The [visits project](python.md#run-a-managed-experiment) trains CatBoost with validation-only scoring. Install the `catboost` and `optuna` extras. In a writable copy of `templates/visits.yaml`, append these entries under the existing `tasks` key, alongside `train` and `cross_validation`.
+
+```yaml
+  validation_curves:
+    cv: cross_validation
+    parameter: pipeline.estimator.parameters.depth
+    values: [3, 4, 5]
+  tune:
+    cv: cross_validation
+    trials: 3
+    search:
+      pipeline.estimator.parameters.depth: [3, 5]
+      pipeline.estimator.parameters.learning_rate: [0.05, 0.08]
+```
+
+With `ML_PROJECT` set to that copy, run the three planned tasks. Each preview uses the same request ID as its corresponding run.
+
+```python
+import machine_learning_lib as ml
+
+for task in ("train", "validation_curves", "tune"):
+    options = dict(
+        task=task,
+        agent="search",
+        experiment_id="try-catboost",
+        hypothesis="How sensitive is CatBoost validation loss to depth and learning rate?",
+        request_id=f"catboost-{task}",
+        max_runs=3,
+        max_test_runs=2,
+    )
+    plan = ml.validate("visits", **options)
+    assert plan["backend"] == "local"
+    result = ml.run("visits", **options)
+    print(result.experiment_id, result.run_id, result.selected_point)
+
+print(ml.get_experiment("try-catboost")["runs"])
+```
+
+Expect three runs and 13 fits. Training fits once. The curve and tuning runs each fit three candidates on two folds and score only their chosen candidate on test. Compare validation scores on matching folds. The training run uses a different validation window. Choosing a configuration for a reusable model requires another `train` request with those settings, so allow a fourth attempt at the outset if you plan to train it.
 
 ## Plan folds
 

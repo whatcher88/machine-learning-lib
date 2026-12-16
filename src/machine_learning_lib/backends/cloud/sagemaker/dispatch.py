@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import TypeAdapter
 
 from ....config._schema import SageMaker
+from ....results._experiments import default_id
 from ..images import ImageReceipt
 from ..objects import ArtifactStore, Inputs
 from ..request import Identifier
@@ -47,6 +48,7 @@ class Dispatch:
     profile: SageMaker
     profile_name: str
     request_sha256: str
+    experiment_id: str
 
     @classmethod
     def load(cls, store: ArtifactStore, project: str, run_id: str):
@@ -69,7 +71,8 @@ class Dispatch:
             or image.package_versions != plan["package_versions"]
         ):
             raise ValueError("Image receipt differs from the pinned runtime or wheel")
-        return cls(inputs, profile, plan["profile"], sha256(data).hexdigest())
+        experiment_id = plan.get("experiment_id", default_id(job.request_id))
+        return cls(inputs, profile, plan["profile"], sha256(data).hexdigest(), experiment_id)
 
     @property
     def run_uri(self) -> str:

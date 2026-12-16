@@ -65,6 +65,21 @@ class Project:
 
         return load(uri, project=self, **kwargs)
 
+    def list_experiments(self, **kwargs):
+        from ..api import list_experiments
+
+        return list_experiments(project=self, **kwargs)
+
+    def get_experiment(self, experiment_id: str, **kwargs):
+        from ..api import get_experiment
+
+        return get_experiment(experiment_id, project=self, **kwargs)
+
+    def finish_experiment(self, experiment_id: str, **kwargs):
+        from ..api import finish_experiment
+
+        return finish_experiment(experiment_id, project=self, **kwargs)
+
     def get_run(self, run_id: str):
         from ..api import get_run
 

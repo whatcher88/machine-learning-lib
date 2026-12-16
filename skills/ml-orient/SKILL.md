@@ -7,8 +7,11 @@ Read the selected ML_PROJECT guide, template and leaderboards/NAME.yaml. Check t
 
 ```sh
 ml db status --json
+ml experiments --limit 10 --json
 ml leaderboard NAME --json
 ml findings NAME --include-failures --json
 ```
+
+Use ml experiment EXPERIMENT --json to inspect relevant experiments, including open work, conclusions and next steps. Reuse an open experiment ID only for the same question. For a new question choose a new ID and state the hypothesis. Check the experiment's remaining attempts, test allowance and time window alongside the leaderboard budget.
 
 For a new board with no stored attempts, identify the reference train recipe in YAML. Otherwise pin the eligible leader and baseline by run ID. Include failed and retried attempts when calculating the remaining budget. Report a specific hypothesis, permitted change, comparison and stop condition before proposing a run.
