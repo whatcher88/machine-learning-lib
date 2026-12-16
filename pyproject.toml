@@ -30,6 +30,7 @@ Documentation = "https://github.com/whatcher88/machine-learning-lib/tree/main/do
 ml = "machine_learning_lib.cli:main"
 
 [project.optional-dependencies]
+charts = ["plotly>=6.7,<8", "kaleido>=1.1,<2"]
 aws = ["boto3>=1.36,<2"]
 test = ["pytest>=8,<10"]
 catboost = ["catboost>=1.2.10,<2"]

@@ -1,5 +1,6 @@
 """Shared application functions for Python, CLI and project handles."""
 
+from .charts import chart, list_charts
 from .cloud import run_handle, submit
 from .experiments import (
     compare_runs,
@@ -23,6 +24,7 @@ from .runs import resolve, run, validate
 
 __all__ = [
     "build_image",
+    "chart",
     "compare_runs",
     "components",
     "db_schema",
@@ -36,6 +38,7 @@ __all__ = [
     "get_run",
     "inspect_run",
     "leaderboard",
+    "list_charts",
     "list_experiments",
     "list_runs",
     "load",

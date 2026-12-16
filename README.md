@@ -51,6 +51,15 @@ allow-direct-references = true
 
 For optional dependencies, change the name before the first `@` to `machine-learning-lib[aws,catboost]` or the [extras](pyproject.toml) you need. To adopt a newer revision, update the SHA, refresh your dependency lock if you use one, and test in a fresh environment. Development commits can share the same package version.
 
+## Chart saved results
+
+Install the `charts` extra to [plot a completed run or local CSV and Parquet data](docs/charts.md). The CLI returns a PNG for chat and offline interactive HTML. PNG export uses Chrome or Chromium.
+
+```sh
+ml chart RUN_ID --list --json
+ml chart RUN_ID learning_curve --json
+```
+
 ## Try the local fixture
 
 Use Python 3.11 on a POSIX system with `venv` and `ensurepip`. From the checkout root, install the pinned dependencies and copy the synthetic project to a writable directory.
