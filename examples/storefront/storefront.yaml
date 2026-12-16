@@ -1,0 +1,62 @@
+schema_version: 1
+model_name: storefront
+profile: local
+leaderboard: {name: units}
+problem: binary
+
+dataset:
+  source: {name: parquet, uri: data/sessions.parquet}
+  key: [id]
+  features: [visits, channel]
+  label: {column: converted, positive_class: 1, horizon_days: 0}
+  context: [units]
+  train_period: "day < '2026-01-16'"
+  test_period: "day >= '2026-01-16'"
+  split:
+    method: time_based
+    time_col: day
+    validation_start: "2026-01-14"
+
+pipeline:
+  preprocessors:
+    - columns: [visits]
+      steps:
+        - {name: imputer, parameters: {strategy: median}}
+        - {name: standard_scaler}
+    - columns: [channel]
+      steps:
+        - {name: constant_imputer, parameters: {value: unknown}}
+        - {name: rare_categories, parameters: {min_count: 6}}
+        - {name: one_hot_encoder}
+  estimator:
+    name: logistic_regression
+    parameters: {C: 1.0}
+  calibration: {name: platt, window_days: 2}
+  postprocessors:
+    - {name: threshold, parameters: {cutoff: 0.30}}
+    - {name: expected_units, parameters: {units_per_sale: 2.0}}
+
+trainer:
+  seed: 42
+  strategy: {optimize: units_mae, direction: min}
+
+evaluation:
+  metrics:
+    - name: unit_errors
+    - name: binary_log_loss
+    - name: brier_score
+    - name: roc_auc
+  segments: [channel]
+
+tasks:
+  train:
+    score_on: test
+    outputs: {predictions: true}
+  cross_validation:
+    folds: 2
+    splitter: forward_time
+  validation_curves:
+    cv: cross_validation
+    parameter: pipeline.estimator.parameters.C
+    values: [0.01, 0.1, 1.0]
+    outputs: {predictions: true}
