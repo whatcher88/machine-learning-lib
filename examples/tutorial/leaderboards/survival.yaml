@@ -1,6 +1,6 @@
-name: units
+name: survival
 version: 1
-reference: storefront
+reference: titanic
 select_on: validation
 score_on: test
 fold_aggregation: mean

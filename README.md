@@ -1,6 +1,6 @@
 # machine-learning-lib
 
-**[Interactive HTML guide](docs/guide.html)** — Download and open this file in a browser. Quickstart walks through one shopping session, the YAML that defines the model, and the same training request in the terminal, in Python or through a coding agent. The guide works offline and includes a downloadable [storefront project](examples/storefront) with 3,400 synthetic sessions.
+**[Interactive HTML guide](docs/guide.html)** — Download and open this file in a browser. Quickstart predicts who survived the Titanic (binary classification): one passenger, the YAML that defines the model, and the same training request in the terminal, in Python or through a coding agent. A second chapter predicts house sale prices (regression). Both use the downloadable [tutorial project](examples/tutorial), which loads the classic Titanic and Ames housing datasets through scikit-learn.
 
 **For experiments, start with project YAML and the JSON CLI.** Agents can discover components, edit a recipe, validate its resolved plan, run a task and inspect the recorded results by ID. Project authors implement and [export custom components](docs/components.md#project-registry) once. Agents can select and tune them by name without writing Python.
 

@@ -1,0 +1,45 @@
+# Every built-in task with every setting it accepts. Run one with:
+#   ml run titanic_tasks --task feature_selection
+extends: titanic.yaml
+model_name: titanic_tasks
+profile: local
+# A child recipe declares its own leaderboard. This one has none, so its runs stay off the board.
+
+tasks:
+  train:
+    score_on: test               # test or validation
+    log_to_leaderboard: false    # true needs a leaderboard; the CLI's --leaderboard overrides it
+    outputs:
+      predictions: true          # keep one row per scored passenger
+      training_history: false    # true, "selected" or "all": per-iteration losses, for estimators that have them
+      feature_importance: false  # true, or {method: native, scope: selected, top_k: 10}
+      segments: true             # defaults to true when evaluation.segments is declared
+      table_format: parquet      # parquet or csv for exported tables
+  evaluate:                      # rescore a saved model: ml run ... --task evaluate --source <run ID>
+    score_on: test
+    outputs: {predictions: true, segments: true}
+  cross_validation:
+    folds: 5                     # at least 2
+    splitter: stratified         # forward_time, random, stratified or grouped
+    gap_days: 0                  # days left out between fit and validation (dated rows only)
+    outputs: {predictions: false}
+  validation_curves:
+    cv: cross_validation         # borrow folds, splitter and gap_days from that task
+    parameter: pipeline.estimator.parameters.C
+    values: [0.01, 0.1, 1.0, 10.0]
+    outputs: {predictions: true}
+  tune:                          # needs the optuna extra
+    cv: cross_validation
+    trials: 5                    # at most the number of distinct combinations
+    search:
+      pipeline.estimator.parameters.C: [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0]
+  feature_selection:
+    cv: cross_validation
+    min_features: 6              # stop removing features at this count
+    step: 2                      # features removed per round
+  learning_curves:
+    cv: cross_validation
+    fractions: [0.25, 0.5, 1.0]  # share of each fold's fit rows to train on
+    report_at: 1.0               # the fraction scored on test; must be in the list
+  adversarial_validation:
+    folds: 2                     # at least 2; never published to a leaderboard

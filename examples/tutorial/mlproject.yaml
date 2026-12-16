@@ -1,0 +1,11 @@
+project_name: tutorial
+templates: templates/
+components:
+  package: tutorial_ml
+profiles:
+  local:
+    backend: local
+    workers: 1
+results:
+  provider: duckdb
+  path: .ml/results.duckdb
