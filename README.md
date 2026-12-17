@@ -225,6 +225,7 @@ python -m pip check
 - [Milestone 4 cloud workflow and verification](docs/cloud.md)
 - [Local release checks and next assignments](docs/checkpoint.md)
 - [Run the offline test suite](tests/README.md)
+- [Why I keep building the same machine learning framework](docs/why-i-keep-building-the-same-ml-framework.md) · [Offline HTML](docs/why-i-keep-building-the-same-ml-framework.html)
 - [Library design](docs/design.md)
 - [Component contracts](docs/components.md)
 - [Shared component review for Fortify and PC Factory](docs/component-review.md)
