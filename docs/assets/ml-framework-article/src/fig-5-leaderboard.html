@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One leaderboard, and the rules to get on it</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { height:640px; }
+  .pill { left:32px; top:92px; height:54px; line-height:50px; padding:0 26px; border:2.5px solid var(--open); background:var(--open-tint); border-radius:27px; font-weight:600; white-space:nowrap; }
+  .gate { left:32px; top:190px; width:936px; height:196px; border:2.5px solid var(--fixed); border-radius:18px; background:var(--paper); padding:16px 20px; }
+  .gate .cap { color:var(--fixed); }
+  .chips { margin-top:14px; display:grid; grid-template-columns:1fr 1fr; gap:12px 16px; }
+  .chip { height:52px; line-height:48px; padding:0 18px; border:2px solid var(--fixed); background:var(--fixed-tint); border-radius:12px; white-space:nowrap; }
+  .res { top:440px; height:124px; border-radius:18px; padding:16px 20px; display:flex; flex-direction:column; justify-content:center; line-height:32px; }
+  .res b { font-family:'Inter Display','Inter',sans-serif; font-size:26px; letter-spacing:-0.01em; }
+  .on { left:32px; width:540px; background:var(--fixed); color:#fff; }
+  .off { left:604px; width:364px; border:2.5px dashed var(--rule); color:var(--muted); background:var(--paper); }
+  .lab { font-size:20px; color:var(--muted); }
+  .legend { top:596px; }
+</style>
+</head>
+<body>
+  <h1>One leaderboard, and the rules to get on it</h1>
+
+  <div class="abs pill">a run, from any agent or person</div>
+
+  <div class="abs gate">
+    <div class="cap">Every run has to pass</div>
+    <div class="chips">
+      <div class="chip">scored on the same held-back rows</div>
+      <div class="chip">changed only what was allowed</div>
+      <div class="chip">finished, and inside the budget</div>
+      <div class="chip">passed the tests you set</div>
+    </div>
+  </div>
+
+  <div class="abs lab" style="left:322px; top:398px;">passes</div>
+  <div class="abs lab" style="left:806px; top:398px;">fails</div>
+
+  <div class="abs res on">
+    <b>On the leaderboard</b>
+    <span>ranked by the primary metric</span>
+    <span>ties broken by a secondary metric</span>
+  </div>
+  <div class="abs res off">
+    <b>Left off</b>
+    <span>with the reason recorded</span>
+  </div>
+
+  <svg class="ov" width="1000" height="640" viewBox="0 0 1000 640">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1B1A17"/></marker>
+    </defs>
+    <path d="M190 148V186" stroke="#1B1A17" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M302 388V436" stroke="#1B1A17" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M786 388V436" stroke="#1B1A17" stroke-width="3" fill="none" marker-end="url(#a)"/>
+  </svg>
+
+  <div class="legend"><span class="sw" style="background:var(--fixed)"></span>fixed by the harness<span class="gap"></span><span class="sw" style="background:var(--open)"></span>open to the agent</div>
+</body>
+</html>

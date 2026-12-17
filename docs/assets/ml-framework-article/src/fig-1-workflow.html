@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One workflow, from the dataset to the request</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { height:574px; }
+  .lane { left:32px; color:var(--muted); }
+  .box { border:2px solid var(--ink); background:var(--paper); border-radius:10px; height:68px; display:flex; align-items:center; justify-content:center; text-align:center; font-size:21px; font-weight:500; line-height:25px; }
+  .pipe { left:318px; top:122px; width:202px; height:262px; border:2.5px solid var(--open); background:var(--open-tint); border-radius:14px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .pipe b { font-size:25px; line-height:32px; font-weight:700; }
+  .pipe span { margin-top:10px; font-size:20px; line-height:25px; color:var(--open); font-weight:600; }
+  .sep { left:546px; top:296px; width:288px; height:92px; border:2px dashed var(--muted); border-radius:14px; }
+  .note { left:550px; top:398px; font-size:20px; line-height:25px; color:var(--muted); }
+  .tasks { left:32px; top:476px; width:936px; border-top:2px solid var(--ink); padding-top:14px; }
+  .tasks .list { margin-top:6px; font-size:21px; white-space:nowrap; }
+</style>
+</head>
+<body>
+  <h1>One workflow, from the dataset to the request</h1>
+
+  <div class="abs lane cap" style="top:96px;">Training</div>
+  <div class="abs box" style="left:32px;  top:134px; width:112px;">dataset</div>
+  <div class="abs box" style="left:168px; top:134px; width:122px;">held-back<br>split</div>
+  <div class="abs box" style="left:558px; top:134px; width:126px;">evaluation</div>
+
+  <div class="abs lane cap" style="top:270px;">Serving</div>
+  <div class="abs box" style="left:32px;  top:308px; width:112px;">JSON<br>request</div>
+  <div class="abs box" style="left:168px; top:308px; width:122px;">adapter</div>
+  <div class="abs box" style="left:558px; top:308px; width:126px;">calibration</div>
+  <div class="abs box" style="left:712px; top:308px; width:110px;">decision</div>
+  <div class="abs box" style="left:862px; top:308px; width:106px;">response</div>
+
+  <div class="abs pipe"><b>features<br>+ model</b><span>one saved<br>pipeline</span></div>
+
+  <div class="abs sep"></div>
+  <div class="abs note nw">separate artifacts,<br>refreshed without retraining</div>
+
+  <svg class="ov" width="1000" height="574" viewBox="0 0 1000 574">
+    <defs><marker id="k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1B1A17"/></marker></defs>
+    <g stroke="#1B1A17" stroke-width="2.5" marker-end="url(#k)">
+      <line x1="146" y1="168" x2="165" y2="168"/><line x1="292" y1="168" x2="315" y2="168"/><line x1="522" y1="168" x2="555" y2="168"/>
+      <line x1="146" y1="342" x2="165" y2="342"/><line x1="292" y1="342" x2="315" y2="342"/><line x1="522" y1="342" x2="543" y2="342"/>
+      <line x1="686" y1="342" x2="709" y2="342"/><line x1="836" y1="342" x2="859" y2="342"/>
+    </g>
+  </svg>
+
+  <div class="abs tasks">
+    <div class="cap muted">Tasks on the same workflow</div>
+    <div class="list">train · cross-validate · tune · learning curves · feature selection · drift check</div>
+  </div>
+</body>
+</html>
