@@ -9,6 +9,7 @@ This plan turns [the behavior design](design.md) into a Python package. [Compone
 | [2.5 · Native Python](#milestone-25--native-python-composition) | Compose and evaluate independent model instances and verify parity with managed YAML runs |
 | [3 · Experiments](#milestone-3--search-shared-ranking-and-agents) | Share one fold executor, select by validation, rank comparable results and support agent workflows |
 | [4 · Cloud](#milestone-4--aws-packaging-and-cloud-parity) | Package CPU and GPU images and prove parity between local execution and AWS |
+| [5 · Stage artifacts](#milestone-5--separate-calibration-and-postprocessing-artifacts) | Save calibration and postprocessing outside the model archive. Refresh, rank, release and roll back each without a new model |
 
 [Consumer migrations](#consumer-migrations) start when each project adopts the library.
 
@@ -340,10 +341,132 @@ Publish run files first and a completion manifest last. The manifest includes re
 
 **Exit criteria.** One small, explicitly authorized SageMaker job reproduces a seeded local fixture within documented tolerances. A fresh machine can sync and inspect it offline. A repeated sync imports no duplicate artifacts. A missing component or stale category export fails validation before paid training.
 
+## Milestone 5 — Separate calibration and postprocessing artifacts
+
+**Not started.** This milestone implements the [stage boundaries](design.md#what-belongs-in-the-pipeline), the [stage artifacts](design.md#calibration-and-postprocessing-artifacts), the [refresh tasks](design.md#refreshing-calibration-or-a-decision-rule) and the [version 2 release manifest](design.md#production-releases). Settle the four related [decisions for review](design.md#decisions-for-review) before the shared prerequisite lands.
+
+### Where the current code assumes one bundle
+
+Paths are relative to `src/machine_learning_lib/`.
+
+| Area | Current assumption |
+|---|---|
+| `pipeline/base.py` | `Pipeline` owns `calibrator` and `postprocessors`. `fit` fits them on the calibration and correction batches. `_predict` applies them. The field accounting and `PredictionSchema.calibrated` describe the composed output |
+| `pipeline/state.py`, `pipeline/factory.py`, `pipeline/composition.py` | `components()` and `_stages()` list all four stages. `pipeline.json` stores one recipe, one identity map and `correction_digests`. `archive_recipe` rewrites postprocessor parameters at save. Version 1 and 2 readers restore every stage from one reader |
+| `pipeline/standalone.py`, `pipeline/binary.py` and its siblings | One file per predictor. The compatibility constructors pass every stage to `Pipeline` |
+| `types/components.py`, `types/schemas.py`, `types/results.py` | `PipelineSpec` carries `calibration`, `postprocessors` and `inference_context`. `TaskResult.model` is the only fitted output. `RunResult.model_uri` is the only loadable handle |
+| `artifacts/archive.py` | One archive kind. `assets/` belongs to the model archive. Every archive needs a schema, a lock and optionally a wheel |
+| `config/_schema.py`, `config/_resolve.py`, `config/_identity.py` | `Pipeline.calibration` and `Pipeline.postprocessors` are template fields. One `pipeline` recipe fingerprint covers all stages. Windows resolve only for a full fit |
+| `data/partitions.py`, `data/dataset.py` | Calibration and correction windows are planned only inside a fit that also reserves estimator rows |
+| `training/trainer.py`, `contracts/tasks.py`, `tasks/context.py` | The trainer fits one pipeline with all stages. A frozen context can never fit anything |
+| `tasks/train.py`, `tasks/runner.py`, `tasks/scoring.py` | Only `train` publishes, and it publishes one model. Fallback counts are read from `predictor.calibrator` and `predictor.postprocessors` |
+| `backends/execution.py`, `backends/worker.py`, `backends/local.py` | `archive_model` writes one `model.tar.gz`. Only `evaluate` accepts a source. `_check_output` checks one archive |
+| `backends/cloud/outputs.py`, `tracking/sync.py`, `tracking/local_source.py` | The run record has one optional `model` object. Every other output key is a table |
+| `results/_store.py`, `results/_artifacts.py`, `results/_database.py` | `output_key='model'` is the only binary artifact. `trusted_digest`, `is_trusted` and `read_archive` look up that key |
+| `api/locations.py`, `api/results.py`, `api/evaluation.py`, `cli/commands.py` | URIs end in `/model`. `ml.load` and `ml export` default to the model. An evaluation source is a model archive |
+| `runtime/predictor.py`, `runtime/worker.py` | `load_verified` takes one archive. The isolated worker receives one archive |
+| `releases/_store.py`, `releases/_service.py` | `ReleaseManifest` has one `model` reference at schema version 1. `deploy` verifies and loads one archive |
+| `ranking/policy.py` | `vary` accepts `pipeline.calibration`. Postprocessors can never vary. The reference must be a `train` plan |
+
+### Shared prerequisite
+
+Land this first on `main`, as one pull request owned by integration. Other sessions can start from its commit while it is in review.
+
+- [ ] Capture the compatibility fixtures **before** any codec change. Save a bundled archive of the [visits recipe](../tests/fixtures/visits/templates/visits.yaml) with calibration and a threshold, and one of the synthetic composite with a learned correction. Store each with its digest, a keyed input batch and expected predictions.
+- [ ] `types/components.py`. Keep `PipelineSpec` for the estimator, preprocessors and problem fields. Add `PredictorSpec` with the pipeline, `calibration`, `postprocessors` and `inference_context`.
+- [ ] `types/schemas.py`, `types/results.py`. Add `PredictorIdentity` (three digests, layout, predictor digest). Add `TaskResult.predictor` and keep `model` as a read alias for one release. Add `RunResult.predictor_uri`.
+- [ ] `contracts/stages.py`. Keep `Calibrator`, `Postprocessor` and `LearnedPostprocessor` unchanged. Add the asset writer and reader that a postprocessor uses for frozen files.
+- [ ] `contracts/tasks.py`. `TaskContext.fit` returns a predictor. Add `fit_stages` for a frozen source predictor. Keep the registered trainer signatures.
+- [ ] `tests/contracts/`. Add sample stage archive bytes and test doubles for the three-artifact reader, writer and store interfaces.
+
+### Assignments that can proceed together
+
+**Fit** (`pipeline/`, `training/`)
+
+- [ ] `pipeline/base.py`. Reduce `Pipeline` to column transforms and the estimator. `predict` returns the estimator’s declared fields. Reject `calibrator=` and `postprocessors=` with an error that names `Predictor`.
+- [ ] `pipeline/predictor.py` (new). Move the stage order, calibration inputs, field accounting, key and field preservation checks and `predict_proba` from `Pipeline._predict` into `Predictor`. Add `with_calibration`, `with_postprocessors` and `fit_stages`, each returning a new composition that shares the fitted pipeline.
+- [ ] `pipeline/state.py`. Write pipeline codec version 3 with no stage state. Add calibration and postprocessing codecs with their bindings. Replace `correction_digests` with the upstream digests in the postprocessing binding. Keep the version 1 and 2 readers and return a predictor with layout `bundled`.
+- [ ] `pipeline/factory.py`, `pipeline/composition.py`. Split `components()` and `describe` per artifact. Add `build_predictor` and `load_predictor`. Move `archive_recipe` to the postprocessing codec.
+- [ ] `pipeline/standalone.py`. `Pipeline.save(path)` writes the model. `Predictor.save(directory)` writes `predictor.json` and its archives and returns the predictor digest. Loading requires a trusted digest for each file.
+- [ ] `pipeline/binary.py`, `multiclass.py`, `regression.py`. Route stage arguments to `Predictor` or reject them consistently.
+- [ ] `training/trainer.py`. `fit` and `fit_in_place` accept a `Pipeline` or a `Predictor`. `FitResult` gains `predictor`. Add the stage-only fit for a frozen pipeline.
+- [ ] Keep the module paths of `pipeline/calibrators/` and `pipeline/postprocessors/`. Existing archives record them as component identities.
+- [ ] Tests in `tests/fit/`, `tests/calibration/` and `tests/api/test_native.py`. Equal keyed predictions before and after the refactor for global and grouped Platt, threshold and unit bias. A predictor built with `with_postprocessors` shares the fitted pipeline and changes only the declared fields. Every binding failure listed under [acceptance tests](#acceptance-tests).
+
+**Bundle** (`artifacts/`)
+
+- [ ] `artifacts/archive.py`. Add `kind` to the manifest, defaulting to `model` for existing archives. Validate stage archives: no wheel, no lock, a binding object, component identities with the wheel digest, and `assets/` only for postprocessing. Let `verify_archive` require an expected kind.
+- [ ] Tests in `tests/bundle/test_archive.py`. Deterministic bytes for equal state. Rejection of a wrong kind, a changed binding, an unexpected wheel and an asset in a calibration archive. Unchanged verification of both captured bundled fixtures.
+
+**Project** (`config/`, `registry/`, `data/`, `ranking/`)
+
+- [ ] `config/_schema.py`. Add top-level `calibration` and `postprocessors`, the nested aliases, and options for `calibrate`, `postprocess` and `split`. Share the two keys through `extends`.
+- [ ] `config/_resolve.py`, `config/_identity.py`. Resolve a `PredictorSpec`. Emit separate `model`, `calibration` and `postprocessing` recipe fingerprints. Compare a stage run’s problem, features, label and `pipeline` with the source plan.
+- [ ] `data/partitions.py`, `data/dataset.py`. Plan correction and calibration windows backwards from the scoring boundary with no estimator rows. Reject stage keys that overlap the scored rows or the source run’s recorded fit keys.
+- [ ] `ranking/policy.py`. Read the new plan layout in `_recipe`. Add `calibration` and `postprocessors` to `_VARIABLES` and keep `pipeline.calibration` as an alias. Let `freeze` accept an `evaluate` plan of a released predictor as the reference.
+- [ ] Tests in `tests/project/`, `tests/data/` and `tests/ranking/`. Nested and top-level keys resolve to the same plan and both together fail. A stage-only entry shares the comparison key only when its path is listed under `vary`. Planning rejects each leakage case.
+
+**Store** (`results/`)
+
+- [ ] `results/_database.py`. Add one migration for the `predictors` table and backfill a `bundled` row for every existing model artifact.
+- [ ] `results/_store.py`, `results/_artifacts.py`. Persist up to three archives and the predictor record in the run’s transaction. Generalize `read_archive`, `trusted_digest` and `is_trusted` by kind. Reference a reused artifact by digest without new chunks. Return `predictor_uri`.
+- [ ] Tests in `tests/store/`. A `calibrate` run adds no model chunks. An interrupted persist leaves no partial predictor. A digest trusted as a calibration is refused as a model. Export writes a directory that reloads offline.
+
+**Score** (`evaluation/`, `tasks/`)
+
+- [ ] `tasks/context.py`. `fit` returns the predictor. Add `fit_stages`, which allows stage fitting and still refuses estimator fitting and training data beyond the stage windows.
+- [ ] `tasks/train.py`, `tasks/runner.py`. Add `CalibrateTask`, `PostprocessTask` and `SplitTask`. Replace the “only train publishes a model” check with the per-task artifact rules.
+- [ ] `tasks/scoring.py`. Read stage diagnostics from the predictor. Add `source_metrics` for stage runs.
+- [ ] Tests in `tests/score/` and `tests/experiments/`. Cross-validation and the search tasks still publish no archive and give unchanged scores.
+
+**Runtime** (`runtime/`, `releases/`)
+
+- [ ] `runtime/predictor.py`, `runtime/worker.py`. `load_verified` accepts the model and optional stage archives, checks the bindings and composes. The worker receives the same set. The environment key stays the lock digest plus the wheel digest.
+- [ ] `releases/_store.py`. Accept manifest schema versions 1 and 2 with nullable `calibration` and `postprocessing` and a `predictor_sha256`. Add a constructor that builds a manifest from a completed run’s predictor record.
+- [ ] `releases/_service.py`. Verify every artifact, compose, run the fixture and record all digests in the receipt. Optionally keep the loaded model when its digest and the image are unchanged.
+- [ ] Tests in `tests/runtime/` and `tests/releases/test_rehearsal.py`. Parity between both loading modes for a composed predictor. The release sequence under [acceptance tests](#acceptance-tests).
+
+**Integration** (`api/`, `cli/`, `backends/`, `tracking/`)
+
+- [ ] `backends/execution.py`, `backends/worker.py`, `backends/local.py`. Write and check each archive and `predictor.json`. Accept a source for `calibrate`, `postprocess` and `split`, and run them with the source archive’s wheel and lock.
+- [ ] `backends/cloud/outputs.py`, `tracking/sync.py`, `tracking/local_source.py`. Add the stage objects and reused-artifact references to the run record. Import by digest and fetch a missing reused model.
+- [ ] `tracking/records.py`, `tracking/wandb.py`, `tracking/publication.py`. Publish the predictor digest, the three artifact digests and the source run in the summary.
+- [ ] `api/locations.py`, `api/results.py`, `api/evaluation.py`. Resolve the four URI keys and `predictor.json`. `ml.load` returns a composed predictor and refuses a model URI whose run recorded stages. Add `ml.load_model`.
+- [ ] `cli/commands.py`. Document `--source` for the new tasks and add the `predictor`, `calibration` and `postprocessing` export names.
+- [ ] Documentation and fixtures. Update [components](components.md), [Python](python.md), [models](models.md), [experiments](experiments.md), [task examples](task-examples.md), the [checkpoint](checkpoint.md), the README, the notebooks and the agent skills. Move the fixture templates to the top-level keys and keep one nested template as an alias test.
+
+### Acceptance tests
+
+Run these through the public CLI and Python entry points on the visits and synthetic composite fixtures.
+
+- [ ] **Parity.** A `train` run in the new layout reproduces the captured bundled predictions key for key and writes three archives plus `predictor.json`.
+- [ ] **Recalibration only.** `calibrate` from that run on a later window leaves the model digest and model chunk count unchanged, writes a new calibration, reuses the threshold artifact and reloads to the scored predictions in both modes.
+- [ ] **Threshold only.** `postprocess` with a new cutoff changes only `label`. Both probability fields and the model and calibration digests are unchanged.
+- [ ] **Learned step.** `calibrate` on the composite refits the unit correction in the same run and fails clearly without a correction window.
+- [ ] **Bindings.** Reject a calibration composed with another model, a learned postprocessing artifact composed with another calibration, a threshold composed with an uncalibrated score, and a stage artifact whose component identity or wheel digest differs from the model archive.
+- [ ] **Leakage.** Reject stage rows that overlap the scored rows, follow them, or include keys the source model was fitted on.
+- [ ] **Leaderboard.** A `train`, a `calibrate` and a `postprocess` entry rank on one comparison key when `vary` lists both stage paths. Without the path, the entry is shown as incompatible with its reason. A new version referenced to an `evaluate` run ranks the released predictor against a recalibration on recent rows.
+- [ ] **Evaluated is served.** The predictor digest in the run record equals the digest in the manifest built from that run. A manifest for a combination that no run scored cannot be built.
+- [ ] **Release and rollback.** With no project database, deploy release A from `train`, B with a new calibration and C with a new cutoff. Roll back C to B to A and reproduce each fixture. No step writes or rebuilds a model archive. A failed candidate leaves the active release unchanged.
+- [ ] **Bundled archives.** Both captured fixtures load with their recorded predictions. A version 1 manifest still deploys. Attaching a stage artifact to a bundled predictor fails. `split` yields three artifacts with equal predictions and metrics.
+- [ ] **Cloud.** The S3 prefix of a `calibrate` run contains no `model.tar.gz`. Sync on a fresh machine imports the run, resolves the model by digest and reports a missing source run by name.
+
+### Migration steps
+
+1. Review the design and settle the four decisions. Capture the bundled fixtures and land the shared prerequisite.
+2. Introduce `Predictor` in memory while `train` still writes the bundled archive. This step changes no stored byte and must pass the whole existing suite.
+3. Switch `train` to the separate layout. Add the store migration, the URI keys, `ml.load` and `ml.load_model`. Bundled archives keep loading through the retained readers.
+4. Add `calibrate` and `postprocess`, stage-window planning and the leaderboard paths.
+5. Add the version 2 release manifest and rehearse recalibration, threshold change and rollback locally.
+6. Extend the cloud run record and sync. Repeat one authorized SageMaker parity job for `train` followed by `calibrate`.
+7. Add `split`. Convert only the runs that need a stage refresh. Update the documentation, fixtures and skills, then remove the `TaskResult.model` alias.
+
+**Exit criteria.** One fixture shows a model trained once, recalibrated twice and given two different cutoffs, with five leaderboard rows sharing one model digest. Each of those predictors can be released and rolled back by release ID. Every archive written before this milestone still loads and predicts as recorded.
+
 ## Release gates
 
 - **Serving.** Pass both loading modes and the local release rehearsal. Verify the whole wheel, locked environment, release digests and rollback behavior.
-- **Model compatibility.** Keep a saved bundle per supported codec generation. A change must restore those fixtures or supply an explicit migration. Test clean-environment inference and offline loading of project assets.
+- **Model compatibility.** Keep a saved bundle per supported codec generation, including the last bundled layout that stored calibration and postprocessors inside the model archive. A change must restore those fixtures or supply an explicit migration. Test clean-environment inference and offline loading of project assets.
 - **Failure recovery.** Interrupt submission, training, artifact write, tracking and local import independently. Check that replay recovers the same attempt or explicitly creates a new one when another fit is required.
 - **Evidence.** Record the command, fixture version, expected output and observed differences for every gate. Mark a milestone complete only when its normal public entry points pass.
 
