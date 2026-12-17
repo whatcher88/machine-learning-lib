@@ -1,6 +1,6 @@
 # A shared declarative ML library
 
-**Design proposal for review · v0.13**
+**Design proposal for review · v0.14**
 
 The examples specify the proposed public API. [Implementation plan](implementation.md) covers the delivery sequence and acceptance tests. [Component contracts](components.md) defines what each extension implements.
 
@@ -8,7 +8,7 @@ An experiment should start with a question a project can answer. For example, **
 
 Fortify supplies the execution model. Each project supplies its data semantics, custom components and definition of a win. The library owns reproducibility, training, scoring and recording the comparison. **Use a dataset abstraction** so every trainer, evaluator and agent agrees on exactly which rows and columns it may use.
 
-[Example run](#one-experiment) · [Projects](#project-discovery-and-compute-profiles) · [Outputs](#what-each-task-saves) · [Serving](#serving-a-model-with-custom-components) · [DuckDB](#local-results-in-duckdb) · [Agent queries](#how-agents-retrieve-results) · [Data](#dataset-and-training-policy) · [Extensions](#registering-a-project-and-its-components) · [Neural networks](#neural-networks) · [Segments](#segment-evaluation) · [Ranking](#ranking-and-tracking) · [Agent skills](#agent-skills) · [AWS](#running-on-aws) · [Build checklist](#build-checklist)
+[Example run](#one-experiment) · [Projects](#project-discovery-and-compute-profiles) · [Outputs](#what-each-task-saves) · [Artifacts](#calibration-and-postprocessing-artifacts) · [Serving](#serving-a-model-with-custom-components) · [DuckDB](#local-results-in-duckdb) · [Agent queries](#how-agents-retrieve-results) · [Data](#dataset-and-training-policy) · [Extensions](#registering-a-project-and-its-components) · [Neural networks](#neural-networks) · [Segments](#segment-evaluation) · [Ranking](#ranking-and-tracking) · [Agent skills](#agent-skills) · [AWS](#running-on-aws) · [Build checklist](#build-checklist)
 
 ## One experiment
 
@@ -75,15 +75,17 @@ pipeline:
     name: logistic_regression
     parameters:
       C: 1.0
-  calibration:
-    name: platt
-    fit_on: calibration
-    window_days: 28
-    scope: global
-  postprocessors:
-    - name: forecast
-      parameters:
-        bundle: sales14_frozen_v2
+
+calibration:
+  name: platt
+  fit_on: calibration
+  window_days: 28
+  scope: global
+
+postprocessors:
+  - name: forecast
+    parameters:
+      bundle: sales14_frozen_v2
 
 trainer:
   seed: 42
@@ -159,9 +161,15 @@ tasks:
   evaluate:
     score_on: test
     log_to_leaderboard: false
+  calibrate:
+    score_on: test
+  postprocess:
+    score_on: test
 ```
 
-`cv: cross_validation` reuses the fold plan from the same template. Each task owns its outputs. The search space here contains three logistic regression settings. A tree template would tune a parameter such as `depth` instead. For learning curves, `report_at` fixes the point to score on test before fitting begins. It must match one of the listed fractions or windows. `evaluate` receives a model URI or source run ID at invocation.
+`pipeline` holds the feature transforms and the estimator. `calibration` and `postprocessors` sit beside it because each is [saved and versioned separately](#calibration-and-postprocessing-artifacts). Schema version 1 still accepts both keys nested under `pipeline` and normalizes them. Declaring a key in both places is a validation error.
+
+`cv: cross_validation` reuses the fold plan from the same template. Each task owns its outputs. The search space here contains three logistic regression settings. A tree template would tune a parameter such as `depth` instead. For learning curves, `report_at` fixes the point to score on test before fitting begins. It must match one of the listed fractions or windows. `evaluate`, `calibrate` and `postprocess` receive a source run ID or predictor URI at invocation.
 
 The frozen bundle declares its downstream inputs, class mapping and target scale. The reader supplies extra prediction-time fields by product, branch and date through `inference_context`. Only the two listed features enter the classifier. The forecast component applies routing once and emits units. The observed quantity `next14d_cantidad` is available for labels, fitting an optional [forecast correction](#correcting-pc-factory-forecasts) and evaluation. It never enters prediction.
 
@@ -211,7 +219,7 @@ tasks:
       predictions: true
 ```
 
-`extends` shares the model recipe (`problem`, `dataset`, `pipeline`, `trainer` and `evaluation`). Each runnable template declares its own `model_name` and `profile`. A partial parent like `branch-report.yaml` is only usable through `extends`. Task settings, outputs and leaderboard membership are local to that template. The library never copies `profile`, `tasks` or `leaderboard` from a parent. A missing profile is a validation error, even when the parent specifies one.
+`extends` shares the model recipe (`problem`, `dataset`, `pipeline`, `calibration`, `postprocessors`, `trainer` and `evaluation`). Each runnable template declares its own `model_name` and `profile`. A partial parent like `branch-report.yaml` is only usable through `extends`. Task settings, outputs and leaderboard membership are local to that template. The library never copies `profile`, `tasks` or `leaderboard` from a parent. A missing profile is a validation error, even when the parent specifies one.
 
 Resolve parent paths relative to the declaring file. Visit parents left to right, then apply the child. Merge maps recursively. Later scalars and whole lists win, including the segment list above. Changing a component’s `name` replaces the entire component, so CatBoost drops logistic regression’s `C`. Use `null` to clear an optional field. Treat conflicting changes to required fields as validation errors when the resolved recipe is invalid.
 
@@ -225,8 +233,8 @@ import machine_learning_lib as ml
 # Equivalent to ml.run("sales14.trees", task="train")
 result = ml.run("sales14.trees")
 print(result.task, result.profile, result.backend)  # train, local, local
-print(result.model_uri, result.metrics["test/units_mae"])
-with ml.load(result.model_uri, isolated=True) as predictor:
+print(result.predictor_uri, result.metrics["test/units_mae"])
+with ml.load(result.predictor_uri, isolated=True) as predictor:
     print(predictor.input_schema)
 print(ml.leaderboard("sales14-dev").compare(result.run_id))
 
@@ -345,7 +353,7 @@ import machine_learning_lib as ml
 
 sales = ml.project("projects/sales14")
 result = sales.run("sales14.trees")
-with sales.load(result.model_uri, isolated=True) as predictor:
+with sales.load(result.predictor_uri, isolated=True) as predictor:
     print(predictor.input_schema)
 ```
 
@@ -360,19 +368,22 @@ Project handles bind a root, registry and result store without changing process-
 
 ## What each task saves
 
-**A task decides how many times to call the trainer and which outputs to save.** The trainer handles one fit in memory. The library persists the task result. This follows Fortify’s `TaskResult` and `persist()` pattern. Four-fold cross-validation fits four pipelines and returns one results table. A separate `train` run fits the model that a consumer can load.
+**A task decides how many times to call the trainer and which outputs to save.** The trainer handles one fit in memory. The library persists the task result. This follows Fortify’s `TaskResult` and `persist()` pattern. Four-fold cross-validation fits four pipelines and returns one results table. A separate `train` run fits the model that a consumer can load. `calibrate` and `postprocess` refit one output stage for that model without touching it.
 
 **Local tasks write their results to [one DuckDB database](#local-results-in-duckdb). Cloud tasks write files to S3.** Both store the resolved configuration and summary, including status, metrics, dataset and split fingerprints, code and package versions, execution settings and output checksums. On S3 these records are `resolved.yaml` and `summary.json`. In DuckDB they belong to the run row. W&B receives the metrics and output references.
 
 ### The task result contract
 
-The task implementation produces a `TaskResult` in memory. The caller receives a `RunResult` after persistence. It contains `run_id`, `task`, `profile`, `backend`, `status`, `metrics`, `artifacts`, `model_uri` and the selected point when applicable. The output tables remain in storage until requested by name.
+The task implementation produces a `TaskResult` in memory. The caller receives a `RunResult` after persistence. It contains `run_id`, `task`, `profile`, `backend`, `status`, `metrics`, `artifacts`, `model_uri`, `predictor_uri` and the selected point when applicable. The output tables remain in storage until requested by name.
 
 | Task | Main result | Required task-specific outputs on S3 | Training diagnostics |
 |---|---|---|---|
-| `train` | One fitted pipeline and its scores | `model.tar.gz`, `model_card.json` | One fit |
+| `train` | One fitted pipeline, its declared output stages and their scores | `model.tar.gz`, `predictor.json`, `model_card.json`, plus `calibration.tar.gz` and `postprocessing.tar.gz` when declared | One fit |
+| `calibrate` | A new calibration for a frozen model and the recomposed scores | `calibration.tar.gz`, `predictor.json`, plus `postprocessing.tar.gz` when a learned step is refitted or its input contract changes | None. Read the source run’s history |
+| `postprocess` | A new postprocessor list for a frozen model and calibration, and the recomposed scores | `postprocessing.tar.gz`, `predictor.json` | None. Read the source run’s history |
 | `cross_validation` | Fold scores, mean and spread | `folds.csv` | Each fold |
-| `evaluate` | Scores for an existing model or replayable predictions | `metrics.csv` and a source reference in the summary | Read the source run’s history |
+| `split` | The three artifacts of a bundled run, converted without fitting, and matching scores | `model.tar.gz`, `predictor.json`, plus the stage archives the bundle contained | None. Read the source run’s history |
+| `evaluate` | Scores for an existing predictor or replayable predictions | `metrics.csv` and a source reference in the summary | Read the source run’s history |
 | `tune` | Selected trial, parameters and test mean | `trials.csv`, `folds.csv` | Selected trial or all trials |
 | `validation_curves` | Best value and curve | `curve.csv`, `folds.csv` | Selected point or all points |
 | `learning_curves`, `time_learning_curves` | Selected fraction or time window | `curve.csv`, `folds.csv` | Selected point or all points |
@@ -400,21 +411,22 @@ if "training_history" in result.artifacts:
 
 **Managed local training stores each model in `.ml/results.duckdb`.** The archive format is always `model.tar.gz` (a gzip-compressed tar). Local training stores the complete archive in DuckDB and returns a `duckdb://` URI. Cloud training writes the archive to S3. Sync copies those exact bytes into DuckDB for offline use. A managed run creates a standalone file on explicit export, for example `ml export train-017 model`. Developers can also [save a direct fit](python.md#save-and-reload-a-standalone-file) without creating a run. Loading an existing file or S3 URI directly leaves the local database unchanged.
 
-Only `train` returns a new `model_uri`. A local run resolves from the selected project’s DuckDB database. A cloud run resolves from S3 with the caller’s AWS access. Both [loading modes](#serving-a-model-with-custom-components) accept the same locations. These examples assume a prepared Python environment and trusted records for the archives.
+Only `train` returns a newly fitted `model_uri`. `split` re-saves an existing fit once when it [converts a bundled archive](#calibration-and-postprocessing-artifacts). `train`, `calibrate`, `postprocess` and `split` each return a `predictor_uri` naming the model, calibration and postprocessing that the run scored. **Load the predictor to predict.** `ml.load` refuses a model URI whose run also recorded output stages and names the predictor URI. `ml.load_model` loads the bare pipeline deliberately and returns the estimator’s own outputs. A local run resolves from the selected project’s DuckDB database. A cloud run resolves from S3 with the caller’s AWS access. Both [loading modes](#serving-a-model-with-custom-components) accept the same locations. These examples assume a prepared Python environment and trusted records for the archives.
 
 ```python
 from pathlib import Path
 import machine_learning_lib as ml
 
 trained = ml.run("sales14.trees")
-local_model = ml.load(trained.model_uri)
-exported = ml.load(Path("exports/model.tar.gz"))
-remote = ml.load("s3://example-bucket/projects/pcfactory/runs/train-017/model.tar.gz")
+local = ml.load(trained.predictor_uri)
+exported = ml.load(Path("exports/train-017/predictor.json"))
+remote = ml.load("s3://example-bucket/projects/pcfactory/runs/train-017/predictor.json")
 ml.sync(profile="cpu-small", run_id="train-017")
-cached = ml.load(ml.get_run("train-017").model_uri)
+cached = ml.load(ml.get_run("train-017").predictor_uri)
+bare = ml.load_model(trained.model_uri)
 ```
 
-The last three examples assume an existing export or cloud run. Accept local paths, `file://`, `duckdb://results/<run_id>/model` and `s3://`. Resolve relative paths from the project root. Validate the digest, format version and prediction dependencies before loading a trusted bundle. Report an absent local artifact, unavailable S3 object or missing adapter explicitly. The loader never starts training. Local lookup uses the project identity stored in the database.
+The last three examples assume an existing export or cloud run. Accept local paths, `file://`, `duckdb://results/<run_id>/<key>` and `s3://`, where the key is `predictor`, `model`, `calibration` or `postprocessing`. A `predictor.json` on disk or S3 names its parts by digest and resolves them beside itself or through the project’s trusted records. `ml export train-017 predictor` writes that file and the archives it names into one directory. Resolve relative paths from the project root. Validate each digest, format version, binding and the prediction dependencies before loading a trusted artifact. Report an absent local artifact, unavailable S3 object or missing adapter explicitly. The loader never starts training. Local lookup uses the project identity stored in the database.
 
 ### Inside `model.tar.gz`
 
@@ -426,18 +438,76 @@ model.tar.gz
   schema.json         # Input order, types, class map and output meaning
   environment.lock    # Python, ML library and inference dependencies
   model.pkl           # Fitted pipeline for a joblib-backed model
-  assets/             # Optional downstream models and routing policy
   packages/
     pcfactory_ml-1.0.0-py3-none-any.whl
 ```
 
-For `sales14.trees`, the fitted pipeline contains the imputer, scaler, classifier, calibrator and forecast step. The wheel supplies the implementation of `ForecastFunnelStep`. The two frozen downstream predictors and their routing policy travel as inference assets. For a neural network, the adapter saves architecture parameters, weights and fitted transform state in its own format. The wheel supplies the network class. History, feature importance, the model card and evaluation reports remain separate run outputs.
+For `sales14.trees`, the fitted pipeline contains the imputer, scaler and classifier. The calibrator and the forecast step are [separate artifacts](#calibration-and-postprocessing-artifacts). The wheel supplies every project implementation used at prediction time, including `ForecastFunnelStep`. The two frozen downstream predictors and their routing policy travel as assets of the postprocessing artifact. For a neural network, the adapter saves architecture parameters, weights and fitted transform state in its own format. The wheel supplies the network class. History, feature importance, the model card and evaluation reports remain separate run outputs.
 
 **Build once and reuse.** Before fitting, build or retrieve the consumer wheel from the exact package inputs. Use the same bytes for every fold and trial. A template-only change reuses the wheel. Changing a packaged source file, category import, build configuration or target platform invalidates the relevant cache entry. A report-only task such as cross-validation still returns no model archive.
 
+### Calibration and postprocessing artifacts
+
+**Status.** Proposed in v0.14. The code at this revision still writes the calibrator and postprocessors into `model.tar.gz`. The [migration checklist](implementation.md#milestone-5--separate-calibration-and-postprocessing-artifacts) lists the code changes and tests.
+
+**Each output stage is its own small archive.** A calibration can be refitted every few days as scores drift. A decision threshold is a business choice. Neither change retrains the model or rewrites `model.tar.gz`. The [stage boundaries](#what-belongs-in-the-pipeline) explain what each archive holds.
+
+```text
+calibration.tar.gz
+  manifest.json       # Kind, binding, component identities and file hashes
+  calibration/        # Global and group mappings, routing field, policy and fit evidence
+
+postprocessing.tar.gz
+  manifest.json
+  postprocessors/0/   # Parameters and any learned state for each step, in order
+  postprocessors/1/
+  assets/             # Frozen downstream models and routing policy
+```
+
+Both use the same verified container as the model archive, with a `kind` in the manifest. They carry no wheel and no environment lock. Each records the component identities, serializer versions and wheel digest it needs, and these must match the model archive it is composed with. New fitted state or parameters need only a new stage artifact. New calibrator or postprocessor code needs a new wheel and therefore a `train` run.
+
+**Each stage artifact declares what it is valid for.** Composition checks the binding before any prediction.
+
+| Artifact | Bound to | Reason |
+|---|---|---|
+| Calibration | The model archive digest, the score field and the fitted class order | A mapping fitted on one model’s scores says nothing about another model |
+| Postprocessing with fixed steps only | The output contract it consumes: problem, class order, positive class, units, scale, required fields and whether the probability is calibrated | A 0.30 cutoff on a calibrated probability keeps its meaning when the calibration is refreshed |
+| Postprocessing with a learned step | That contract plus the exact model and calibration digests it was fitted on | A unit correction learned from one set of forecasts cannot follow different forecasts |
+
+**Version by digest. Link by run.** An artifact’s version is its SHA-256. Artifacts contain no run ID or timestamp, so the same fitted state or the same cutoff always produces the same bytes. A learned stage stores its fit evidence with its state: window, row and class counts, key fingerprint and snapshot digest. `predictor.json` names one composition by content.
+
+```json
+{
+  "schema_version": 1,
+  "model": "<model-digest>",
+  "calibration": "<calibration-digest>",
+  "postprocessing": "<postprocessing-digest>",
+  "inference_context": ["gerencia"],
+  "outputs": {"problem": "binary", "fields": ["probability", "raw_probability", "value"]}
+}
+```
+
+The example abbreviates the digests and the output schema. `calibration` and `postprocessing` are `null` when the predictor has no such stage. The SHA-256 of this file is the **predictor digest**. Every scoring run records it. The run also records which artifacts it produced and which it reused from its source run, so lineage reads from the run records.
+
+| Run | Task | Model | Calibration | Postprocessing | Source run |
+|---|---|---|---|---|---|
+| `train-017` | `train` | `m1` new | `c1` new | `p1` new | — |
+| `cal-031` | `calibrate` | `m1` | `c2` new | `p1` | `train-017` |
+| `post-004` | `postprocess` | `m1` | `c2` | `p2` new | `cal-031` |
+
+Here `p1` has only fixed steps and its contract is unchanged, so rebuilding it after the recalibration yields the same bytes and the same digest. A reused artifact is referenced by digest and never copied. On S3 each run prefix holds only what that run produced, plus `predictor.json`. The completion manifest lists reused artifacts with their digest and source run, and sync fetches any that are absent locally. A digest is trusted for one kind only when a completed run of this project produced an artifact of that kind with that digest.
+
+**Existing archives stay valid and are never rewritten.**
+
+1. A bundled archive, written before this change with stages inside it, loads as one predictor with identical outputs. Its record names the archive as the model with layout `bundled` and no separate stages. Version 1 release manifests keep deploying and rolling back.
+2. A bundled predictor accepts no separate calibration or postprocessing. One digest must never mean both the whole predictor and the model alone.
+3. `ml run <template> --task split --source <run_id>` converts a bundled run without fitting. It copies the transform and estimator state, wheel and lock into a new model archive, writes the embedded stage state into the two stage artifacts, and requires equal keyed predictions and metrics on the source run’s scored rows. The model gets a new digest once. After that, recalibration and threshold changes need no further model archive. A `split` run never enters a leaderboard.
+4. An archive that recorded no calibrator and no postprocessors already is a plain model and composes without conversion.
+5. New `train` runs always write the separate layout. Keep one saved bundled fixture per codec generation in the [compatibility gate](implementation.md#release-gates).
+
 ### Serving a model with custom components
 
-**Choose where prediction runs.** Both modes expose the same input schema, prediction methods and keyed outputs. Neither changes the caller’s Python environment.
+**Choose where prediction runs.** Both modes verify every artifact the predictor names, check the bindings and compose the stages in the same order. Both expose the same input schema, prediction methods and keyed outputs. Neither changes the caller’s Python environment.
 
 | Call | Where the model runs | When to use it |
 |---|---|---|
@@ -447,35 +517,50 @@ For `sales14.trees`, the fitted pipeline contains the imputer, scaler, classifie
 For example, after editing a custom transform, a notebook can still score a batch with yesterday’s implementation.
 
 ```python
-with ml.load(previous_run.model_uri, isolated=True) as predictor:
+with ml.load(previous_run.predictor_uri, isolated=True) as predictor:
     predictions = predictor.predict(batch.X, context=batch.inference_context)
     print(predictor.input_schema)
 ```
 
 The handle forwards batches to its worker. Exiting the block or calling `close()` stops the worker. Subsequent loads can reuse the prepared environment, keyed by the locked runtime digest and the consumer wheel digest. Each load restores its own fitted state. Even changing only a packaged evaluator creates a new environment when the wheel bytes change. Keep training-only imports out of prediction and their dependencies in optional extras.
 
-**Verify before either mode runs project code.** Check the archive digest against an independently trusted run record for experiments or an approved [release manifest](#production-releases) for deployment. Verify the internal manifest, assets, wheel and runtime requirements. A path or checksum inside the archive alone cannot establish trust. Isolation separates Python dependencies. It provides no guarantee that arbitrary code is safe to run. [Python pickle](https://docs.python.org/3/library/pickle.html#what-can-be-pickled-and-unpickled) · [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html)
+**Verify before either mode runs project code.** Check each archive digest against an independently trusted run record for experiments or an approved [release manifest](#production-releases) for deployment. Verify each internal manifest, the assets, wheel and runtime requirements. The model archive’s lock and wheel define the environment for all three artifacts. A path or checksum inside the archive alone cannot establish trust. Isolation separates Python dependencies. It provides no guarantee that arbitrary code is safe to run. [Python pickle](https://docs.python.org/3/library/pickle.html#what-can-be-pickled-and-unpickled) · [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html)
 
 If the active environment differs, the default loader reports the required identities and suggests `isolated=True`. Sync and inspection only read or copy data. For offline prediction, sync the model and retain either a matching environment or the interpreter and locked dependencies needed to [prepare one](implementation.md#loading-in-an-isolated-worker). The archive supplies the project wheel.
 
 #### Production releases
 
-**Deploy a release ID.** A release manifest binds one approved model archive to one inference runtime image. Store it outside the archive in a trusted, immutable release store. The archive carries the fitted state, assets and project wheel. The image supplies Python, the shared library and locked inference dependencies. Several models can use the same image.
+**Deploy a release ID.** A release manifest binds one approved predictor to one inference runtime image. It names the model archive and any calibration and postprocessing artifacts by URI and digest. Store it outside the archives in a trusted, immutable release store. The model archive carries the fitted pipeline and project wheel. The stage artifacts carry their fitted state and assets. The image supplies Python, the shared library and locked inference dependencies. Several models can use the same image.
 
 ```json
 {
-  "schema_version": 1,
-  "release_id": "sales14-003",
-  "run_id": "train-017",
+  "schema_version": 2,
+  "release_id": "sales14-004",
+  "run_id": "cal-031",
+  "predictor_sha256": "<predictor-digest>",
   "model": {
     "uri": "s3://example-bucket/projects/pcfactory/runs/train-017/model.tar.gz",
-    "sha256": "<archive-digest>"
+    "sha256": "<model-digest>"
+  },
+  "calibration": {
+    "uri": "s3://example-bucket/projects/pcfactory/runs/cal-031/calibration.tar.gz",
+    "sha256": "<calibration-digest>"
+  },
+  "postprocessing": {
+    "uri": "s3://example-bucket/projects/pcfactory/runs/train-017/postprocessing.tar.gz",
+    "sha256": "<postprocessing-digest>"
   },
   "runtime_image": "registry.example.com/ml-inference@sha256:<image-digest>"
 }
 ```
 
-The example abbreviates both digests. The deployment process verifies the pair, checks the image against `environment.lock` and installs the verified wheel offline in a private environment before service startup. The service calls `ml.load` once, runs a frozen prediction fixture and accepts traffic only after the outputs match within the declared tolerance. Changing either digest requires a new release ID. To roll back, redeploy the previous manifest with its original archive and image. [Release checks](implementation.md#verifying-a-production-release)
+The example abbreviates the digests. A predictor without a stage sets that entry to `null`. **Build the manifest from one completed run.** `run_id` names the run that scored this exact predictor, and the tooling copies the digests from that run’s record. Nobody combines digests by hand, so a combination that no run scored cannot be approved.
+
+The deployment process verifies every digest, checks the image against `environment.lock` and installs the verified wheel offline in a private environment before service startup. The service calls `ml.load` once, which checks the bindings and composes the stages. It runs a frozen prediction fixture and accepts traffic only after the outputs match within the declared tolerance. Changing any digest requires a new release ID.
+
+**A recalibration or a new cutoff is a new release that repeats the model and image digests.** Release `sales14-003` served `train-017` as trained. Release `sales14-004` above changes only the calibration entry. The service may keep the model it already holds when the model and image digests are unchanged. It still verifies the new stage artifact, recomposes and passes the fixture before switching. The fixture’s input batch stays frozen while its expected outputs belong to one predictor digest, so a new cutoff ships with new expected labels.
+
+To roll back, redeploy the previous manifest with its original artifacts and image. Stage artifacts named by an approved release are immutable and retained, so a rollback from `sales14-004` to `sales14-003` restores the earlier calibration without rebuilding or retraining anything. Version 1 manifests, which name one bundled archive, remain deployable. [Release checks](implementation.md#verifying-a-production-release)
 
 ### Configuring optional outputs
 
@@ -545,13 +630,14 @@ The stable lookup is `(run_id, output_key)`. `ml export cv-017 folds --format cs
 | `folds` | One row per `(run_id, point_id, fold)`, with split identity, counts and separate `validation_scores` and `test_scores` maps. Only the selected sweep point receives test scores |
 | `trials`, `curves`, `selection`, `diagnostics` | Per-task details keyed by run ID and trial, point or step |
 | `training_history`, `feature_importance`, `segments`, `predictions` | Per-step measures, feature ranks, dimension reports and optional predictions for later scoring |
-| `artifacts` | One record per run and output key. For `model`, record archive format, SHA-256 digest, byte length, chunk count and origin |
+| `artifacts` | One record per run and output key that the run produced. For `model`, `calibration` and `postprocessing`, record archive format, SHA-256 digest, byte length, chunk count and origin |
+| `predictors` | One row per run that scored a predictor, with the predictor digest, the model, calibration and postprocessing digests, the layout and the source run |
 | `artifact_chunks` | Ordered `BLOB` payloads keyed by archive digest and chunk number, shared across identical archives |
 | `findings` | One row per finding ID with run ID, author, hypothesis, evidence, conclusion, next step and any superseded finding |
 | `leaderboard_entries` | Read-only view with one row per opted-in run, including task, score, selected point, fold count, spread, comparison key, eligibility, rank, reference delta and tracking state |
 | `sync_state` | Source manifest digest, imported revision, last successful sync and any pending or failed imports |
 
-Load CSV and Parquet into queryable tables using the schema from the output manifest. Store JSON and YAML as structured metadata with the original text where needed for replay. Keep the model archive byte-for-byte in ordered binary chunks keyed by digest and chunk number. Reuse matching content across runs. A local `model_uri` such as `duckdb://results/train-017/model` resolves via the project database. `ml.load` reassembles and verifies the bytes before loading the model. Routine queries read metadata and metrics without retrieving model bytes. [DuckDB binary data](https://duckdb.org/docs/current/sql/data_types/blob)
+Load CSV and Parquet into queryable tables using the schema from the output manifest. Store JSON and YAML as structured metadata with the original text where needed for replay. Keep every archive byte-for-byte in ordered binary chunks keyed by digest and chunk number. Reuse matching content across runs. A `calibrate` run stores its new calibration and references the unchanged model by digest. A local `predictor_uri` such as `duckdb://results/cal-031/predictor` resolves via the project database. `ml.load` reassembles and verifies each archive before composing the predictor. Routine queries read metadata and metrics without retrieving model bytes. [DuckDB binary data](https://duckdb.org/docs/current/sql/data_types/blob)
 
 ### Bringing a cloud result home
 
@@ -568,7 +654,7 @@ local_cv = ml.get_run("cv-017")
 print(local_cv.table("folds"))
 ml.sync(profile="cpu-small", run_id="train-017")
 local_train = ml.get_run("train-017")
-with ml.load(local_train.model_uri, isolated=True) as predictor:
+with ml.load(local_train.predictor_uri, isolated=True) as predictor:
     print(predictor.input_schema)
 ```
 
@@ -609,8 +695,8 @@ Open the existing database with a read-only connection per worker. Project reade
 | `pipeline.preprocessors` | Fit on all training rows within the current fold | Learn medians, scales and vocabularies, then transform other splits with the same state |
 | `trainer.filters.train` | Estimator training rows after preprocessing | Restrict the estimator to a segment while preserving the broader vocabulary |
 | `trainer.sampling` | Filtered training rows only | Random undersampling, oversampling or a registered sampler |
-| `pipeline.calibration` | Independent calibration predictions for each fitted model | Map raw scores to probabilities globally or by a prediction-time dimension |
-| `pipeline.postprocessors` | Ordered transforms after prediction | Produce forecast units, then optionally apply a frozen bias correction |
+| `calibration` | Independent calibration predictions for each fitted model | Map raw scores to probabilities globally or by a prediction-time dimension |
+| `postprocessors` | Ordered transforms after prediction | Produce forecast units, then optionally apply a frozen bias correction |
 | `trainer.filters.eval` | Validation and test when each is accessed | Score the same eligible segment on each split, preserving its observed prevalence |
 | `evaluation.segments` | Subsets of the scored population | Compare branches without changing the overall score |
 
@@ -687,7 +773,8 @@ The horizon describes how the target was constructed upstream. Use zero for an i
 
 - **Train.** Apply `dataset.split` once when validation is requested. A grouped holdout keeps an entity together. When validation rows are preassigned, include them in `train_period` and select them with `split.method: preassigned` and a `validation_condition` inside that pool. If calibration is requested, reserve its rows from the fit portion and remove them from the rows passed to the estimator.
 - **Cross-validation and searches using CV.** Build folds from the full training pool. Skip the single validation holdout. Each model fits its own preprocessing and reserves any calibration or early-stopping rows within its fit portion. Use validation folds for selection, then score the selected models on the frozen test rows.
-- **Evaluate.** Read only the requested scoring partition for the frozen model. Reuse the original row assignments when replaying a result.
+- **Calibrate and postprocess.** Load the frozen source predictor. Reserve only the calibration and correction rows, planned backwards from the scoring boundary as for `train`. Fit no transform and no estimator. [Stage refresh](#refreshing-calibration-or-a-decision-rule) lists the row checks.
+- **Evaluate.** Read only the requested scoring partition for the frozen predictor. Reuse the original row assignments when replaying a result.
 
 Reject overlapping train and test keys. Record rows outside both conditions, boundary exclusions and the actual key assignments in the manifest. A saved manifest can replay those assignments. Keep the test fingerprint independent of the validation method so a change in fold count leaves the scoring population verifiable.
 
@@ -719,22 +806,29 @@ This extends Fortify’s existing fit-before-sampling behavior by moving the tra
 
 ### What belongs in the pipeline
 
-**Save one fitted pipeline with every step needed to turn prediction inputs into outputs.** The same `predict` call runs those steps during evaluation and serving. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place.
+**The saved pipeline ends at the estimator.** This boundary is proposed in v0.14 and [not yet implemented](#calibration-and-postprocessing-artifacts). The pipeline holds the feature transforms and one fitted estimator and returns the estimator’s own outputs. Calibration and postprocessing are separate stages with [their own artifacts](#calibration-and-postprocessing-artifacts), because they change on a different schedule from the model. Score distributions shift, so a calibration may be refitted every few days on recent outcomes. A decision threshold is a business choice that can change while the model stays the same. For the sales example, changing the estimator leaves the declared feature transformations and forecast policy in place, and refreshing the calibration leaves the estimator alone.
 
-One `Pipeline` owns the ordered stages, checks feature and prediction schemas and saves fitted state. Compose it with a [problem definition](python.md#choose-a-problem). `BinaryClassification`, `MulticlassClassification` and `Regression` validate targets and define the required estimator output. YAML selects the same definitions through `problem` and `dataset.label`. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
+One `Pipeline` owns the feature transforms and the estimator, checks the feature schema and saves their fitted state. Compose it with a [problem definition](python.md#choose-a-problem). `BinaryClassification`, `MulticlassClassification` and `Regression` validate targets and define the required estimator output. YAML selects the same definitions through `problem` and `dataset.label`. Binary targets can use a condition or a class column. Multiclass and regression use a column. A regression recipe declares target units and scale when relevant. Classification records the fitted class order and, for binary tasks, the positive class.
 
-| Stage | Input and output | Current checkpoint |
-|---|---|---|
-| Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
-| Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP, FT-Transformer and project adapters. See [local models](models.md) |
-| Calibration | Held-out scores and targets to a fitted probability mapping | Global and grouped Platt mappings with group support counts, fallback and retained raw predictions |
-| Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered transforms, frozen downstream assets and held-out unit correction. Preserve upstream fields |
+| Artifact | Stage | Input and output | Current checkpoint |
+|---|---|---|---|
+| `model.tar.gz` | Preprocessing | Raw features to named estimator features | Independent groups with sequential steps. Fit medians, means, scales and observed vocabularies inside each fold. Pass remaining columns through in input order |
+| `model.tar.gz` | Estimator | Transformed features to keyed predictions | Logistic and linear regression, random forests, CatBoost, LightGBM, XGBoost, tabular MLP, FT-Transformer and project adapters. See [local models](models.md) |
+| `calibration.tar.gz` | Calibration | Held-out scores and targets to a fitted probability mapping | Global and grouped Platt mappings with group support counts, fallback and retained raw predictions |
+| `postprocessing.tar.gz` | Postprocessing | Named predictions plus declared inference fields to additional outputs | Ordered transforms, decision thresholds, frozen downstream assets and held-out unit correction. Preserve upstream fields |
 
-Call `predictions = model.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification pipelines also offer `predict_proba`.
+**A predictor composes the parts, and only a predictor serves predictions.** A `Predictor` joins one pipeline with at most one calibration and one ordered list of postprocessors. Call `predictions = predictor.predict(X, context=context)` once. Select `predictions.probability` for the positive class, `predictions.probabilities` for the ordered class matrix, `predictions.value` for a regression or forecast, or `predictions.fields` for named outputs. The old `predict_all` name delegates to the same method. Classification predictors also offer `predict_proba`. With a calibration, the estimator’s probability is kept as `raw_probability` and the calibrated value is `probability`, exactly as before the split.
 
-The library owns the outer pipeline. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
+**What is evaluated is what is served.** Separate artifacts make it possible to combine the wrong parts. Four rules prevent that.
 
-The trainer controls which rows each stage may fit on. Supply `train_data` for fitting and optional `stopping_data` for checkpoint selection. A pipeline with `calibrator=Platt()` learns that one mapping on `calibration_data`. A learned postprocessor fits on a separate `correction_data` batch. Filters, sampling, metrics and reporting stay outside the saved pipeline. [Component contracts](components.md#pipeline-components) describe where the implementations live.
+1. **One composition.** The same `Predictor` code applies the pipeline, then the calibration, then the postprocessors for a fresh fit, a loaded run, an isolated worker and a deployed release. No task or service applies a stage by itself.
+2. **Checked bindings.** Composition verifies every artifact digest and each stage’s [binding](#calibration-and-postprocessing-artifacts) before the first prediction. A calibration fitted for another model fails here.
+3. **Recorded identity.** Every scoring run stores the predictor digest and the three artifact digests of the predictor it scored. Metrics, leaderboard rows and findings refer to that identity.
+4. **Released identity.** A [release manifest](#production-releases) is built from one completed scoring run and carries the same digests. Deployment recomposes from verified artifacts and must reproduce a frozen fixture before taking traffic.
+
+The library owns the outer pipeline and the composition. A scikit-learn adapter can wrap a native estimator or compatible pipeline. The same column and output contracts apply to other frameworks. Each registered category exports its own implementations. Read the [checkpoint evidence](checkpoint.md#evidence-required-before-parallel-work) for current tests and the limits of those tests.
+
+The trainer controls which rows each stage may fit on. Supply `train_data` for fitting and optional `stopping_data` for checkpoint selection. A predictor with `calibrator=Platt()` learns that one mapping on `calibration_data`. A learned postprocessor fits on a separate `correction_data` batch. Filters, sampling, metrics and reporting stay outside every saved artifact. [Component contracts](components.md#pipeline-components) describe where the implementations live. The stage contracts are unchanged by the split. Only the location of their saved state moves.
 
 ### What a training task runs
 
@@ -745,12 +839,12 @@ from machine_learning_lib import Task, TaskContext, TaskResult
 
 class TrainTask(Task):
     def run(self, ctx: TaskContext) -> TaskResult:
-        pipeline, fit = ctx.fit(ctx.training_data())
+        predictor, fit = ctx.fit(ctx.training_data())
         scored = ctx.scoring_data(ctx.options.score_on)
-        predictions = pipeline.predict(scored.X, context=scored.inference_context)
+        predictions = predictor.predict(scored.X, context=scored.inference_context)
         report = ctx.evaluate(scored, predictions)
         return TaskResult(
-            model=pipeline,
+            predictor=predictor,
             metrics=report.scalars,
             tables=report.tables,
             diagnostics=ctx.collect_diagnostics(fit, predictions),
@@ -758,9 +852,62 @@ class TrainTask(Task):
 ```
 
 1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
-2. `ctx.fit(data)` constructs a fresh pipeline, passes the partitions to the selected trainer and binds the fitted predictor for scoring. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. The context returns the fitted pipeline and diagnostics for this fit.
+2. `ctx.fit(data)` constructs a fresh predictor recipe, passes the partitions to the selected trainer and binds the fitted predictor for scoring. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. The context returns the fitted predictor and diagnostics for this fit.
 3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
-4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
+4. The library persists the result and handles tracking. It writes the pipeline, the calibration and the postprocessors as separate archives and records the predictor digest of the composition it scored. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
+
+### Refreshing calibration or a decision rule
+
+**Two tasks change one output stage of a frozen model.** Each takes a source run, loads its predictor from verified artifacts and never fits a transform or the estimator. Each is an ordinary managed run with its own run ID, W&B run, findings and optional leaderboard row. The source run is its parent.
+
+| Task | Fits | Reuses unchanged | Produces |
+|---|---|---|---|
+| `calibrate` | A fresh calibrator on the calibration window, using scores from the frozen model. Also refits every learned postprocessor, because its upstream changed | The model. Fixed postprocessors whose input contract is unchanged | A calibration artifact, and a postprocessing artifact when a learned step was refitted or the contract changed |
+| `postprocess` | The postprocessor list declared in the template. Learned steps fit on the correction window. A list of fixed steps fits nothing | The model and the calibration. Learned steps whose upstream and policy are unchanged | A postprocessing artifact |
+
+A child template declares the new stage and, for a refresh on new data, the newer snapshot and periods. The first example refits the calibration on a later snapshot. The second, for a Fortify binary model, changes only the action cutoff.
+
+```yaml
+# templates/sales14.trees.recal-dec.yaml
+extends: sales14.trees.yaml
+model_name: sales14.trees.recal-dec
+profile: local
+dataset:
+  source:
+    name: parquet
+    uri: "data/sales14/v4/rows.parquet"
+  train_period: "fecha >= '2025-01-01' and fecha < '2025-12-01'"
+  test_period: "fecha >= '2025-12-01' and fecha < '2026-01-01'"
+tasks:
+  calibrate:
+    score_on: test
+```
+
+```yaml
+# templates/fraud.trees.cutoff-035.yaml
+extends: fraud.trees.yaml
+model_name: fraud.trees.cutoff-035
+profile: local
+postprocessors:
+  - name: threshold
+    parameters:
+      cutoff: 0.35
+tasks:
+  postprocess:
+    score_on: test
+```
+
+```bash
+ml run sales14.trees.recal-dec --task calibrate --source train-017 --json
+ml run fraud.trees.cutoff-035 --task postprocess --source fraud-017 --json
+```
+
+1. **Check the source.** The template’s problem, features, label definition and `pipeline` block must equal the source run’s. A stage run cannot change the estimator. Each run changes one declared stage. `calibrate` rejects a postprocessor list that differs from the source’s, and `postprocess` rejects a different calibration. It executes with the wheel and runtime lock retained in the source model archive, as a replayed evaluation does today.
+2. **Plan only the stage windows.** The scoring boundary is the start of the split named by `score_on`. Reserve the correction window closest to that boundary, then the calibration window, with the [label horizon](#what-the-label-horizon-means) between them. Stage rows must end before the scored rows. Compare stage row keys with the fit keys recorded by the source run and reject any overlap, because a calibration fitted on rows the estimator trained on is biased. Reject a `calibrate` run that would invalidate a learned postprocessor when no correction window is available.
+3. **Score the recomposed predictor.** Use the normal evaluation path on the requested split. Also score the unchanged source predictor on the same rows and store those values in the run summary as `source_metrics`, so each run carries its own before and after.
+4. **Publish.** Store the new artifact, the predictor record and the metrics in one transaction. The model bytes are referenced by digest. A stage run never writes `model.tar.gz`.
+
+**A schedule produces candidates. Only a release changes what is served.** A recurring job can run `calibrate` every few days against the newest mature outcomes, each time with a fresh request ID. A person or an approved policy then compares the candidate with the released predictor and [approves a release](#production-releases). The inference path never fits against incoming observations.
 
 ### Calibration by dimension
 
@@ -769,23 +916,22 @@ class TrainTask(Task):
 Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, include `gerencia` in `dataset.inference_context` for routing and in `dataset.context` for reporting.
 
 ```yaml
-pipeline:
-  calibration:
-    name: platt
-    fit_on: calibration
-    window_days: 28
-    scope: by_dimension
-    dimension: gerencia
-    min_positives: 50
-    min_negatives: 50
-    fallback: global
+calibration:
+  name: platt
+  fit_on: calibration
+  window_days: 28
+  scope: by_dimension
+  dimension: gerencia
+  min_positives: 50
+  min_negatives: 50
+  fallback: global
 ```
 
 1. Fit a global calibrator on independent, unsampled calibration rows. For each department with enough positives and negatives, fit a separate calibrator using its raw scores and labels. The counts above are illustrative project settings. If either class is absent from the global calibration data, report a calibration error.
 2. At prediction time, apply exactly one calibrator per row. Use the department’s calibrator when available and the global one for a missing value, unseen department or undersized group. Record fallback counts. A missing required input column is a schema error.
 3. Use a dimension available at prediction time with one group per row. A project can derive a named band upstream, such as a price range. Each stage receives only its declared prediction-time fields through `inference_context`. [Reporting segments](#segment-evaluation) may overlap or use outcome data, so declaring them never activates grouped calibration.
 4. Compare global and grouped candidates on the same validation rows using reliability tables, Brier score or log loss, alongside the project objective. Check the overall result and each group. Select the policy before shared-test scoring and repeat fitting independently within each fold.
-5. Save the global and group calibrators, routing field, group mapping, eligibility limits and fallback policy with the pipeline. Include routing inputs in the inference schema and verify prediction parity after reload. Changing a reporting dimension only needs a new report. Changing calibration requires fitting and versioning the calibration state.
+5. Save the global and group calibrators, routing field, group mapping, eligibility limits and fallback policy in the [calibration artifact](#calibration-and-postprocessing-artifacts). Include routing inputs in the predictor’s inference schema and verify prediction parity after reload. Changing a reporting dimension only needs a new report. Changing calibration requires a [`calibrate` run](#refreshing-calibration-or-a-decision-rule) that fits and versions the calibration state. It leaves the model archive untouched. A new routing dimension changes the predictor’s required inputs, so its release needs a fixture that supplies the field.
 
 ### Correcting PC Factory forecasts
 
@@ -803,24 +949,23 @@ For a unit mismatch, compare the unadjusted baseline with this optional project 
 
 ```yaml
 # Fragment replacing the complete ordered list of postprocessors
-pipeline:
-  postprocessors:
-    - name: forecast
-      parameters:
-        bundle: sales14_frozen_v2
-    - name: unit_bias
-      fit_on: correction
-      window_days: 56
-      parameters:
-        group_by: gerencia
-        min_rows: 100
-        fallback: global
+postprocessors:
+  - name: forecast
+    parameters:
+      bundle: sales14_frozen_v2
+  - name: unit_bias
+    fit_on: correction
+    window_days: 56
+    parameters:
+      group_by: gerencia
+      min_rows: 100
+      fallback: global
 ```
 
 - **Fit once on historical predictions.** Freeze the classifier and probability calibrator first. Generate out-of-sample forecasts for a later correction window inside the training pool. Match exactly one observed quantity to each prediction. The correction target is `next14d_cantidad`, distinct from the binary label. For positive forecast totals, a candidate factor is `sum(observed) / sum(forecast)`. A ratio of 100/120 scales a future 12-unit forecast to 10 units.
 - **Apply after prediction.** At inference the stage receives forecast units and group values. Use a frozen global factor for sparse, unseen or zero-total groups and identity if the global denominator is zero. Preserve raw units alongside corrected units. A multiplicative factor cannot recover missed sales from a zero forecast. Inspect those routing errors separately.
 - **Check whether it generalizes.** Evaluate both paths on later validation dates and report `mean(predicted − observed)`, MAE and group-level totals. A better aggregate total can hide worse per-row error. Compare the policies before the shared test. Preserve all fitted state and record the correction window, support and bundle version.
-- **Handle changing bias.** Once actuals mature, monitor error by forecast date and group. A scheduled review can fit a new version on recent, fully observed forecasts from the same frozen pipeline and validate it on a subsequent period. Existing predictions keep their original correction version. The inference path never fits against incoming observations.
+- **Handle changing bias.** Once actuals mature, monitor error by forecast date and group. A scheduled [`postprocess` run](#refreshing-calibration-or-a-decision-rule) can fit a new version on recent, fully observed forecasts from the same frozen model and calibration and validate it on a subsequent period. A recalibration changes those forecasts, so `calibrate` refits this correction in the same run. Existing predictions keep their original correction version. The inference path never fits against incoming observations.
 
 Use chronological windows for this example. Enforce the label horizon between fit, calibration, correction and validation. Fail planning if the requested history cannot fit the fold. For model calibration and forecast evaluation, see [scikit-learn calibration](https://scikit-learn.org/stable/modules/calibration.html) and [Forecasting Principles and Practice](https://otexts.com/fpp3/tscv.html).
 
@@ -844,7 +989,9 @@ report = ml.PipelineEvaluator([brier_score]).evaluate(fit.pipeline, validation)
 print(report.metrics, report.predictions.fields)
 ```
 
-The direct caller owns partition selection and outcome maturity. The pipeline checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. `Trainer.fit` returns a fitted copy for both direct options and a resolved policy. Use `fit_in_place` to fit the supplied pipeline explicitly. A managed task owns a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
+Add output stages by wrapping the pipeline, as in `ml.Predictor(pipeline, calibrator=Platt(), postprocessors=[Threshold(cutoff=0.30)])`. `Trainer.fit` accepts either object and returns the fitted composition as `fit.predictor` next to `fit.pipeline`. `fit.predictor.with_postprocessors([Threshold(cutoff=0.50)])` returns a new predictor that shares the fitted pipeline and calibration. `Pipeline` rejects `calibrator=` and `postprocessors=` with an error that names `Predictor`.
+
+The direct caller owns partition selection and outcome maturity. The predictor checks disjoint fit keys, learns transforms before sampling and fits optional calibration and correction on separate predictions. `Trainer.fit` returns a fitted copy for both direct options and a resolved policy. Use `fit_in_place` to fit the supplied pipeline explicitly. A managed task owns a fresh pipeline and its resolved fit policy. Both routes use the same stage lifecycle and scoring implementation. Only managed runs reserve an ID and publish results automatically.
 
 ## Registering a project and its components
 
@@ -1116,7 +1263,7 @@ review = ml.run(
 print(review.table("segments", dimension="Payer"))
 ```
 
-Read an existing breakdown directly from DuckDB. For a new breakdown, `evaluate` uses the source run’s pinned recipe, model, dataset snapshot, evaluation filters and thresholds. Only the segment definitions change. Save a linked evaluation run with its own ID and report version. The original score and findings remain reproducible.
+Read an existing breakdown directly from DuckDB. For a new breakdown, `evaluate` uses the source run’s pinned recipe, predictor, dataset snapshot, evaluation filters and thresholds. Only the segment definitions change. Save a linked evaluation run with its own ID and report version. The original score and findings remain reproducible.
 
 A task without a saved model can support new groupings when `tasks.<name>.outputs.predictions` was enabled. Retain per-model predictions, stable keys, split and point IDs, labels, weights and evaluator inputs needed for replay. Join additional context by key from the pinned snapshot. If required predictions or context are unavailable, identify the missing inputs and which task needs to be repeated. Aggregate scores alone cannot reconstruct new groups.
 
@@ -1150,7 +1297,7 @@ evaluation:
     - source_app
 ```
 
-Weight both the operating point and the reported metrics by amount. A count-based leaderboard has a different unit. Training weights are independent. Use the global operating point for segment reports and include group sizes and undefined metrics. If the business needs a fixed action threshold, learn it on an inner split, freeze it, and evaluate its actual performance separately.
+Weight both the operating point and the reported metrics by amount. A count-based leaderboard has a different unit. Training weights are independent. Use the global operating point for segment reports and include group sizes and undefined metrics. If the business needs a fixed action threshold, learn it on an inner split, freeze it as a `threshold` step in the [postprocessing artifact](#calibration-and-postprocessing-artifacts), and evaluate its actual performance separately. The operating point that a metric selects on scored rows stays an evaluation result and is never served.
 
 ### Leaderboard rules
 
@@ -1187,6 +1334,10 @@ budget:
 
 Freeze the reference recipe, training pool, allowed feature pool, scoring rows, labels, evaluation filters, weights, metric definitions, decision rules and downstream bundle. Record the baseline run ID. Every eligible task evaluates **the same frozen test rows**, even when its training folds differ. Verify a fingerprint of the actual scored keys, targets, weights and scoring context after filtering. A failed prediction or dropped row must surface as an incomplete score.
 
+**A stage-only change competes like any other entry.** List `calibration` or `postprocessors` under `vary` to admit [`calibrate` and `postprocess` runs](#refreshing-calibration-or-a-decision-rule). Postprocessors stay frozen unless listed, because most leaderboards fix their decision rules and downstream bundle. An admitted entry scores the same frozen test rows and shares the comparison key. Its row shows the task, the source run and the model, calibration and postprocessing digests, so a reader sees at once that the model is unchanged. Admit it only when its stage rows end before the test rows with the label horizon applied.
+
+**Recent data needs a new leaderboard version.** A calibration fitted on rows after the frozen test period cannot rank on that period. Create a version with a later `test_period` and use an `evaluate` run of the released predictor on those rows as its reference. The released predictor, a recalibration and a new cutoff then rank on the same recent rows.
+
 This leaderboard permits changes to diagnostic segments, such as the extra `is_pan` report in the second parent. Hash those report settings separately. If a segment affects the objective or an eligibility constraint, freeze its definition and membership in the scoring fingerprint and reject changes to it.
 
 ### How each task gets its score
@@ -1199,7 +1350,8 @@ This leaderboard permits changes to diagnostic segments, such as the extra `is_p
 | `feature_selection` | Choose the feature subset with the best mean validation score | Mean test score of the selected subset’s fold models |
 | `validation_curves` | Choose the parameter value with the best mean validation score | Mean test score at that parameter value |
 | `learning_curves`, `time_learning_curves` | Use the predefined training size or time window | Mean test score at that point |
-| `evaluate` | Load a frozen model | Score of that model on the same rows |
+| `calibrate`, `postprocess` | Fit only the named stage on its reserved rows for a frozen source model | Score of the recomposed predictor |
+| `evaluate` | Load a frozen predictor | Score of that predictor on the same rows |
 | `adversarial_validation` | Measure separability | Diagnostic row with its own metric and no model rank |
 
 ```text
@@ -1213,7 +1365,7 @@ for each selected model:
 publish one row with mean(test scores), sample standard deviation and fold count
 ```
 
-A single fit has one score and no standard deviation. For sweeps, retain the current best candidate’s fitted state temporarily or reproduce its fits from the recorded seeds and folds. Only `train` publishes a reusable model. Store the selected point, validation mean, individual test scores, fold identities and training sizes. Require all planned scores to be finite before ranking. Apply the same aggregation to tie-break metrics.
+A single fit has one score and no standard deviation. For sweeps, retain the current best candidate’s fitted state temporarily or reproduce its fits from the recorded seeds and folds. Only `train` publishes a reusable model. Only `train`, `calibrate` and `postprocess` publish a predictor. Store the selected point, validation mean, individual test scores, fold identities and training sizes. Require all planned scores to be finite before ranking. Apply the same aggregation to tie-break metrics.
 
 For example, trial 7 wins on validation. Its four models score 1.10, 1.14, 1.16 and 1.20 units MAE on the same test rows. Publish **1.15** as its score. Averaging predictions before computing MAE would evaluate an ensemble, which needs its own entry. The spread describes sensitivity to the training fold. All scores share the same test observations.
 
@@ -1410,6 +1562,7 @@ The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover
 - [x] **Calibration.** Test global and dimension-based fits, fold isolation, positive and negative counts, fallback for sparse or unseen groups, and routing after reload.
 - [x] **Local models.** Column pipelines, sklearn adapters, CatBoost, LightGBM, XGBoost, calibration, postprocessing and named prediction outputs. Verify prediction parity in a clean environment using pinned packages. Check missing category exports and confirm that each configured project archive contains the exact training wheel and no loose source tree.
 - [x] **Forecast correction.** Compare identity, global and grouped corrections on later validation dates. Load a two-asset synthetic predictor in both modes and reproduce corrected outputs without labels.
+- [ ] **Separate stage artifacts.** Save the pipeline, calibration and postprocessors as three archives composed by one predictor. Run a recalibration-only and a threshold-only change as managed runs, rank them, release each and roll back without writing a model archive. Load and convert bundled archives. Follow the [Milestone 5 checklist](implementation.md#milestone-5--separate-calibration-and-postprocessing-artifacts).
 - [x] **Local serving.** Exercise both loading modes, reuse environments across models, isolate different wheel builds and close workers cleanly. Verify approved manifests, prediction parity and rollback with two pinned runtime descriptors in the local rehearsal.
 - [ ] **Deployed serving.** Verify the same release gates against real image digests and the deployment service during cloud integration.
 - [x] **Native Python composition.** Train independent model instances, score with metric objects and segments, and reload verified files. Compare with the managed JSON CLI on the [same rows](python.md).
@@ -1430,5 +1583,9 @@ The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover
 1. **Competition protocol.** Select configurations on validation, rank all eligible tasks on the same frozen test set and reserve a separate period for independent release evaluation.
 2. **PC Factory objective.** Start with unit MAE before budget allocation. If underforecasting and overforecasting have different costs, the project can replace it with a cost function and version the leaderboard.
 3. **Network declarations.** Start with architecture presets and Python factories. Adopt a richer layer schema only when projects need to edit network topology directly in YAML.
+4. **Stage bindings.** Bind a calibration to its model digest and a list of fixed postprocessors to the output contract, so a recalibration keeps the current cutoff. The stricter alternative binds every postprocessing artifact to the exact calibration and reissues the cutoff on each refresh.
+5. **Stage code.** Stage artifacts carry no code. New calibrator or postprocessor code therefore needs a new wheel and a `train` run. Add a repackaging step, which pairs existing fitted state with a new wheel and proves prediction parity, only when a project needs it.
+6. **Bundled archives.** Load them unchanged and convert on request with `split`, which gives the model a new digest once. The alternative reads the model out of a bundled archive in place and lets one digest mean two things.
+7. **Template keys.** Move `calibration` and `postprocessors` beside `pipeline` and accept the nested keys throughout schema version 1. Keeping them nested would avoid churn in existing templates and leave the recipe at odds with what is saved.
 
 The first end-to-end demonstration should let Claude Code and Codex submit comparable candidates, reproduce the winner from its resolved configuration, and explain how the winning score changes a project decision.
