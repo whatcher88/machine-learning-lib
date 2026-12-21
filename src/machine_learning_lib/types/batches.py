@@ -34,6 +34,14 @@ class Batch:
         return self.X.index
 
     def __post_init__(self) -> None:
+        for name in ("X", "context", "inference_context"):
+            values = getattr(self, name)
+            if isinstance(values, Series):
+                column = values.name if values.name is not None else "column"
+                raise TypeError(
+                    f"{name} must be a DataFrame, got a Series. For one column, select it "
+                    f"with double brackets, rows[[{column!r}]], or call .to_frame()"
+                )
         _check_frame(self.X)
         for name in ("y", "sample_weight", "context", "inference_context", "source_keys"):
             values = getattr(self, name)

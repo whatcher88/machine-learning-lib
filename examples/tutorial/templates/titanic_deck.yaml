@@ -1,0 +1,18 @@
+extends: titanic.yaml
+model_name: titanic_deck
+profile: local
+
+dataset:
+  processors: [{name: deck_from_cabin}]  # adds a deck column before the split
+  context: [deck]                        # readable by evaluation, never by the model
+
+evaluation:
+  segments:
+    deck:
+      "upper (T, A-C)": "deck in ('T', 'A', 'B', 'C')"
+      "lower (D-G)": "deck in ('D', 'E', 'F', 'G')"
+      "no cabin recorded": "deck is null"
+
+tasks:
+  train:
+    score_on: test
