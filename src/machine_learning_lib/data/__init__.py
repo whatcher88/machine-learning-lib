@@ -1,7 +1,18 @@
 """Local snapshot readers and deterministic partition planning."""
 
+from ..config._schema import DatasetConfig, Label, Source, Split
 from .dataset import Dataset, FoldDataset, load_dataset
 from .folds import FoldManifest
 from .partitions import PartitionManifest
 
-__all__ = ["Dataset", "FoldDataset", "FoldManifest", "PartitionManifest", "load_dataset"]
+__all__ = [
+    "Dataset",
+    "DatasetConfig",
+    "FoldDataset",
+    "FoldManifest",
+    "Label",
+    "PartitionManifest",
+    "Source",
+    "Split",
+    "load_dataset",
+]

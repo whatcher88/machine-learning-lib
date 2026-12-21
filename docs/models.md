@@ -25,19 +25,20 @@ Choose a classifier for `binary` or `multiclass` and a regressor for `regression
 
 For a forest, put `one_hot_encoder` in the categorical column group. For a native booster, leave categorical columns available to the adapter. Each fit learns the vocabulary from its training rows. Numeric columns can have a separate sequence of imputation and scaling steps. See the [mixed input tests](../tests/models/test_parity.py).
 
-The following fragment fits a multiclass model using an existing time-based split. Supply the source, key, periods and split in the enclosing recipe.
+The following fragment fits a multiclass model using an existing time-based split. Use integer class IDs in the prepared snapshot. Supply the source, key and time-based split in the enclosing recipe. Reserve test rows in the source for final evaluation.
 
 ```yaml
 problem: multiclass
 dataset:
   features: [signal, region]
-  label: {column: outcome, classes: [red, blue, green], horizon_days: 1}
+  label: {definition: outcome_id, dtype: int}
 pipeline:
   estimator:
     name: catboost_classifier
     parameters: {iterations: 5, depth: 3, eval_metric: log_loss}
 trainer:
   seed: 101
+  gap_days: 1
   strategy: {optimize: log_loss}
   inner_validation_days: 2
 evaluation:
@@ -49,7 +50,7 @@ tasks:
     outputs: {predictions: true, training_history: true, feature_importance: true}
 ```
 
-`dataset.weight_column` controls fitting. `evaluation.weight_by` controls scoring. A requested diagnostic that the estimator cannot produce has an `unavailable` status. Read saved tables with `result.table("training_history")`, `result.table("feature_importance")` or `result.table("segments", dimension="region")`.
+`trainer.weight_by` controls fitting. `evaluation.weight_by` controls scoring. A requested diagnostic that the estimator cannot produce has an `unavailable` status. Read saved tables with `result.table("training_history")`, `result.table("feature_importance")` or `result.table("segments", dimension="region")`.
 
 For boosters, `eval_metric` controls the native training history and stopping criterion. Binary classifiers accept `log_loss` or `auc`, multiclass classifiers accept `log_loss`, and regressors accept `mae` or `rmse`. Omit it for the framework default. The native training loss, stopping criterion and final evaluation metric have separate roles. For example, a CatBoost regressor can minimize squared error during training, stop on MAE and report a project-defined forecast cost.
 

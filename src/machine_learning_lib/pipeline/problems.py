@@ -80,6 +80,9 @@ class BinaryClassification(Problem):
         classes = self.classes or sorted(target.unique().tolist())
         if len(classes) != 2 or set(classes) != set(target) or positive not in classes:
             raise ValueError("Expected two training classes including the positive class")
+        # The default 1 matches True. Preserve the actual class type so a
+        # threshold produces homogeneous labels that can be written to Parquet.
+        positive = classes[classes.index(positive)]
         return replace(
             context,
             positive_class=positive,

@@ -5,13 +5,13 @@ leaderboard: {name: units}
 problem: binary
 
 dataset:
-  source: {name: parquet, uri: data/sessions.parquet}
+  source:
+    uri: data/sessions.parquet
+    test: "day >= '2026-01-16'"
   key: [id]
   features: [visits, channel]
-  label: {column: converted, positive_class: 1, horizon_days: 0}
+  label: {definition: converted, dtype: int}
   context: [units]
-  train_period: "day < '2026-01-16'"
-  test_period: "day >= '2026-01-16'"
   split:
     method: time_based
     time_col: day

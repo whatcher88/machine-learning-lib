@@ -8,7 +8,7 @@ from typing import TypeVar
 import yaml
 from pydantic import ValidationError
 
-from ._schema import Recipe, Schema, Template
+from ._schema import Recipe, Schema, Source, Template
 
 
 class ConfigError(ValueError):
@@ -62,8 +62,45 @@ class Document:
         origin = self.sources.get(prefix, self.path)
         return ConfigError(f"{origin}: {key} = {value!r}: {message}")
 
+    def _template_data(self) -> dict:
+        """Translate legacy placements after inheritance, before strict validation."""
+        raw = self.data.get("dataset")
+        if not isinstance(raw, dict):
+            return self.data
+        if "processors" in raw:
+            raise self.error(
+                "dataset.processors",
+                raw["processors"],
+                "Prepare features upstream and remove dataset.processors",
+            )
+        data = raw.copy()
+        result = {**self.data, "dataset": data}
+        for old, target, field_name in (
+            ("train_period", "source", "train"),
+            ("test_period", "source", "test"),
+            ("weight_column", "trainer", "weight_by"),
+            ("scoring_weight_column", "evaluation", "weight_by"),
+        ):
+            if old not in data:
+                continue
+            if (
+                target != "source"
+                and isinstance(data.get("label"), dict)
+                and ("definition" in data["label"])
+            ):
+                raise self.error(f"dataset.{old}", data[old], f"Move to {target}.{field_name}")
+            parent = data if target == "source" else result
+            section = parent.get(target, {})
+            if not isinstance(section, dict):
+                continue  # The schema reports the malformed section.
+            value = data.pop(old)
+            if field_name in section and section[field_name] != value:
+                raise self.error(f"dataset.{old}", value, f"Conflicts with {target}.{field_name}")
+            parent[target] = {**section, field_name: value}
+        return result
+
     def validate(self, schema: type[S], *, key: str = "") -> S:
-        data = self.data
+        data = self._template_data() if schema is Template else self.data
         for part in key.split(".") if key else ():
             data = data.get(part, {})
         try:
@@ -80,7 +117,7 @@ class Document:
         # A partial map can be completed by another parent. List elements
         # cannot, because whole lists are replaced during inheritance.
         try:
-            Template.model_validate(self.data)
+            Template.model_validate(self._template_data())
         except ValidationError as exc:
             for issue in exc.errors():
                 if issue["type"] != "missing" or any(isinstance(x, int) for x in issue["loc"]):
@@ -90,6 +127,20 @@ class Document:
         for name, value in patch.items():
             key = f"{prefix}.{name}" if prefix else name
             old = target.get(name)
+            # Do not merge a typed definition into an inherited legacy label.
+            if (
+                key == "dataset.label"
+                and isinstance(value, dict)
+                and isinstance(old, dict)
+                and bool(value.keys() & {"definition", "dtype"})
+                != bool(old.keys() & {"definition", "dtype"})
+            ):
+                old = None
+            if key == "dataset.source" and isinstance(old, dict) and isinstance(value, dict):
+                # A named reader can replace an inferred reader in the parent.
+                # A change to only the selectors inherits the existing reader.
+                if "name" in value and "name" not in old:
+                    old = {**old, "name": Source.model_validate(old).name}
             if (
                 isinstance(old, dict)
                 and isinstance(value, dict)
@@ -99,6 +150,9 @@ class Document:
                 target[name] = old.copy()
                 self.merge(target[name], value, path, key)
                 continue
+            if key == "dataset.source" and isinstance(old, dict) and isinstance(value, dict):
+                # Switching readers replaces location and parameters, but retains selections.
+                value = {**{k: old[k] for k in ("train", "validation", "test") if k in old}, **value}
             if name in target:
                 for previous in list(self.sources):
                     if previous.startswith(key + "."):

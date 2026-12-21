@@ -137,16 +137,8 @@ def open_snapshot(
                 frame = _project_frame(spec, registry)
             source = Snapshot(db, "_ml_frame", (), _frame_digest(frame))
 
-        if spec.processors and frame is None:
-            frame = source.read("*")
         if frame is not None:
             frame = frame.copy(deep=True)
-            for component in spec.processors:
-                processor = registry.lookup("processor", component.name).create(
-                    **component.parameters
-                )
-                process = getattr(processor, "process", processor)
-                frame = _frame(process(frame), component.name)
             for col in (spec.time_col, spec.availability_column):
                 if (
                     col in frame

@@ -1,6 +1,7 @@
 """Check the selected interfaces, then construct the shared request records."""
 
 import inspect
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,42 +16,88 @@ from ..types import (
     TaskOptions,
     TrainerSpec,
 )
-from ._schema import Component, CrossValidation, Dataset, Options, Outputs, Template
+from ._schema import (
+    Component,
+    CrossValidation,
+    Dataset,
+    DatasetConfig,
+    Label,
+    LegacyLabel,
+    Options,
+    Outputs,
+    Source,
+    Template,
+)
 from ._yaml import Document
 
 
+def validate_source(source: Source) -> None:
+    params = source.parameters
+    if source.rows is not None and source.name != "frame":
+        raise ValueError("Only a frame source accepts rows")
+    if source.name == "parquet" and (not source.uri or params):
+        raise ValueError("Expected a parquet URI without parameters")
+    if source.name == "frame" and (source.uri or params):
+        raise ValueError("Pass frame data through the Python API")
+    if source.name == "duckdb" and (
+        not isinstance(params.get("database"), str)
+        or not isinstance(params.get("relation"), str)
+        or params.get("read_only", True) is not True
+        or source.uri is not None
+        or set(params) - {"database", "relation", "read_only"}
+    ):
+        raise ValueError("Expected read-only DuckDB database and relation")
+
+
 def dataset_spec(
-    root: Path, data: Dataset, problem: str, *, processors, eval_filters
+    root: Path,
+    data: DatasetConfig,
+    problem: str | None = None,
+    *,
+    eval_filters=(),
+    weight_by=None,
+    scoring_weight_by=None,
 ) -> DatasetSpec:
+    legacy = data.label if isinstance(data.label, LegacyLabel) else None
+    label = data.label if isinstance(data.label, Label) else None
+    assigned = data.source.validation is not None
+    split = None if assigned else data.split
+    kind = "numeric"
+    if problem and (label is not None or (legacy and legacy.column)):
+        kind = problem_type(problem).target_kind
+    elif label and label.dtype in ("bool", "int"):
+        # Direct dataset reads have no estimator or problem. Integer labels can stratify.
+        kind = "class"
     return DatasetSpec(
         source=data.source.name,
         uri=(root / (data.source.uri or data.source.parameters.get("database") or ".")).resolve(),
         source_parameters=data.source.parameters,
-        processors=processors,
-        validation_size=data.split.validation_size,
-        validation_condition=data.split.validation_condition,
-        group_column=data.split.group_column,
-        stratify=data.split.stratify,
-        split_seed=data.split.seed,
+        validation_size=split.validation_size if split else None,
+        validation_condition=split.validation_condition if split else data.source.validation,
+        group_column=split.group_column if split else None,
+        stratify=split.stratify if split else False,
+        split_seed=split.seed if split else 0,
         availability_column=data.availability_column,
         eval_filters=tuple(eval_filters),
-        scoring_weight_column=data.scoring_weight_column,
+        scoring_weight_column=scoring_weight_by,
         key=tuple(data.key),
         features=tuple(data.features),
         context=tuple(data.context or ()),
-        label_condition=data.label.condition,
-        label_column=data.label.column,
-        label_kind=problem_type(problem).target_kind if data.label.column else "numeric",
-        inference_context=tuple(data.inference_context or ()),
-        outcomes=tuple(data.outcomes or ()),
-        weight_column=data.weight_column,
-        outcomes_through=data.outcomes_through,
-        horizon_days=data.label.horizon_days,
-        train_period=data.train_period,
-        test_period=data.test_period,
-        split_method=data.split.method,
-        time_col=data.split.time_col,
-        validation_start=data.split.validation_start,
+        label_definition=label.definition if label else None,
+        label_dtype=label.dtype if label else None,
+        label_condition=legacy.condition if legacy else None,
+        label_column=legacy.column if legacy else None,
+        label_kind=kind,
+        inference_context=tuple(data.inference_context or ()) if isinstance(data, Dataset) else (),
+        outcomes=tuple(data.outcomes or ()) if isinstance(data, Dataset) else (),
+        weight_column=weight_by,
+        outcomes_through=data.outcomes_through if isinstance(data, Dataset) else None,
+        horizon_days=legacy.horizon_days if legacy else 0,
+        train_period=data.source.train,
+        test_period=data.source.test,
+        split_method="source" if assigned else split.method if split else "none",
+        time_col=split.time_col if split else None,
+        validation_start=split.validation_start if split else None,
         filters=tuple(data.filters or ()),
     )
 
@@ -130,37 +177,34 @@ class Selection:
         data = template.dataset
         source = self.select("dataset.source.name", "source", data.source.name)
         params = data.source.parameters
-        if source.name == "parquet" and (not data.source.uri or params):
-            raise self.document.error(
-                "dataset.source", params, "Expected a parquet URI without parameters"
-            )
-        if source.name == "frame" and (data.source.uri or params):
-            raise self.document.error(
-                "dataset.source", params, "Pass frame data through the Python API"
-            )
-        if source.name == "duckdb" and (
-            not isinstance(params.get("database"), str)
-            or not isinstance(params.get("relation"), str)
-            or params.get("read_only", True) is not True
-            or data.source.uri is not None
-            or set(params) - {"database", "relation", "read_only"}
-        ):
-            raise self.document.error(
-                "dataset.source", params, "Expected read-only DuckDB database and relation"
-            )
+        try:
+            validate_source(data.source)
+        except ValueError as exc:
+            raise self.document.error("dataset.source", params, str(exc)) from exc
         if inspect.isclass(source.symbol) and inspect.signature(source.symbol).parameters:
             self.component("dataset.source", "source", data.source)
-        self.select("dataset.split.method", "splitter", data.split.method)
-        processors = tuple(
-            self.component(f"dataset.processors.{i}", "processor", item)[1]
-            for i, item in enumerate(data.processors or ())
-        )
+        if data.split and data.source.validation is None:
+            self.select("dataset.split.method", "splitter", data.split.method)
+        if data.inference_context is not None:
+            warnings.warn(
+                "dataset.inference_context is deprecated. Check prediction-time dependencies "
+                "before removing it. Reporting context is never forwarded automatically.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        if data.outcomes is not None:
+            warnings.warn(
+                "dataset.outcomes is deprecated. Review dataset.features and remove it.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         return dataset_spec(
             root,
             data,
             template.problem,
-            processors=processors,
             eval_filters=template.trainer.filters.eval,
+            weight_by=template.trainer.weight_by,
+            scoring_weight_by=template.evaluation.weight_by,
         )
 
     def pipeline(self, template: Template) -> tuple[PipelineSpec, set[str]]:
@@ -207,19 +251,29 @@ class Selection:
             ) from exc
 
         label = template.dataset.label
-        sources = label.model_dump(include={"condition", "column"}, exclude_none=True)
-        if len(sources) != 1 or not set(sources) <= problem.label_sources:
-            choices = " or ".join(f"dataset.label.{k}" for k in sorted(problem.label_sources))
+        if isinstance(label, Label):
+            if (problem.target_kind == "class" and label.dtype == "float") or (
+                problem.target_kind == "numeric" and label.dtype == "bool"
+            ):
+                raise self.document.error(
+                    "dataset.label.dtype", label.dtype, f"Incompatible with {template.problem}"
+                )
+        else:
+            sources = label.model_dump(include={"condition", "column"}, exclude_none=True)
+            if len(sources) != 1 or not set(sources) <= problem.label_sources:
+                choices = " or ".join(f"dataset.label.{k}" for k in sorted(problem.label_sources))
+                raise self.document.error(
+                    "dataset.label", sources, f"Expected exactly one of {choices}"
+                )
+        if template.trainer.weight_by and not caps.sample_weight:
             raise self.document.error(
-                "dataset.label", sources, f"Expected exactly one of {choices}"
-            )
-        if template.dataset.weight_column and not caps.sample_weight:
-            raise self.document.error(
-                "dataset.weight_column",
-                template.dataset.weight_column,
+                "trainer.weight_by",
+                template.trainer.weight_by,
                 "Estimator does not support sample weights",
             )
-        if label.column and label.column in (template.dataset.inference_context or ()):
+        if isinstance(label, LegacyLabel) and label.column in (
+            template.dataset.inference_context or ()
+        ):
             raise self.document.error(
                 "dataset.inference_context", label.column, "An outcome cannot be an inference input"
             )
@@ -278,10 +332,10 @@ class Selection:
             preprocessors=tuple(groups),
             calibration=calibration,
             inference_context=tuple(template.dataset.inference_context or ()),
-            positive_class=label.positive_class,
-            classes=tuple(label.classes or ()),
-            units=label.units,
-            scale=label.scale,
+            positive_class=label.positive_class if isinstance(label, LegacyLabel) else None,
+            classes=tuple(label.classes or ()) if isinstance(label, LegacyLabel) else (),
+            units=label.units if isinstance(label, LegacyLabel) else None,
+            scale=label.scale if isinstance(label, LegacyLabel) else "original",
         ), available
 
     def _require(self, key: str, entry: Entry, required: set[str], available: set[str]):
@@ -312,7 +366,7 @@ class Selection:
             else:
                 required, produced = entry.symbol.requires, entry.symbol.produces
             self._require(key, entry, required, available)
-            if template.dataset.scoring_weight_column:
+            if template.evaluation.weight_by:
                 supported = (
                     "sample_weight" in inspect.signature(entry.symbol).parameters
                     if entry.kind == "metric"
@@ -359,7 +413,7 @@ class Selection:
             entry, sampling = self.component(
                 "trainer.sampling", "sampler", template.trainer.sampling
             )
-            if template.dataset.weight_column and not getattr(
+            if template.trainer.weight_by and not getattr(
                 entry.symbol, "supports_sample_weight", False
             ):
                 raise self.document.error(

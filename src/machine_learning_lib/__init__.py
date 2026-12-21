@@ -13,6 +13,7 @@ from .contracts import (
     Task,
     TaskContext,
 )
+from .data import Dataset, DatasetConfig, Label, Source, Split, load_dataset
 from .evaluation import EvaluationReport, Metric, PipelineEvaluator
 from .pipeline import (
     BasePipeline,
@@ -36,11 +37,14 @@ __all__ = [
     "BinaryPipeline",
     "Calibrator",
     "ColumnGroup",
+    "Dataset",
+    "DatasetConfig",
     "DatasetSource",
     "Estimator",
     "EvaluationReport",
     "Evaluator",
     "FitResult",
+    "Label",
     "LearnedPostprocessor",
     "Metric",
     "MulticlassClassification",
@@ -55,6 +59,8 @@ __all__ = [
     "Report",
     "RunResult",
     "Sampler",
+    "Source",
+    "Split",
     "Task",
     "TaskContext",
     "TaskResult",
@@ -77,6 +83,7 @@ __all__ = [
     "list_experiments",
     "list_runs",
     "load",
+    "load_dataset",
     "load_pipeline",
     "project",
     "publish",

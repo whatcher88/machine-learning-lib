@@ -295,7 +295,7 @@ article [data-section]:focus{outline:none}
 <button class="veil" aria-label="Close navigation" tabindex="-1"></button>
 <aside id="sidebar">
   <nav id="nav" aria-label="Guide chapters"></nav>
-  <div class="navfoot"><a href="https://github.com/whatcher88/machine-learning-lib/tree/e5e27fa2be0428ca6ddd5d0ac8fa420cebbd62aa" target="_blank" rel="noopener"><i data-icon="branch"></i> e5e27fa</a><span>Python 3.11</span></div>
+  <div class="navfoot"><a href="https://github.com/whatcher88/machine-learning-lib" target="_blank" rel="noopener"><i data-icon="branch"></i> Repository</a><span>Python 3.11</span></div>
 </aside>
 <main>
 <div class="content">
@@ -348,10 +348,11 @@ article [data-section]:focus{outline:none}
 export ML_PROJECT="$PWD/storefront"</pre>
 <p>Activate your Python environment with <code>machine-learning-lib</code> installed. If you need to install it first, use the commands below.</p>
 <details><summary>Install the library in a new environment</summary>
-<p>This installs the tested revision using Git and repository access. The repository tab gives the exact pinned dependencies.</p>
-<pre data-lang="shell" data-name="Optional installation from Git">python3.11 -m venv .venv
+<p>Use the checkout that contains this guide. Run these commands at its root, in the same shell where you set <code>ML_PROJECT</code>.</p>
+<pre data-lang="shell" data-name="Install from the repository">python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install "machine-learning-lib @ git+https://github.com/whatcher88/machine-learning-lib.git@e5e27fa2be0428ca6ddd5d0ac8fa420cebbd62aa"</pre>
+python -m pip install -r requirements/py311-test.lock
+python -m pip install --no-build-isolation --no-deps .</pre>
 </details>
 </section>
 <section data-label="From the repository" data-glyph="branch">
@@ -407,13 +408,13 @@ leaderboard: {name: units}
 problem: binary
 
 dataset:
-  source: {name: parquet, uri: data/sessions.parquet}
+  source:
+    uri: data/sessions.parquet
+    test: "day &gt;= '2026-01-16'"
   key: [id]
   features: [visits, channel]
-  label: {column: converted, positive_class: 1, horizon_days: 0}
+  label: {definition: converted, dtype: int}
   context: [units]
-  train_period: "day &lt; '2026-01-16'"
-  test_period: "day &gt;= '2026-01-16'"
   split:
     method: time_based
     time_col: day
@@ -584,26 +585,30 @@ print(len(saved), "predictions matched")</pre>
 <div class="note"><strong>You’ve trained the baseline.</strong> You can now <a href="#pipeline">trace this prediction</a> or <a href="#agents">test another model setting</a>. The optional Python example below shows how the library groups the rows.</div>
 <h3 data-section="batch">Optional · What is a batch?</h3>
 <p>For a managed experiment, the YAML already describes how to build batches. In a notebook, you may want to control each input yourself. A <code>Batch</code> keeps the features, answer and optional extra columns together. They must have identical session IDs in the same order.</p>
-<p>Here is the split in plain Python. The calendar determines membership. Session numbers never decide which rows to train on.</p>
-<pre data-lang="python" data-name="Python · after loading sessions above">import machine_learning_lib as ml
+<p>Use the same <a href="#datasets/declare-the-boundary">dataset definition</a> as the YAML recipe. The baseline reserves two days from training for calibration. The trainer and evaluator can use the named batches from <code>ml.load_dataset</code> directly.</p>
+<pre data-lang="python" data-name="Python · read the baseline batches">import os
+from pathlib import Path
+import machine_learning_lib as ml
 
-dates = pd.to_datetime(sessions["day"])
-fit_rows = sessions.loc[dates &lt; "2026-01-12"]
-calibration_rows = sessions.loc[dates.between("2026-01-12", "2026-01-13")]
-validation_rows = sessions.loc[dates.between("2026-01-14", "2026-01-15")]
-test_rows = sessions.loc[dates &gt;= "2026-01-16"]
-
-features = ["visits", "channel"]
-train = ml.Batch(X=fit_rows[features], y=fit_rows["converted"])
-calibration = ml.Batch(X=calibration_rows[features], y=calibration_rows["converted"])
-test = ml.Batch(
-    X=test_rows[features],
-    y=test_rows["converted"],
-    context=test_rows[["units"]],
+root = Path(os.environ["ML_PROJECT"])
+config = ml.DatasetConfig(
+    source=ml.Source(
+        uri=root / "data/sessions.parquet",
+        test="day &gt;= '2026-01-16'",
+    ),
+    key=["id"],
+    features=["visits", "channel"],
+    context=["units"],
+    label=ml.Label(definition="converted", dtype="int"),
+    split=ml.Split(method="time_based", time_col="day", validation_start="2026-01-14"),
 )
-print(len(train.keys), len(calibration.keys), len(validation_rows), len(test.keys))</pre>
+data = ml.load_dataset(config, calibration_days=2)
+train = data.train
+calibration = data.batches["calibration"]
+test = data.test
+print(len(train.keys), len(calibration.keys), len(data.validation.keys), len(test.keys))</pre>
 <pre data-lang="output" data-name="Fit · calibration · validation · test">2200 400 400 400</pre>
-<p><code>X</code> is a table with two input columns. <code>y</code> is a series of purchase flags. <code>context</code> holds actual quantities for the evaluator. The test labels remain outside the fit. We counted the validation rows but skipped making a validation batch because this one-fit baseline only scores the test set. The search uses validation data to choose between models.</p>
+<p>The feature table <code>X</code> holds visits and channel. The target series <code>y</code> holds purchase flags. The evaluator reads the actual item count from <code>context</code>. You can also <a href="#datasets/load-one">load a specific partition</a> without fitting anything.</p>
 <details><summary>Read the full Python equivalent, from imports to scores</summary>
 <pre data-lang="python" data-name="native.py" data-save="native.py">"""Reproduce the storefront baseline with calendar splits and direct Python objects."""
 
@@ -611,10 +616,12 @@ import os
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 import machine_learning_lib as ml
-from machine_learning_lib.evaluation.metrics import binary_log_loss, brier_score, roc_auc
+from machine_learning_lib.evaluation.metrics import (
+    binary_log_loss,
+    brier_score,
+    roc_auc,
+)
 from machine_learning_lib.pipeline.calibrators import Platt
 from machine_learning_lib.pipeline.estimators.sklearn import LogisticRegression
 from machine_learning_lib.pipeline.postprocessors import Threshold
@@ -629,25 +636,25 @@ from machine_learning_lib.pipeline.preprocessors import (
 # Import the same project code the managed worker packages.
 root = Path(os.environ["ML_PROJECT"])
 sys.path.insert(0, str(root / "src"))
-from example_ml.evaluators import UnitErrors  # noqa: E402
-from example_ml.postprocessors import ExpectedUnits  # noqa: E402
+from example_ml.evaluators import UnitErrors
+from example_ml.postprocessors import ExpectedUnits
 
-sessions = pd.read_parquet(root / "data/sessions.parquet").set_index("id")
-dates = pd.to_datetime(sessions["day"])
-fit_rows = sessions.loc[dates &lt; "2026-01-12"]
-calibration_rows = sessions.loc[dates.between("2026-01-12", "2026-01-13")]
-validation_rows = sessions.loc[dates.between("2026-01-14", "2026-01-15")]
-test_rows = sessions.loc[dates &gt;= "2026-01-16"]
-
-features = ["visits", "channel"]
-train = ml.Batch(X=fit_rows[features], y=fit_rows["converted"])
-calibration = ml.Batch(X=calibration_rows[features], y=calibration_rows["converted"])
-test = ml.Batch(
-    X=test_rows[features],
-    y=test_rows["converted"],
-    context=test_rows[["units"]],
+config = ml.DatasetConfig(
+    source=ml.Source(
+        uri=root / "data/sessions.parquet",
+        test="day &gt;= '2026-01-16'",
+    ),
+    key=["id"],
+    features=["visits", "channel"],
+    context=["units"],
+    label=ml.Label(definition="converted", dtype="int"),
+    split=ml.Split(method="time_based", time_col="day", validation_start="2026-01-14"),
 )
-print(len(train.keys), len(calibration.keys), len(validation_rows), len(test.keys))
+data = ml.load_dataset(config, calibration_days=2)
+train = data.train
+calibration = data.batches["calibration"]
+test = data.test
+print(len(train.keys), len(calibration.keys), len(data.validation.keys), len(test.keys))
 
 recipe = ml.Pipeline(
     problem=ml.BinaryClassification(positive_class=1),
@@ -705,13 +712,13 @@ leaderboard: {name: units}
 problem: binary
 
 dataset:
-  source: {name: parquet, uri: data/sessions.parquet}
+  source:
+    uri: data/sessions.parquet
+    test: "day &gt;= '2026-01-16'"
   key: [id]
   features: [visits, channel]
-  label: {column: converted, positive_class: 1, horizon_days: 0}
+  label: {definition: converted, dtype: int}
   context: [units]
-  train_period: "day &lt; '2026-01-16'"
-  test_period: "day &gt;= '2026-01-16'"
   split:
     method: time_based
     time_col: day
@@ -821,18 +828,138 @@ tasks:
 </article>
 
 <article id="datasets" data-title="Datasets" data-group="Core concepts" data-icon="database" hidden>
-<h1>What is in a session?</h1>
-<p class="lead">The storefront snapshot has 3,400 sessions, 200 per day from January 1 through 17, 2026. Of those sessions, 611 ended in a purchase. Those purchases total 1,229 items.</p>
-<nav class="topics" aria-label="In this chapter"><a href="#datasets/read-across-a-few-sessions">Sample rows</a><a href="#datasets/which-dates-can-each-step-see">Explore splits</a><a href="#datasets/declare-the-boundary">Dataset YAML</a><a href="#datasets/adapting-this-to-your-own-data">Use your data</a></nav>
-<p>The visits, referral channels and conversions come from the repository’s synthetic <code>tests/fixtures/visits/visits.parquet</code> file. It contains no basket sizes. The preparation script adds a simulated <code>units</code> field. A purchase gets one guaranteed item plus two independent 50% chances of adding an item. No purchase means zero items. The fixed seed makes the example reproducible.</p>
-<pre data-lang="python" data-name="How the example adds basket sizes · repository root">import numpy as np
-import pandas as pd
+<h1>Define and load a dataset</h1>
+<p class="lead">A dataset definition describes one prepared snapshot. Use <code>ml.load_dataset</code> with Python objects or a YAML path. Read everything, a single partition or any combination of train, validation and test.</p>
+<nav class="topics" aria-label="In this chapter"><a href="#datasets/declare-the-boundary">Python and YAML</a><a href="#datasets/load-one">Choose partitions</a><a href="#datasets/assignments">Source assignments</a><a href="#datasets/frame">DataFrame</a><a href="#datasets/fields">All fields</a><a href="#datasets/splits">Validation methods</a><a href="#datasets/folds">Folds</a><a href="#datasets/adapting-this-to-your-own-data">14-day sales</a></nav>
+<div class="block"><table><thead><tr><th>Decision</th><th>Where it lives</th><th>Storefront example</th></tr></thead><tbody>
+<tr><td><code>source</code></td><td>Read a snapshot. Optionally assign train, validation or test rows.</td><td>3,000 earlier sessions and 400 later sessions.</td></tr>
+<tr><td><code>features</code>, <code>label</code>, <code>context</code></td><td>Choose model inputs, the target and extra columns for reports.</td><td>Predict conversion from visits and channel. Use units to check errors.</td></tr>
+<tr><td><code>split</code></td><td>Optionally choose validation rows from training when the source has no validation assignment.</td><td>Hold out January 14–15. The 400 test sessions stay fixed.</td></tr></tbody></table></div>
+<h2 data-section="declare-the-boundary">1. Define the dataset</h2>
+<p>Use the file from <a href="#quickstart/1-create-a-local-project">Quickstart</a> or replace <code>root</code> with your project directory. Start with the Python tab for a notebook. The YAML tab shows the equivalent <code>dataset</code> block from <code>templates/storefront.yaml</code>. Both describe the same data. The loader opens the snapshot when you call it.</p>
+<p><strong>Why is there no <code>train</code> condition?</strong> After filtering, any row outside <code>source.validation</code> and <code>source.test</code> is available for training. Here, test starts January 16. The split takes January 14–15 for validation, leaving January 1–13 for training.</p>
+<div class="codebox" data-tabgroup="Dataset definition">
+<pre data-lang="python" data-name="Python">import os
+from pathlib import Path
+import machine_learning_lib as ml
 
-rows = pd.read_parquet("tests/fixtures/visits/visits.parquet")
-rng = np.random.default_rng(7)
-rows["units"] = rows.converted * (1 + rng.binomial(2, 0.5, len(rows)))
-print(rows.shape, rows["id"].is_unique)</pre>
-<pre data-lang="output" data-name="Rows, columns and unique IDs">(3400, 6) True</pre>
+root = Path(os.environ["ML_PROJECT"])
+config = ml.DatasetConfig(
+    source=ml.Source(
+        uri=root / "data/sessions.parquet",
+        test="day &gt;= '2026-01-16'",
+    ),
+    key=["id"],
+    features=["visits", "channel"],
+    context=["units"],
+    label=ml.Label(definition="converted", dtype="int"),
+    split=ml.Split(method="time_based", time_col="day", validation_start="2026-01-14"),
+)</pre>
+<pre data-lang="yaml" data-name="YAML">dataset:
+  source:
+    uri: data/sessions.parquet
+    test: "day &gt;= '2026-01-16'"
+  key: [id]
+  features: [visits, channel]
+  label: {definition: converted, dtype: int}
+  context: [units]
+  split:
+    method: time_based
+    time_col: day
+    validation_start: "2026-01-14"</pre>
+</div>
+<p><strong>Does the dataset need a name?</strong> No. The file path identifies the snapshot. <code>source.name</code> selects a reader. The library recognizes Parquet files, DataFrames and DuckDB settings automatically. Give a name when choosing a <a href="#registry/source">custom reader</a>.</p>
+<h2 data-section="load-all">2. Load the dataset</h2>
+<p>Pass a YAML path or a Python configuration to <code>ml.load_dataset</code>. Both return an <code>ml.Dataset</code>. Omit <code>partitions</code> to load every defined partition. The storefront example has train, validation and test. With no source assignments or split, you get train alone.</p>
+<div class="codebox" data-tabgroup="Load the dataset">
+<pre data-lang="python" data-name="From YAML">import machine_learning_lib as ml
+
+data = ml.load_dataset("templates/storefront.yaml")</pre>
+<pre data-lang="python" data-name="From Python">data = ml.load_dataset(config)</pre>
+</div>
+<pre data-lang="python" data-name="Inspect the result">print(type(data).__name__)
+print({name: len(batch.keys) for name, batch in data.batches.items()})
+print(data.train.keys.name, list(data.train.X.columns))
+print(data.train.y.name, list(data.train.context.columns))</pre>
+<pre data-lang="output" data-name="Type · row counts · index and features · label and context">Dataset
+{'train': 2600, 'validation': 400, 'test': 400}
+id ['visits', 'channel']
+converted ['units']</pre>
+<p>Each partition is a <strong>batch</strong> with a shared pandas index built from <code>key</code>. Use <code>data.batches</code> to see what was loaded. The <strong>manifest</strong> records the row keys assigned to each partition so you can <a href="#datasets/identity">replay the same selection</a>.</p>
+<div class="block"><table><thead><tr><th>Python</th><th>Type</th><th>Storefront example</th></tr></thead><tbody>
+<tr><td><code>data.train.X</code></td><td>pandas DataFrame</td><td>Features for training, <code>visits</code> and <code>channel</code>.</td></tr>
+<tr><td><code>data.train.y</code></td><td>pandas Series</td><td>The label, <code>converted</code>.</td></tr>
+<tr><td><code>data.train.context</code></td><td>pandas DataFrame or <code>None</code></td><td>Extra columns for reporting, here <code>units</code>.</td></tr>
+<tr><td><code>data.manifest.partitions</code></td><td>Dictionary</td><td>Ordered session IDs for each loaded partition.</td></tr></tbody></table></div>
+<p>Run the YAML example from the storefront project directory. A standalone file also works with <code>ml.load_dataset("dataset.yaml")</code>. Relative paths inside YAML resolve from the project root or the standalone file’s directory. To edit the configuration first, use <code>config = ml.DatasetConfig.from_yaml("templates/storefront.yaml")</code>.</p>
+<h2 data-section="load-one">3. Choose which partitions to read</h2>
+<p>Pass one name or a list to <code>partitions</code>. The result is always a <code>Dataset</code> with the requested batches and their manifest. You can use a YAML path or <code>config</code> in any of these calls.</p>
+<pre data-lang="python" data-name="Read train or test alone">path = "templates/storefront.yaml"
+train_only = ml.load_dataset(path, partitions="train")
+test_only = ml.load_dataset(path, partitions="test")
+
+X_train = train_only.train.X
+X_test = test_only.test.X
+print(X_train.shape, X_test.shape)
+print(test_only.test.y.loc[3032], test_only.test.context.loc[3032, "units"])</pre>
+<pre data-lang="output" data-name="Feature shapes · conversion and units for session 3032">(2600, 2) (400, 2)
+1 2</pre>
+<pre data-lang="python" data-name="Read train and validation together">development = ml.load_dataset(config, partitions=["train", "validation"])
+print(list(development.batches))
+print(list(development.manifest.partitions))
+
+X_train = development.train.X
+X_validation = development.validation.X
+print(X_train.shape, X_validation.shape)
+assert X_train.index.intersection(X_validation.index).empty</pre>
+<pre data-lang="output" data-name="Loaded batches · manifest · feature shapes">['train', 'validation']
+['train', 'validation']
+(2600, 2) (400, 2)</pre>
+<p><code>development</code> is just the name of the Python variable. Access each batch by name. Test features are skipped in this call. The loader checks keys and assignment columns across the snapshot, then reads features for the requested rows together. Stratified validation also needs training labels. An undefined or repeated partition raises an error.</p>
+<h2 data-section="inspect">4. Reserve rows for calibration</h2>
+<p>The Quickstart baseline uses January 12–13 for calibration. Request that window when loading to reproduce its training rows. Validation and test stay fixed.</p>
+<pre data-lang="python" data-name="Compare the two assignments">baseline = ml.load_dataset(config, calibration_days=2)
+print(len(baseline.train.keys), len(baseline.batches["calibration"].keys))
+print(baseline.manifest.windows["train"])
+assert baseline.validation.keys.equals(data.validation.keys)
+assert baseline.test.keys.equals(data.test.keys)</pre>
+<pre data-lang="output" data-name="Fit and calibration counts · fit window">2200 400
+{'first': '2026-01-01', 'last': '2026-01-11'}</pre>
+<p>Omit <code>partitions</code> to include the reserved windows. To read only the 2,200 training rows, pass <code>partitions="train"</code> and <code>calibration_days=2</code> together.</p>
+<h2 data-section="assignments">Assign rows directly in the source</h2>
+<p>All three conditions are optional. This version assigns validation and test directly in the source. The remaining rows go to train, so we can omit both <code>train</code> and <code>split</code>.</p>
+<div class="codebox" data-tabgroup="Explicit source assignments">
+<pre data-lang="python" data-name="Python">assigned = ml.DatasetConfig(
+    source=ml.Source(
+        uri=config.source.uri,
+        validation="day &gt;= '2026-01-14' and day &lt; '2026-01-16'",
+        test="day &gt;= '2026-01-16'",
+    ),
+    key=["id"],
+    features=["visits", "channel"],
+    context=["units"],
+    label=ml.Label(definition="converted", dtype="int"),
+)
+fixed = ml.load_dataset(assigned)
+assert fixed.membership_digest == data.membership_digest</pre>
+<pre data-lang="yaml" data-name="YAML">dataset:
+  source:
+    uri: data/sessions.parquet
+    validation: "day &gt;= '2026-01-14' and day &lt; '2026-01-16'"
+    test: "day &gt;= '2026-01-16'"
+  key: [id]
+  features: [visits, channel]
+  context: [units]
+  label: {definition: converted, dtype: int}</pre>
+</div>
+<div class="block"><table><thead><tr><th>What you supply</th><th>How the loader assigns eligible rows</th></tr></thead><tbody>
+<tr><td>No selectors or split</td><td>All rows go to train.</td></tr>
+<tr><td>Only <code>source.test</code></td><td>Matching rows go to test. The rest go to train.</td></tr>
+<tr><td><code>source.validation</code> with optional test</td><td>Matching rows go to validation or test. The rest go to train unless <code>source.train</code> restricts them.</td></tr>
+<tr><td>An explicit <code>source.train</code></td><td>Only matching rows can train. Keys that match no condition appear in <code>data.manifest.outside</code>.</td></tr>
+<tr><td><code>split</code> without <code>source.validation</code></td><td>The split reserves validation rows from training rows. Test stays separate.</td></tr>
+<tr><td>Both <code>source.validation</code> and <code>split</code></td><td>The source assignment wins. The holdout split is ignored.</td></tr></tbody></table></div>
+<p><strong>When should I specify <code>train</code>?</strong> Use it to limit the training history. For example, add <code>train: "day &gt;= '2026-01-05' and day &lt; '2026-01-14'"</code> to the source above to skip January 1–4. Explicit train, validation and test conditions must be disjoint.</p>
 <h2>Read across a few sessions</h2>
 <div class="block"><table><thead><tr><th>id</th><th>day</th><th>visits</th><th>channel</th><th>converted</th><th>units</th></tr></thead><tbody><tr><td>0</td><td>Jan 1</td><td>Missing</td><td>Missing</td><td>0</td><td>0</td></tr>
 <tr><td>19</td><td>Jan 1</td><td>4</td><td>partner</td><td>0</td><td>0</td></tr>
@@ -845,6 +972,125 @@ print(rows.shape, rows["id"].is_unique)</pre>
 <p><strong>Identity and time.</strong> The <code>id</code> column uniquely identifies a session. The <code>day</code> column decides when it is eligible. Two people with identical inputs still get separate predictions. Sorting the file must leave the prediction attached to the right person.</p>
 <p><strong>Available before purchase.</strong> The model uses the visit count and referral channel. There are 148 missing visit counts and 200 missing channels. Session 0 is missing both. Session 2600 comes from a channel the encoder has never seen. These rows give us a way to test the <a href="#pipeline">preprocessing rules</a>.</p>
 <p><strong>Available after purchase.</strong> The label <code>converted</code> is 1 for both 3032 and 3041, but they bought two and three items respectively. The classifier learns the event. The evaluator needs the extra <code>units</code> column to measure the quantity error. Including either outcome as an input would give the model advance knowledge of the answer.</p>
+
+<p>The prepared file contains 3,400 sessions, including 611 purchases and 1,229 items. The example preparation script simulates basket sizes once using a fixed seed.</p>
+<h2 data-section="frame">Pass a DataFrame directly</h2>
+<p>Put the DataFrame in <code>ml.Source(rows=rows)</code>. This standalone example starts with all six rows assigned to training. Then it uses a column already in the frame to reserve validation and test. It needs no file, project or dates.</p>
+<pre data-lang="python" data-name="Python · start with all rows in train">import pandas as pd
+import machine_learning_lib as ml
+
+rows = pd.DataFrame({
+    "id": [1, 2, 3, 4, 5, 6],
+    "subset": ["train", "train", "train", "validation", "test", "test"],
+    "current_stock": [3, 5, 2, 4, 3, 7],
+    "units_next_14d": [2, 7, 8, 0, 5, 6],
+})
+stock = ml.DatasetConfig(
+    source=ml.Source(rows=rows),
+    key=["id"],
+    features=["current_stock"],
+    label=ml.Label(definition="units_next_14d &gt; current_stock", dtype="bool"),
+)
+all_rows = ml.load_dataset(stock)
+print(list(all_rows.batches), len(all_rows.train.keys))</pre>
+<pre data-lang="output" data-name="Only train is defined">['train'] 6</pre>
+<pre data-lang="python" data-name="Python · use the existing assignments">stock.source = ml.Source(
+    rows=rows,
+    validation="subset == 'validation'",
+    test="subset == 'test'",
+)
+stock_data = ml.load_dataset(stock)
+print({name: len(batch.keys) for name, batch in stock_data.batches.items()})
+print(stock_data.test.y.to_dict())</pre>
+<pre data-lang="output" data-name="Train · validation · test · test answers">{'train': 3, 'validation': 1, 'test': 2}
+{5: True, 6: False}</pre>
+<p>The expression produces the boolean Series <code>stock_data.test.y</code>. For row 5 we know the stock is 3. Later we observe 5 sales. The label is true because 5 exceeds 3. The model sees only 3. Referencing a field in a formula never adds it to <code>features</code>.</p>
+<h2 data-section="fields">Dataset fields and defaults</h2>
+<p>These are the fields accepted by <code>ml.DatasetConfig</code> and the equivalent YAML block. Omit optional fields you do not use. An ordered list of column names must contain distinct names.</p>
+<div class="block"><table><thead><tr><th>Field</th><th>Required or default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>source</code></td><td>Required</td><td>A file, table or DataFrame with optional train, validation and test conditions.</td></tr>
+<tr><td><code>key</code></td><td>Required</td><td>One or more columns forming a unique, non-null index across the entire snapshot. A composite key such as <code>[day, product, store]</code> yields a pandas MultiIndex.</td></tr>
+<tr><td><code>features</code></td><td>Required</td><td>One or more columns, in the exact order used for <code>X</code>. Include only information available when predicting.</td></tr>
+<tr><td><code>context</code></td><td>Omitted</td><td>Extra columns for reports and evaluation, kept separate from <code>X</code>.</td></tr>
+<tr><td><code>label.definition</code></td><td>Required</td><td>A single column name or an expression evaluated on each row. This produces <code>y</code>.</td></tr>
+<tr><td><code>label.dtype</code></td><td>Required</td><td>One of <code>bool</code>, <code>int</code> or <code>float</code>. Missing targets fail for selected rows.</td></tr>
+<tr><td><code>filters</code></td><td>No filters</td><td>A list of conditions applied to every source selection. Keep rows where every condition is true.</td></tr>
+<tr><td><code>availability_column</code></td><td>Omitted</td><td>Optional <code>DATE</code> column for variable reporting delays. With temporal boundaries, a label must be ready before the next window. Omit it for the storefront.</td></tr>
+<tr><td><code>split</code></td><td>Omitted</td><td>Generate validation rows only if the source leaves validation unassigned. See <a href="#datasets/splits">all five choices</a>.</td></tr></tbody></table></div>
+<h3 data-section="sources">Source readers and conditions</h3>
+<div class="block"><table><thead><tr><th>Source field</th><th>Default</th><th>Purpose</th></tr></thead><tbody>
+<tr><td><code>name</code></td><td>Inferred</td><td>Reader identifier. Use it to select a registered project reader.</td></tr>
+<tr><td><code>uri</code></td><td>Omitted</td><td>Path to a Parquet file or directory. In Python a relative path starts at your working directory.</td></tr>
+<tr><td><code>rows</code></td><td>Omitted</td><td>A pandas DataFrame supplied directly in Python. Its contents stay out of the YAML declaration.</td></tr>
+<tr><td><code>parameters</code></td><td>Empty mapping</td><td>DuckDB connection details or options for a registered reader.</td></tr>
+<tr><td><code>train</code></td><td>Remaining rows</td><td>Restrict which eligible rows may train.</td></tr>
+<tr><td><code>validation</code></td><td>Use the split if supplied</td><td>Reserve these rows for validation. Overrides the holdout split.</td></tr>
+<tr><td><code>test</code></td><td>No test set</td><td>Reserve these rows for evaluation only.</td></tr></tbody></table></div>
+<div class="block"><table><thead><tr><th>Reader</th><th>Location and options</th></tr></thead><tbody>
+<tr><td><code>parquet</code></td><td>Set <code>uri</code> to one file or a directory. Omit parameters.</td></tr>
+<tr><td><code>duckdb</code></td><td>Omit <code>uri</code>. Supply <code>parameters: {database: data/shop.duckdb, relation: main.sessions}</code>. Optional <code>read_only</code> must be true and defaults to true.</td></tr>
+<tr><td><code>frame</code></td><td>Use <code>ml.Source(rows=rows)</code> in Python. Omit the file path and parameters.</td></tr>
+<tr><td><code>Project reader</code></td><td>Use a <a href="#registry/source">registered source</a> with its own location and options. Pass its registry to the native loader with <code>registry=</code>.</td></tr></tbody></table></div>
+<p>Write conditions as strings for <code>train</code>, <code>validation</code>, <code>test</code>, each filter and preassigned validation. Use comparisons such as <code>visits &gt;= 2</code>, <code>channel in ['email', 'search']</code>, <code>channel is not None</code>, parentheses and <code>and</code>, <code>or</code>, <code>not</code>. Quote literal dates and strings.</p>
+<h3 data-section="labels">Label expressions</h3>
+<div class="block"><table><thead><tr><th>Definition</th><th>Type</th><th>Example</th></tr></thead><tbody>
+<tr><td><code>converted</code></td><td><code>int</code></td><td>A whole number, including a class ID or a count.</td></tr>
+<tr><td><code>units_next_14d &gt; current_stock</code></td><td><code>bool</code></td><td>A condition, a boolean column or a column of zeros and ones.</td></tr>
+<tr><td><code>revenue_next_14d - cost_next_14d</code></td><td><code>float</code></td><td>Finite numeric result. Use column names, constants, parentheses and <code>+ - * /</code>.</td></tr></tbody></table></div>
+<p>The snapshot producer computes joins, lags, rolling windows, business rules and future totals once. The loader evaluates a row expression. A direct target column cannot be a feature. For compound labels, check that every selected feature exists at the prediction cutoff.</p>
+<h2 data-section="splits">All five validation methods</h2>
+<p>Use <code>split</code> when you want the loader to create validation rows. Its required <code>method</code> determines which other fields you need. Here are five alternatives for the same storefront source. Each keeps January 16–17 for final evaluation.</p>
+<div class="codebox" data-tabgroup="Validation methods">
+<pre data-lang="python" data-name="Python">methods = {
+    "time": ml.Split(method="time_based", time_col="day", validation_start="2026-01-14"),
+    "random": ml.Split(method="random", validation_size=0.2, seed=42),
+    "stratified": ml.Split(method="stratified", validation_size=0.2, seed=42),
+    "grouped": ml.Split(method="grouped", group_column="day", validation_size=0.2, seed=42),
+    "preassigned": ml.Split(method="preassigned", validation_condition="day &gt;= '2026-01-14'"),
+}</pre>
+<pre data-lang="yaml" data-name="YAML"># Choose one of these five documents for dataset.split.
+split: {method: time_based, time_col: day, validation_start: "2026-01-14"}
+---
+split: {method: random, validation_size: 0.2, seed: 42}
+---
+split: {method: stratified, validation_size: 0.2, seed: 42}
+---
+split: {method: grouped, group_column: day, validation_size: 0.2, seed: 42}
+---
+split: {method: preassigned, validation_condition: "day &gt;= '2026-01-14'"}</pre>
+</div>
+<div class="block"><table><thead><tr><th>Method</th><th>How validation rows are chosen</th></tr></thead><tbody>
+<tr><td><code>time_based</code></td><td>Use a non-null <code>DATE</code> field in <code>time_col</code>. The inclusive <code>validation_start</code> is a quoted ISO date. Fit on earlier rows.</td></tr>
+<tr><td><code>random</code></td><td>Sample a fraction of eligible rows without replacement.</td></tr>
+<tr><td><code>stratified</code></td><td>Sample within classes to preserve their proportions. Each class needs enough examples for both sets.</td></tr>
+<tr><td><code>grouped</code></td><td>Hold out whole groups from a non-null <code>group_column</code>. For example, keep all visits from a single customer together. The example groups by day.</td></tr>
+<tr><td><code>preassigned</code></td><td>Apply <code>validation_condition</code> within the training rows. If the snapshot already assigns all three sets, use <a href="#datasets/assignments">source selectors</a> and omit the split.</td></tr></tbody></table></div>
+<p>Random, stratified and grouped splits require <code>validation_size</code> strictly between 0 and 1. It measures a fraction of groups for grouped splits and rows otherwise. The optional <code>seed</code> defaults to 0 and accepts integers through 4,294,967,295. <code>stratify</code> defaults to false. Setting it to true with <code>random</code> is equivalent to <code>stratified</code> and cannot be combined with grouping.</p>
+<h3 data-section="random-validation">Keep the test period and randomize validation</h3>
+<p>Change the validation rule on a copy. The test condition stays on the original source. Only choose random validation when earlier rows are interchangeable for the question you want to answer.</p>
+<pre data-lang="python" data-name="Python · reuse the storefront configuration">random_config = config.model_copy(update={"split": methods["random"]})
+random_data = ml.load_dataset(random_config)
+print(len(random_data.train.keys), len(random_data.validation.keys))
+print(random_data.test.keys.equals(data.test.keys))</pre>
+<pre data-lang="output" data-name="Fit · validation · same test keys">2400 600
+True</pre>
+<h2 data-section="folds">Cross-validation and optional windows</h2>
+<p>For repeated validation, pass <code>cv</code> to the loader or configure <code>tasks.cross_validation</code> in a managed experiment. With <code>cv</code>, the loader returns a fold collection with training batches. Omit <code>partitions</code> for this mode. It replaces the single holdout with <code>folds</code> (at least two) from training rows. If present, the test batch is shared. A validation set assigned in the source stays outside the training rows used for folds. Set <code>splitter</code> to one of the following.</p>
+<div class="block"><table><thead><tr><th>Splitter</th><th>Rule</th></tr></thead><tbody>
+<tr><td><code>forward_time</code></td><td>Use <code>split.time_col</code> for expanding training histories followed by later blocks of whole days.</td></tr>
+<tr><td><code>random</code></td><td>Shuffle rows with <code>split.seed</code> and validate each row once.</td></tr>
+<tr><td><code>stratified</code></td><td>Use class labels and <code>split.seed</code> to balance class proportions across folds.</td></tr>
+<tr><td><code>grouped</code></td><td>Assign each group from <code>split.group_column</code> to one validation fold.</td></tr></tbody></table></div>
+<pre data-lang="python" data-name="Python · the two storefront folds">cv_data = ml.load_dataset(
+    config, cv={"folds": 2, "splitter": "forward_time"}, calibration_days=2
+)
+for fold in cv_data.folds:
+    print(len(fold.train.keys), len(fold.calibration.keys), len(fold.validation.keys))
+print(len(cv_data.test.keys))</pre>
+<pre data-lang="output" data-name="Fit · calibration · validation per fold, then shared test">600 400 1000
+1600 400 1000
+400</pre>
+<p>With a <code>split.time_col</code>, <code>inner_validation_days</code>, <code>calibration_days</code> and <code>correction_days</code> reserve separate batches for early stopping, calibration and correction. Each defaults to zero. Use <code>gap_days</code> for a delay between windows. If the fold settings also request a gap, the larger applies once.</p>
 <h2>Which dates can each step see?</h2>
 <p>Switch between a single training run and the two historical simulations used by the grid. A number in the diagram is a January date. Fold 0 means the first split and fold 1 means the second. Each date contains 200 sessions.</p>
 <div class="row" id="splits" role="group" aria-label="Partition plan"><button aria-pressed="true">Baseline</button><button aria-pressed="false">Fold 0</button><button aria-pressed="false">Fold 1</button></div>
@@ -853,27 +1099,52 @@ print(rows.shape, rows["id"].is_unique)</pre>
 <div id="assignment" aria-live="polite"></div>
 <p>With the baseline selected, the first 11 days supply 397 purchases for fitting. The next 400 sessions teach a separate probability correction. We reserve January 14–15 for validation and January 16–17 for testing. The baseline task computes its headline on test only.</p>
 <p>Forward folds simulate what we knew at earlier dates. Fold 0 trains on January 1–3 and calibrates on January 4–5, then validates on January 6–10. Fold 1 can use five more days of history. Both reserve the same 400 final test sessions. A discarded grid candidate never scores those rows.</p>
-<h2>Declare the boundary</h2>
-<pre data-lang="yaml" data-name="storefront.yaml · dataset">dataset:
-  source: {name: parquet, uri: data/sessions.parquet}
-  key: [id]
-  features: [visits, channel]
-  label: {column: converted, positive_class: 1, horizon_days: 0}
-  context: [units]
-  train_period: "day &lt; '2026-01-16'"
-  test_period: "day &gt;= '2026-01-16'"
-  split:
-    method: time_based
-    time_col: day
-    validation_start: "2026-01-14"</pre>
-<p><code>train_period</code> is the whole pool before January 16. The selected task and trainer carve the fit, calibration and validation windows out of it. The one-fit validation start is separate from the CV fold boundaries. A zero-day horizon assumes the purchase result is available on that day.</p>
-<h3>Adapting this to your own data</h3>
+
+<h2 data-section="adapting-this-to-your-own-data">A prepared snapshot for 14-day sales</h2>
+<p>Each row describes one product in one store at the close of a day. Prepare <code>units_7d</code> from the seven days ending that day. Once the following 14 days are complete, attach their total and the date it became available. Use zero for a complete window with no sales. Leave incomplete totals and dates missing.</p>
+<pre data-lang="yaml" data-name="Dataset · daily sales regression">dataset:
+  source:
+    uri: data/sales/v3/rows.parquet
+    train: "day &lt; '2025-10-01'"
+    test: "day &gt;= '2025-10-01' and day &lt; '2025-11-01'"
+  key: [day, product, store]
+  features: [price, units_7d]
+  context: [region, category]
+  label: {definition: units_next_14d, dtype: int}
+  filters: ["label_available_on &lt;= '2025-11-14'"]
+  split: {method: time_based, time_col: day, validation_start: "2025-09-01"}</pre>
+<p>The filter checks completeness as of November 14 across the snapshot. Historical training needs a separate cutoff. For labels final at the close of day 14, pass <code>gap_days=14</code> when loading, or set <code>trainer.gap_days</code> to 14 for a managed run. The last fit day is August 17. September 16 can be used for validation, but September 17 needs sales from October 1, the first test day. If release dates vary, declare <code>availability_column: label_available_on</code> to check each row against the historical boundary.</p>
+<h3 data-section="production-inputs">Check production inputs</h3>
+<p>Recreate a sample of historical requests with the production adapter using only facts known at each cutoff. The adapter can use lookups or precomputed values. Compare its output with the keyed snapshot features, including column order, types and missing values. A later sale must leave the earlier inputs unchanged. Here is the same check using two sessions from the storefront.</p>
+<pre data-lang="python" data-name="Python · compare a replayed sample">import pandas as pd
+
+def check_inputs(features, replayed):
+    # The adapter output uses the same session IDs as the prepared rows.
+    assert replayed.index.is_unique and len(replayed) &gt; 0
+    expected = features.loc[replayed.index]
+    pd.testing.assert_frame_equal(expected, replayed, check_exact=True)
+
+# Use your adapter's result in place of this two-session example.
+replayed = pd.DataFrame(
+    {"visits": [6.0, 4.0], "channel": ["email", "email"]},
+    index=pd.Index([3032, 3041], name="id"),
+)
+check_inputs(data.test.X, replayed)</pre>
+<h2 data-section="identity">Check what changed between reads</h2>
+<p><code>snapshot_digest</code> identifies the source contents. <code>membership_digest</code> identifies the ordered keys assigned to each partition. The manifest also records filtering, exclusions and date windows. Use the same selection when replaying a partial read.</p>
+<pre data-lang="python" data-name="Replay the storefront holdout">again = ml.load_dataset(config, replay=data.manifest)
+assert again.snapshot_digest == data.snapshot_digest
+assert again.membership_digest == data.membership_digest
+print(len(data.manifest.filtered), len(data.manifest.outside), data.manifest.excluded_counts)</pre>
+<pre data-lang="output" data-name="Filtered · outside the assignments · excluded by window">0 0 {'train': 0, 'validation': 0}</pre>
+<h3 data-section="migration">Move an existing recipe</h3>
 <ul>
-<li><strong>Source.</strong> Point <code>parquet</code> at a file or directory, use a read-only <code>duckdb</code> relation, or supply a DataFrame to a <code>frame</code> source in Python. A <a href="#registry/source">project source</a> can implement a different reader.</li>
-<li><strong>Row preparation.</strong> Use <a href="#registry/processor">processors</a> for deterministic cleanup across the snapshot. Put learned statistics in the pipeline so each fold fits them on its own training rows.</li>
-<li><strong>Holdout.</strong> Use <code>time_based</code> to predict later dates, <code>grouped</code> to keep an entity together, <code>stratified</code> for class proportions, <code>random</code> for exchangeable rows or <code>preassigned</code> for a supplied condition.</li>
-<li><strong>Availability.</strong> For delayed outcomes, declare the horizon, availability column and cutoff as appropriate. A temporal split keeps the largest applicable gap at a boundary. Reserve separate windows for any fitted corrections.</li>
-<li><strong>Context.</strong> Extra facts needed at prediction time belong in <code>inference_context</code>. Keep observed outcomes in the target or evaluation context. Fitting and scoring weights serve different purposes.</li>
+<li>Write deterministic feature creation into a versioned snapshot. Remove <code>dataset.processors</code> and its registrations, including empty declarations in parents. Readers retrieve data. Learned imputation, category reduction, encoding and scaling still fit on training rows in each fold and are saved for inference.</li>
+<li>Move <code>train_period</code> and <code>test_period</code> to <code>source.train</code> and <code>source.test</code>. Replace a column or condition with <code>label.definition</code> and choose its <code>dtype</code>. Preserve class meanings, any time gap and unit conventions when migrating.</li>
+<li>For a snapshot cutoff, put the condition in <code>filters</code>. An old <code>outcomes_through</code> coverage check could reject a run where a filter drops rows. Compare retained keys.</li>
+<li><code>outcomes</code> and <code>inference_context</code> are deprecated in templates. Check which fields are available at prediction time before removing either. Extra reporting columns stay in <code>context</code> and are never sent to the model automatically.</li>
+<li>Move fitting and scoring weights to <code>trainer.weight_by</code> and <code>evaluation.weight_by</code>. A weight changes a row’s contribution. Sampling changes which rows are used.</li>
+<li>Existing records remain readable. Plans with no processors or an empty list can be restored subject to identity checks. Replaying a processor chain requires its original environment. Keep the original input schema and compatible runtime for existing predictors. Start a new comparison version when the fixed recipe changes.</li>
 </ul>
 </article>
 <article id="pipeline" data-title="Pipeline" data-group="Core concepts" data-icon="layers" hidden>
@@ -2312,7 +2583,7 @@ ml publish RUN_ID --finding-id FINDING_ID --json</pre>
   }
 }
 </script>
-<script type="application/octet-stream" id="projectData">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oHfdZgjbxqZuM5ZtK92+rfzotoqr29Y92GZ2bawKa6xObdxQ1lizvbH2aOOmq42bHzRaXLdbw7bXp25vKNveuH1709HtzVe373ywvcW1aVdY0+7Upj1lTXu3N+072rT/atOBB02trjvawna0p+7oKNvRuX1H19Ed3Vd3HH+wo8e1+URY88nU5lNlzae3N5852nz2avO5B829rm/2hb3Zn/rmpbI311/Z/ua1o28OXH3z2wdv3nDdeTNs53epO78v23lr+84fju788erOnx7sHHR9ayjsreHUt0bK3rq//a3Ro2+NXX3r0YO3kFsLFt6Cp7XYlbcImloculocr7VMHW0h3N4Whb8tTntbWv62S9Pbbl1vu197e+bo26TbLln4Liptl1f5Lu+mXbO7dvle2zVndJfC7R3/8HcC094JLn8ntOmd8K53Iq69M2/0Hdpttyp8N5O2O7p8t6Zpd2zX7rhruxeM7ta6vasLfzch7d2k8ndTmt5N63o3/dq7S0ffzXDbkxW+JydtT275nvymPSu79hRc21M4ukfv9p4h/D027T1j+XulTe+Vd71Xce29daPvmd32VoXvrU7bu6F8b03T3tquvZuu7d08utfi9r41/P36tPcbyt9vbHq/qev95mvv7xx9v8Vt367wfbvT9u0p37e3ad++rn37r+07MLqv1e2DtvAP2tM+6Cj/oLPpg66uD7qvfXB89IMet/0nwvefTNt/qnz/6ab9Z7r2n722/9zo/l63D/vCP+xP+/BS+YdXmj681vXhwLUPvx398IbbgZvhB75LO/B9+YFbTQd+6Drw47UDP40eGHT7aCj8o+G0j0bKP7rf9NFo10dj1z56NPoRmtGKzW3FF7farWkV7Gh1ONbqeL116sNWYsZB0dyD4sUHpWsOuuw46HbsoPv1gzMfHiRntMnmtlGL27zWtHnvaJt9rM33etuch22KGYf85x4KXHwoeM2h0B2Hwo8dirh+aN7DQ/SMdtXcdmZxe/Sads2O9thj7XHX2xc8bNfOOKybezhh8eGkNYdTdhxOO3Y4/frhpQ8PZ8zoyJrbkbO4I3dNR/6OjpXHOgqudxQ+7NDPOGKYe4RdfMS45kjpjiPlx45UXD+y7uER84zOqrmd1Ys7N6zprNnRWXusc9P1zs0POy0zjlrnHq1ffLRhzdHGHUebjh1tvn5058OjLTO6ds3t2r24a8+arr07uvYd69p/vevAw67WGcfa5h5rX3ysY82xzh3Huo4d675+7PjDYz0zuk/M7T65uPvUmu7TO7rPHOs+e7373MPuZb0zPu6b+3H/4o8vrfn4yo6Prx37eOD6x98+/PjGjOM35x7/bvHx79ccv7Xj+A/Hjv94/fhPD48PzvhkaO4nw4s/GVnzyf0dn4we+2Ts+iePHn6C3HuwiB48vceuokfQ3OPQ3eM40DN1rIdw/1QU8ak4/VNpxacuzZ+6dX/qPvDpzLFPSfcTsogTVPoJr4oT3s0nZnef8B04MWfshML9M/+IzwLTPwuu+Cy0+bPw7s8iBj6bN/YZ7X5SFXGSST8ZXXFS03wytvtk3MDJBWMnte6f6yI+T0j/PKni85Tmz9O6P08f+Hzp2OcZ7qeyIk7lpJ/KrTiV33xqZfepgoFThWOn9O5fGCK+YNO/MFZ8Udr8RXn3FxUDX6wb+8Lsfroq4nR1+ukNFadrmk/Xdp/eNHB689hpi/uX1ogv69O/bKj4srH5y6buL5sHvtw59mWL+5ldEWd2p5/ZU3Fmb/OZfd1n9g+cOTB2ptX9q7aIr9rTv+qo+Kqz+auu7q+6B746PvZVj/vZExFnT6afPVVx9nTz2TPdZ88OnD03drbX/eu+iK/707++VPH1leavr3V/PTDw9bdjX99wP3cz4tx36ee+rzh3q/ncD93nfhw499PYuUH3b4YivhlO/2ak4pv7zd+Mdn8zNvDNo7Fv0FO92PO9+JJeu7W9gjd7HT7udfxT79S/9hJPnRc9f1685Lx07XmXN8+7fXze/U/nZ/71PPlUn+z5PmpJn9faPu83+2Z/3Of7p745f+1TPHXB//kLgUsuBK+9EPrmhfCPL0T86cK8v16gn+pXPd/PLOmPXtsvwSU9HIkhTuIy/t8vZSDE4+AEzePjti9N8cEX7Ank7kQgNPGtqZCDBHAmm/iOlPKiJ75KpGgJkgzKJLvcfvVN5ESlF/237xzN0r2Y9+8Uj38V2Sl012IIcR/N5DzC0T/6c8WHl9tJOfh6wh9jODpxNJvB4EVIhTvzlfpAE98Lx9V8Z72KkqkNVImSlag5zgzLxflyzMsZYw18uT6aE8mwCaooRixSyonEPK7BhKh4mVHISGiDTMWX51BsvNxLn4E769USUkjpKcRiJsYjisbpIkYpoSm1gcPTqNW0Qs2jVHw9pRXzM/gMY1ALlRiHRdFIlywyqQkTzY9nqEzMg6P2UPBonEpgVfF2gSqTiWTVxSLciLBKgpWJ83geqmTMpGd5ngZ+VIBYTWXJ2aLoElYlVHLUyXKDMVofyBiQ3KTEaZWMWS8y2TF6tkjO0KzJqGcIPZfieyUpKZXQIDeJ1KZcRi2hWF2JFBEyuTPmySj0LCk2zopWeiRwxYExJsLEKYIeGLXBR0kqfVQqY7LYSGkZijJEc/RqlZg0FNmp6yk+39mEY2VqdT3mo+NT6gwTzXiIcIMoW6bWq8RilYqdJZMjmVKXh4u9+CZDsCmBoTyKc4rs+Fp+PNdkxIlERkHKRWI9BrfcNJ+l88hKSZFcT3GRUW1HiZ2dlWpM7sVTJiPEUAzPwKgMHjKWYdkoE6FXG8UGcaA2KorPaLky2sAy69VksiGvjs/KiYRZotxkiseYcD1HnSPH5KYkA2sqUpo85DxDLl/E16vKojz4aiYLU5s8op05pEovJ6Lz1EK5rNhICo10FLQ36fkmDl7kLC9jVDjN0BlFITkYi2RqnCnKNtFqg11UlgnJSJFnDkZRlCejLtqGwHV5apHIIMHltFhuYthAE4eWGfhS5MWyDB8JcYaVEBifr1aJ2IwEguIzQrW4To85G8uclULchJM6iskwsKzJw6SWkWrWmb+NiuTJRWo7VmZUqdSMnlYxaoqXlSTElUqZCcI1WrheThn1iSZEI2chbTKp8Bwa5amwKD4yesKjEGvyUiNazYviZKlyTHkYJk8q0lNC8GVxDl+GtEjO4yv50dvEFCtlRKR4kQfPXm1KyND5yDKKZLieydHhs5SqrGKIukiPDJOKwE0qA6YtkvPkdDyDS8VquVGM0QyuV5LOlAddROkzdOwsD1xGUPBkZQxRcNRiO1JOKLBoliZJNV+SgWPqKL3c2aQnVSyVpwIZcPhKg4pgcTZNlpmvdjb5Ib4RkzEmPSfDREXhQhwZEnAIXcRHeqTOxKNoDxErF69XKxNRVLCcrTaplfpcxJZQdsUoUk17kGJcpcblpiIOa2RzGS9/FZ0spzz0Emp3MUXO8pB70LiKz5LgDD7rkVWcnEclknqDmoMbZR7ComIGQfDgshgmj9aJCQg7UsnCguCyHLooRKlXoGykdzaoMnTxKr2BVun1OR56A25iA2WcjCKcX8/mmOSQbuQheTRdZKKiRVjO8iKSlJM5JnB9EV+tz9Cqo03+DG5g9GJeRp4eKWkeLstiyGgD7qzOiFYnU5i/KYfSRfFzOEQUT6TncNRYNAfnR0dDtsH562kaZz3txMqEBAPEj7POmTaU6cVe4sQEIiebKOHplQRrUKsz1UqtGkOkh2EDhl4NUZhUQUJCgTDWhBIoVu/MlkB6Y5PVapKR4waVUi/DVYxK3M6qTDojTrE8Vp2AVJFqTlaUzDNLmRktRQbKJJOy+gTWk1ZTBoOySM8vccYRJS/RKpPVTB6fz7dIZaCl5Bw2Sa1iZyQzBMNSNEbRDCN2NsmLWDzKRBv1RcWQw4QeKlkkqxTxPSmDmtKSfGc1LtPjQsZAewQSjC6vqEhOBbMiBsdZlTPmgSOkmzsrKp4UqflymjVolfoccZGJUMlVhIGOImmVEmP4ObSQRWJ5kZLVyii1yVloUskMyYyRlvOcxTKcpk3JOdCjysQWRTlTYgOLm5lItbxELYPM748rWTVUsHw5KzYUwQaiYhGCvbFQoo+TOIxvjSEaHmxSy1dlriiwg4Pi5ZmG7HyOQ0XOCsPybJYPRfpMA1u43DAFDguXm5Zl52cWFi4vgJ2x82nJpem/2BmDLVxvu4kOXOwmrh/fAQemuZNc2w4o+mc74N/+DDjqWS8QkZx6PM1M2YuoHsKHqGIqxUgn4sRU09geFLubFuIas4yxEpwaMkaLeXJmDlfiZm+OhazCGAyjsHpaQ5BVVkprJXVWhDD7WJFSKNNUykgzZq8j8RgZ0smoGBklqGaU8GdlYkVUbTVeh3iVuE9MNbOxHhdgAhrztpK4hWKsFMIwAUHZ14iQSuajqtfE40okVpplHht30bEkDf3Tu5hY0tO+hVlvsXqLxIggESbCOSKqhvJREoIqRMdX0zUg+2rcivnEm5maKkGsOEZAxFSRnsoqiqY0daSghhTEYjFVlI+1GrfgSi3Gs1g0lWQMIpT2Mk4tqaySITPlLUS4uQphpEedGRdSSnM1RVsZgUUgaKEEmIbTgsfgyvgWptaM7EmBWcwgZK/bjWJQlBYX1FTjVTiqFNmbkTdqgcTkYU95wmCsMmUN7rFei0fV4DGxpL3WwsSI7S0yHodioFGliEdTPrE4T9NC6SiyrkUg2E3DKHUYT0TwHMQ+NEmbEWMlyapqgUCk0eAci4ijwjw3IrKSFFRacStOw8raizSCXVQNYnRVJFaFhC2CGEppJTyxKkZbz2iQJyIESOxTgzgWGSKqBGYMvICrqKhaPKZS7C0U2VvFShUGJhgzHMuQhfS2N3sLd5F1uGB9LeEj2o3TFlyFKYWiGA3poyKQmaRjKEqJK81VGivJmElOTTWpqkICDK+qgotpmvQxt6BKAu4TBZUYaTbjsRZBFcGjWzTaerwW1gT51GJUfL23BYccbpu80kwLCJ+NYkqFM4TYHgaqFfvEVlNCLIYQedrXo3hKgDCBhtRsrCKFJEcojsLMdHw9RbeQG0X28dAJ5a0URRHV5EYxgyENB5HrRYipI5R1pI9QjGtwb7MYRzKOTkZbqilwpwhTajBSRcXUiHyQlakV21fiOBRazbSS9NaYSfBlXb23gyyGbkEbCXsBBTJCOrOGJiCAlFVijghpRMjTSgogTKtgYQkBRIu9Gbe3xaeniohRkshKeprraXsxbb8bCesZUZV3DWVfhygHEpZ0o309xDbcXjGVGKrCPWt240oxo9qNV6Go9UrSUwNirPauwjW1yD7GojGLBEQ9Q8iidATccgrirbiIjInBo7QyPEbMaAhP0S66RkQKZOTGKoGDWUBgSiSjtaSngERI5q3apVESHhwZJaTwSrHHRoI2YzwM1qeFjqdopRmnKQQurMSiCEzjYKaRVQC2kFjDIbx1EGyUhxZnNDLPGpKHKKoW59XKcIRxqjBP8y4KZAYhh8noWoKyUMpn6+rxKpm3gLDXtHhDbFmtjL0MiQgUW89wQD0IjxHhIkTV1tMiESkC94gpkdhbRyGrCK8hORurccitpISKgw9bbiUinvwogYP+9suGVoGkS/Cr54knlb/+ZcNvS8eTaSM+7Iw9/mUDx8kczcHye8SI6+GLuEIRmgLraRbA+SEp4m50R1O4WJ0Qd4M6Ak2R1OA0V4p4dTIC2XM4NO2CApQt8FT0LsEhXc24zq8FF5AaD7rRQmAUmsaJe2eX1cMRruQL7QRiN8Tz4BCIxyUIxI0i0LRV9iQtojlSFODh19P95UESM0dO8aEdzZxKBeHgTfi9jEvRlLddNnFCwSoPFlQo9CbMGIdqkSGhkjDzWghYcMStdIGB12A1Ti6IN716JnLieHBUNWCC+7kC8f1IEso9ml1gljDDtx08SJyyPc/BNDmhyJnb4u7iQGfRJFMlQnyOaqMUSb4kzQIyByMDI2HAygAR2IC7Lg8Kls8+gFTwYCiZSvu9s0BMIhiKN+btyBFoKDQFnhrqWhSI+yKJnN7nYniGAK7wULXTBIyqLtrBo5IC3+GCRPDGyzzok1dthtFxMALxwR0k4gmdxMhJafeKQGOVgkmrH4xgrhIGLlFySAs4k8fxJj1FcI3QDU1TqhxoXvgmdzh9FZwk58xGrsoqFwcObeaYCbNtpaKIBG93ZK/8HBfZZgzjeacF17hD3xlKN2Q/hXbwE9sW3oyZIe5qOJLNnDiJbDwAmcHI7xci9B/ALeAvwA/AfwI/Av8F/AT8NzAI3AaGgDvAMHAXGFk4HrVGSfkvYxa3Fbvgts4hVn9xNh6jc289DlCehYssXI6Fi1m4XAsXt3ChxM7C5Vu4AgvX3sJ1sHCnWLiOFq6ThTvVwp1m4RIwB1oSGCcRjM+AHP9vk7lOggjst1La5yTZ7/QrKXF/V0q/LR0f5kW74c2cxyPFnBDtTXKQAPW4o1abnx1BURgG62Z7eDcjBDsbFNsvBGFF0qCsKcgRcZUcjEQgL4wLCzuL02OG8RI8MMrjKB1BOfYY4tomoQCpcUm0Cc5IDzTrNNxLICSowmBfQgIZxx5VkwhsCHpIrgCR5k9RFeIIEGgQQxaF/WnHagFsdy0IjHhB9gpEPYjEIAIxRw6U8eAuDeKPKyNBlEW+nyGEI1IA98oYDCSAI+A4IP2NVz+7wX0VwdaFzFOJWvQy7GEZcMxFmBlNRZwaZHaEQdnxe0i4aApWbca0PRjqsYOpwO0GTEHI5ZpxGD+8wT6Fo5OgYZg8tAlAKM72ScNYuByQwxQueAs82XMTgTbsMJIGTWMwIwzhBN0jUkA74SBIG0YmQI42/TjqT4C+MdxDH7qJQeAERwVMn4chwsM0eJmDQOdOCJ29gZmxk+BQuIZAOEkKaJA8F45O0KD6SAvMHNYJ4QoXmKgj6WAPLuFhhJM9ZACMBrlijiROQmDZO/DBtJ1sfGIRHLIKmc86CGgCLgPFw8R6HAXIDC7ngK9pBWQGWD4BR8H5FNVAenhVAfkhUjPV5mmEfM22HrmQPBXzEUzONtcqioxDHEfMTNmCAG5AkEgGKzbV7IFgGEJE9KAeF86fbwigjq+CwdruFnkY9yZEmRNGUrAJ0mDY8QQkEbjTqcSmwkzO8bgKiEgZhhEYJyC00hZ04HlagARCgYijjcMgKqZxFbiiBtmeMzX8QbM7x2VwZRC4h/cM+B/SC0Y60j2YxiYkGBa899hWVQCJ2H4WrCfpbxZAuuEqAjJgxlyIea5tdnanEQMxSrjbhoN8OSSkns0IgSEuTzwuEghm0BfkINeKIORiV5ydD08VEkd43vDEXLAVOUjiAAd2xhXFK9hiJHGEE/7jhwlPFOduk7StpX326kLjcgO7HC7A4Jybk1nm6RhX8KSeV1Jou15qCXJ1dy3wQu5gMAjZEa42GxIMyqUto1zphj2YV+1FjpfgX/vpoKuvbe+WYLb0QsBHhI+dqxckCNs3e2DK4bGpx7OYMNfvKe1099r5Hua1eQ/2L34/+Lv29mK3/B8bdHxs8ImnJiw2ekg7JV59n2Fep05g/+C56zc9S880Ya7Qu4VrftL7E8/97POJ/gftpY/svY5fwbweXcb+tTuU/8GB2GOLtlWdsPUIk9Zwvfb9G+Y19mfsn+8s/0PfT2YzESETvddOk5qnefX/O+ZV/e/Yv7ZB/BNr0uo/4dC7l0A6dgeDhi52+szCnMxil/ft1shWFOYsL12WvbqgZFVhsSycXLzEl5RNnC4br1v+d6Xjp2tkhZmrlsORbEWODKpyVywvyFn267IJI8vYMv1EYSEbHGgrLyxZpS/7bfGq5WxmTiabCYWFJQUFa33Jn41MxO9vDf1c/nfGcgtWZ/6uuV9U/DODj+P3txZ/UfF3JldnrYRQ/q3FYtawojDvfzT4JKR/x+Qvq/4fOhVi+rfGHhf+nRnoYvlvrfw8439mZjy8f2vob8X/lzOyBWYmCz7OKmHHQ3XNWluoGpZnsqsNtlNZwYosQ6ahzNaLvizTYFhtsvUDLi1esbrQVuofMEcxx0+29ufB/KLSVhcgW4tcHJU63cLk8ImNwsXs9JztFZYXpVQq45UTrxeVykClKk8ZrVTmKSPzxstUql/Vm2yfUX+rVyuZifMnvYzXx9g+VeOf450E2opVtqPIl6C9KiRmVUFJmjopMMV/gTFLk8RmFc5fsXCFKitlkSkvZtXjsoIwfdYqXcFydVJ5zMrVecl+iuKYyNiVWf6lflnJQRNlAcUrslZFs2mLYoKhTp8WGWNrsyozOak4LTqsJDXZr8DWDuy9FLMC+i5U5UOf+dl+YYrlKaondSU5TKpivH5VkF9WiiooJUAXlK1OhDEpV2QmBykWrIxfERepXJGVnKRITdbl56ijbOMtyUkuLc6FMS8vi/3ZVmGaPtu/QJFd9g/G8ut6U2py0EupKQtyczQFpsfzWJWlDsv/Z2NKW1VqTE2J918wMV82LUWXn6aOVqTarldDe3VpWFykzc9B+VnJE9ek+ufD3IMKsv6hjxashrGUpCWbxuearY6GNYou/6XdLP/YorTkBf9wXNkBujLwV+FEvV9Bjjoa5qbLt/WfVZhUnKWBNdT8as1gPYP801JiFWnJEz5OW1VQkKXW5f6zNr83tl+tU2ESm60p+KVP9VmF/5q/oD5oYh5p+rTk0pdS/H+n7nfjyRYfif9oHMbUVfqC1IB/JZ6SSjJTdOX/aCw5yUH6HM38/29+mdBktCJHE6tPLUxSpKWMazUkd0KrZWnJ0YqsgJjxsphVpdAmNj+78KWJeNAUwHGsMWci1m1rWJ6ZHFYyPq+VMeVxK5Ul8xfFhv167GkF2YUL9Fn+geN9zC8LNMWtnL8idzy/pNpS0mPNzH98rky05Z5y21GsLf+oXrIdLvw5KSXaUp2tQpmvfNLJRD6aeEXb3h77cTx/PW5v69nWMurJ9ZGqX5T+fL0tByptMaHUxEHL0PHCLC0c2oYTHzM+CM3P4xl/RdoO1ZDrCm3z1RWk2QrVCU+uV423fJF5fB6VOJ5kVU/y75NXtq1wZSb4LmtVUrGtf9Xj+vK/2Z8f/zgp/8q+ypaaNY9z0Xi3kM0hX0O5+skQbZ1Fj1+aajM9/7HxJ5088Wf23/kj0vaWmWxrlmdzToytSeSv3a1ELqQ+01BUspx9Nluvf3Z8YyMfb1zkxJbmWgDPKX/3h4YcEdIqdX7/B1BLAwQUAAAACAAHPZBdvtsbDZkAAADUAAAAIgAAAHN0b3JlZnJvbnQvbGVhZGVyYm9hcmRzL3VuaXRzLnlhbWwljUEOwjAMBO9+hR+AUBEXlK8gVLnJtopInSpxK/F7TDl6dtarsiLwrtk6HWg9Vw18o4YZDRo961b9alWNOgqijT/lkJKTmOvUowsnNHSjuZY0yrI0LGceeIUoHdI+gZ9rTSij+uqFt7yhZMXVa3kV33nRtKcFFoh5kviGpsClRikO2q593ND8OdQCP5x1xKrpjz0PfB8G+gJQSwMEFAAAAAgABz2QXXTgEU3BAgAADAYAACQAAABzdG9yZWZyb250L3RlbXBsYXRlcy9zdG9yZWZyb250LnlhbWyFVMFy2jAQvfsrNFxyIS7QTA6etpd8RiejEfKCNZEldyVBSIZ/75NMoIZMc4Cx17urt++9VdAd9UruiIPxrhHLqvctWelUT40I0TNt2LtYDew3xiJmvVa2sqRa4rVX3DbifcxOzsRwzJlrS30j1sYpPlRVq6IKFJtKiOATazpXDIr/JIpzkdg0Iud9CxQyklCfvh1R9UKHRvw27TOeN6RiYgoI7EzAgXOhO+Uc2fzVqjVZtNfeph7jaO8wWqR2LgaPbLMjqa0KKF/ORefZvHknW3VAYJGPQkGk14juZZrcM7IyTg7ExmPWGZLFD3G3Wqwe7xfL++Xj3SwnUYjTnF8/b5LCYE2hQYieYpdTo+lJrkFPW8LlFeAzGYcS2SlrQAwokSEqBrLZuevDrKoGM5A1jnLbgQnkazDoOYzn3IuRigtfzyUOMJGGU9KYeNLE9EOKxPMsDgJ4RO17AAuRttChp9YodzzeVgKfa2EIGeAQ4uMNgH+E+h8CaJBbRfk5FDCSittenN9/CoQVg8WMFwJTuKrvoab2yYHKx8+qvSPZ+SjJaaxCGQPiml5hGUa0Y571W4O4lkxbHl1bvk4Oe4LR6tFZEHLNRcmL/62KcP/euNbvTzZc5WSYNd5KeaqKHY7rvG2vBtMp+s0GRq6/L47HaQ29DqSxB7LY+qqwxLJ7ZVB5xVd1rq+K8anMHIhg1odVfjw74d0PoMW8fay+7BXNRWsYJ5UpwTTaUBZsnLsqxmejzyNdbg5JzJh1Eh9vEAmm8QtX3yAtAGvcUJM4WJMq6QJ625OLE+dVuIpeyulluhFGaSIz4rzGJeRThPcyOViq1pSB8BY5URGTAUdednPss4EmWcGxaV52ENwgzPu8Fnm5q8lG68Q7OnGhd81N26mf4JfTstdnQ9YXIeunjwsjletxUS9wxy1q/MGCz1+P9RdQSwECFAMUAAAACAAzbY5dAAAAAAIAAAAAAAAAJQAAAAAAAAAAAAAApIEAAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9fX2luaXRfXy5weVBLAQIUAxQAAAAIADNtjl1Z/LxCMAAAADgAAAAwAAAAAAAAAAAAAACkgUUAAABzdG9yZWZyb250L3NyYy9leGFtcGxlX21sL2V2YWx1YXRvcnMvX19pbml0X18ucHlQSwECFAMUAAAACAAzbY5dJsiMokoBAACDAgAALQAAAAAAAAAAAAAApIHDAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9ldmFsdWF0b3JzL3VuaXRzLnB5UEsBAhQDFAAAAAgAM22OXXhBXyMzAAAAPgAAADQAAAAAAAAAAAAAAKSBWAIAAHN0b3JlZnJvbnQvc3JjL2V4YW1wbGVfbWwvcG9zdHByb2Nlc3NvcnMvX19pbml0X18ucHlQSwECFAMUAAAACAAzbY5d1ZIeFBkBAAAuAgAAMQAAAAAAAAAAAAAApIHdAgAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9wb3N0cHJvY2Vzc29ycy91bml0cy5weVBLAQIUAxQAAAAIAAc9kF1GetpMHwQAANgJAAAUAAAAAAAAAAAAAACkgUUEAABzdG9yZWZyb250L25hdGl2ZS5weVBLAQIUAxQAAAAIAAc9kF2o1FscfwAAAL0AAAAZAAAAAAAAAAAAAACkgZYIAABzdG9yZWZyb250L21scHJvamVjdC55YW1sUEsBAhQDFAAAAAgABz2QXT9VSTSOAAAAxAAAABkAAAAAAAAAAAAAAKSBTAkAAHN0b3JlZnJvbnQvcHlwcm9qZWN0LnRvbWxQSwECFAMUAAAACAAHPZBdEY/EFeEsAAD8aQAAIAAAAAAAAAAAAAAApIERCgAAc3RvcmVmcm9udC9kYXRhL3Nlc3Npb25zLnBhcnF1ZXRQSwECFAMUAAAACAAHPZBdvtsbDZkAAADUAAAAIgAAAAAAAAAAAAAApIEwNwAAc3RvcmVmcm9udC9sZWFkZXJib2FyZHMvdW5pdHMueWFtbFBLAQIUAxQAAAAIAAc9kF104BFNwQIAAAwGAAAkAAAAAAAAAAAAAACkgQk4AABzdG9yZWZyb250L3RlbXBsYXRlcy9zdG9yZWZyb250LnlhbWxQSwUGAAAAAAsACwCNAwAADDsAAAAA</script>
+<script type="application/octet-stream" id="projectData">UEsDBBQAAAAIADNtjl0AAAAAAgAAAAAAAAAlAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9fX2luaXRfXy5weQMAUEsDBBQAAAAIADNtjl1Z/LxCMAAAADgAAAAwAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9ldmFsdWF0b3JzL19faW5pdF9fLnB5SyvKz1XQK83LLClWyMwtyC8qUQgFclyLivKLirm44uMTc3Li4xVsFaKVEOJKsVwAUEsDBBQAAAAIADNtjl0myIyiSgEAAIMCAAAtAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9ldmFsdWF0b3JzL3VuaXRzLnB5VVFLasMwEN37FINWErg+gCGlFNJdSym0m1KMoowTEVlyZ+R+KLl7bdmOY62E5s37qabQQKPN0XqsHGry1h8qZ3dgmzZQhHsdzTGH7Zd2nY6Bcngm3FsTbfCcwwsOqBwID5YjUpZld/O9wHlJis7bWCFRIBYqM04zw2v/tk1P8kKvygz6Q/jZWUKGDfyJYYYiB2GCj/gTi4GMxTkhWwr7zkzINKgajaIE0VjfYxJojzVMZlAyujqH3ZCrnOO1S6byOqCCm9sp42hslLzMC3NEc6pO+MsyMaoLytajRjG5BsvwFDwuPCmotozwNiRMVUjxaJn7P5j99iowMYiFfGyyzyxXGu9jA+IDblYuU4Oq0DuWCwdh7MhP6eTKFRvtNPFm3Wjtgo5ylC4a1F7yybZebx60Y1TqnK9ITOh8HDgofHO/7tBPy9dIlf0DUEsDBBQAAAAIADNtjl14QV8jMwAAAD4AAAA0AAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9wb3N0cHJvY2Vzc29ycy9fX2luaXRfXy5weUsrys9V0CvNyywpVsjMLcgvKlFwrShITS5JTQkFCXJxxccn5uTExyvYKkQroUgpxXIBAFBLAwQUAAAACAAzbY5d1ZIeFBkBAAAuAgAAMQAAAHN0b3JlZnJvbnQvc3JjL2V4YW1wbGVfbWwvcG9zdHByb2Nlc3NvcnMvdW5pdHMucHltUcFKxDAQvecrhp5aWYt4LKx4WD3KXjyHbDpdB9IkzqSyov67aenaFpxTeO/Ne8NLx6GHaHxrBKiPgRMcTDLPbHpUqhvZ3tg38qgdGvbkz9rR6ao9BkmRg0WRwDs4MrZkEwUvO2A8kyRkpdTj9V3H9UJZ4CWiTdjqwVOSolLWGRF4muHXES03IVWjIA/j+0CMAnv4KjJ5MidylD6Ln4nOSDvYmf4wbsBMTEyLHWhN2VjrUtB1O5iydUTWYhw20LlgUt68r+/mtHFGbb2VZs0WWCISGy9d4H7OiEszzbYmG3zCS2qW3uEbXoLHCm4f1tLllCk0h69M61UHcPPfsX/bjGlgv3Yu10YdoWulzt9AZ19O3e0np6pSv1BLAwQUAAAACAAHPZBdAbSbCx4EAAAYCQAAFAAAAHN0b3JlZnJvbnQvbmF0aXZlLnB5jVVLb+M2EL7rVxDsYSnAq3Wc3RwKsIe6QR9IsUaSngxDoMmxzUYiVZJKYhT97x2SkmIn2yK6iJwXZz5+M6SU3kLnrOolkHAA4oN1sHPWBLIVHhptgDzpcCBSNGCUcMR3jQ6eCKOI0g5kIKtjOFhD7PZP3PmKUloUuu2sC8T6ceWPvsC4LelEODR6Swb5CreTeSvkAU+sGxDOaLOvo6HwpG2y77f0FTyKphdBW1O1EJyWfozNCoLfVhvhjnVj0dx6P8tCp8HVXmK1WeCsrEUvZ0X5P0d1ukuQVIiG3jqBYE2HrRoRwnt8wQfdJtfKPySTMcSN3WtUylvYO/AeK3pPvM76gFco0eMknfsDhjjYRr0rhIO3ETJ6S2t8ECb82nZ9AJfBOtt8NfCLDddGWjWKboWDpQiwtwjzgPgdRkH+qLvIJBdxLr6LgeJRiXmiBYJZRBKRGCtJW2HEHhR5su4BHJJHPuDeV4WzNhCe6MOsr8A8amTtmv5+U69uv/52vbynm7JA1lWRcJU2Hlxg8xky3LHk/IlQ7yQthwuHZ9F2DdRtMzLqBIs/jA7XzqHkjfG34b9+7rAOUNHRF4W0Zqf3mC86/CQCdlZYJlEG2dveSeCovEurLI1f7zQfs1Xo+MlnYsSy3F89BDqbbAMyi6PVkfzAyYfFfHH1cX7x8eLqw2BT5t8DHPmaakU3eb8DEXokCwoftcd06YxQeRDGQDPaYP4BngOa9LGgUdyILTQx7Zu4YAp2GtWYHqfo8YiIg8JoKhw74FSbQIcc0hBJ9cYFw749WMUpNgbUce5Er7SRtkkl4R4vRavU5zUy0mGpU4mfY9yyiABljBsrVK0y0CyDPyNj08YIGNLzRVkEJ7RBn2hbpU1xYjYqtiLIA/g1PdHRTREBn3xxXXQOa2Q4KFkKVSHUvpyRKDjxPBUn35fKTlUxYt5jq+CgxWbNxa2Gts0sQe5tG2gjmD+mSbdsBFJkp2WKyJCfeCWPCGWU84vhBs5anq8nEmGYpW361vzsbN+xiRObGVkPbc+whWJzHzltQWlhEP1X7c3KTTn7r5iTPH7r11SbFK8mD4tNiSzqzYOxT+nM8zHDWm2QL70J/AqVZ2MJ83mJPmQ2SKZxzN+OX7bkF9V8sH+Z+TzNejYieTYA+HqavEz2we52fF5dYozzkcBSH9VdfIQQML7AYzbp8dEh3/J9ZFAEG0Dxz4uyQg3LNMDeiMpEcJ6Wr8mN8hNBWUwT7ZxB16M438nwfPL1y7jDIt88oGeP5/hwDmh62LdgQhwmJ/daIn/TWORkymScssCwsOkpmqUpVg6dlL3i86S0DGns7TQ0ymODy/X6cn652GwqJJVR7Es5ev1t8Cn5nmTxkOWXkuyw+qjBJyDKCPb9EH+ou9IBWqz4n7L4F1BLAwQUAAAACAAHPZBdqNRbHH8AAAC9AAAAGQAAAHN0b3JlZnJvbnQvbWxwcm9qZWN0LnlhbWw9jVEOgzAMQ/97ipwAtN9eBpXWbIy0qdKw7fgrDO3Psp/tqvJEtKmEDE/NRLGoFHOGXDkYmqe/HF2UXKWgWPOOqIa4hXvv4RM6gimzqyrLyjhzlhj4EERzR1GS/3mn9RbdoH3/5hRt52tT5bUmqKe0xy3N5409PA2Zx4sbrugLUEsDBBQAAAAIAAc9kF0/VUk0jgAAAMQAAAAZAAAAc3RvcmVmcm9udC9weXByb2plY3QudG9tbEWOQQ7CIBBF93OKhj2k6MJVe5GmC0onMgpTBGrs7aXW6Pa/l7w/TCv5WeYtFwwjJHyslDA3XTMIZ4p1nvjad1qdLmKEQ56MvSPP1fkr6oMEwBDTckNbRmATcHfwZUL0KIMX8MSUaeF91qpVrfgVZdyKO0jfnZXWAmaMNYNs6XsoGOuIUXo0iWtUeprqqzdQSwMEFAAAAAgABz2QXRGPxBXhLAAA/GkAACAAAABzdG9yZWZyb250L2RhdGEvc2Vzc2lvbnMucGFycXVldO2cfVwT17rvVyYTEhB0EpPwIrVDHAhYasP7i9ROwkACRQ2Rd1F5E9AihjAkgKiBUovU2hAREaml1lprrUVERKSWWmuttRYR39m9bk9Pj7unpwcRUZHtvU9Ad9vd7n0++3Pv/avkwzeZWWvNetZ61vN71kw+Ua1S5yfBJeb3uZKBfk6cxBIkQSKEevo5CDlxEMdJgDCAC+AAD7AD+IAAsAccgCmAI+AETAWmAQQgBETAdEAMSAAp4Ay4AK6AGzADcAeeAmYCTwMk4AHIgFkABXgCXoAc8AZ8gNnAM4Av8CwwB3gOUAB+gD8QAAQCQUAwEAKEAmFAODAXiACeB+YBLwA0oARUQCTAAFFANKAGNEAMEAu8CMQB84EFwEJAC8QDOmARkAAkAklAMpACpAJpwGIgHVgCLAWWARlAJpAFZAM5wHIgF8gD8oEVwErgJaAAWAUUAqsBPVAEGIBigAVKACNgAkqBMqAcWANUAGuBdcB6wAxUAlXAy0A18AqwAXgVqAE2ArXAa8Am4HVgM/AGYAHqACuwBagHtgINwDagEdgONAE7gGbgTWAn8BbQArwN7ALeAXYD7wJ7gPeAvcD7wD7gA2A/8CFwAPgIaAUOAm3AIaAdOAx0AEeATuAo0AUcA7qBj4HjwCdAD/ApcAL4DDgJfA6cAr4ATgNfAmeAr4CzwNfAOeAboBc4D/QBF4B+4CJwCbgMXAGuAteA68AA8CfgW+B/ATeAPwM3gX8DvgP+Hfge+A/gFvAX4AfgP4Efgf8CfgL+GxgEbgNDwB1gGLgLjAD3gPvAA2AUeAiMAX8FHgH/20lw+wHiuHEm5T8p/0n5/wHlP/P2NND/g2mT+nea1P+k/v94+v+LM+j/tvOk/p0m9T+p/z+e/v/8NOj/L09P6t9pUv+T+v/j6f+qHPT/Z/mk/p0m9T+p/z+e/s8/B/q/+tyk/p0m9T+p/z+e/r8MAf2fD5nUv9Ok/if1/8fT/6cvgP6/fGFS/06T+p/U/x9P/0fVoP9P1ZP6d5rU/6T+/3D6R8jt4MLJ3/85TSaAyQTwR00A7ydPJgCnyQQwmQD+kAlg5tvL4Ang/WWT+nea1P+k/v94+t+eh3OcpMKMyQTg9KsEEBHthMZf6sefEiQZWSgxa31t/3yKkNhJ7NxdBE8qXQTo8UuKvH+nVCiEt4fy4dHpXDiwBHEc1yMCYQqEa5GdHgksyKEVOfaiqYOIIDgiBUes5Uj1HBcLx62V497LmTnIIQlMpsAoLealx7wt2OxWzLcXmzOIKQiuv4IbqOUG67mhFm54KzeilztvkEsTuEqBM1o8Wo9rLHhsKx7Xiy8YxLUET6fgJWh5SXpeioWX1spL7+UtHeRlEHZZCrscrV2u3i7fYrey1a6g165w0E5P8A0KPqvlG/X8Ugu/vJVf0ctfN8g3E4IqhaBaK9igF9RYBLWtgk29gs2DAgthb1XY12vtG/T2jRb7plb75l77nYP2LYTDLoXDbq3DHr3DXovDvlaH/b0OBwYdWokpbYop7dopHfopnZYpXa1TununHB+c0kM4nlA4ntQ6ntI7nrY4nml1PNvreG7QsZdw6lM49WudLumdrlicrrU6DfQ6fTvodIOYelMx9Tvt1O/1U29Zpv7QOvXH3qk/DU4dJKYNKaYNa6eN6Kfdt0wbbZ021jvt0eA0JCQwPwKPJ+yKCEEd4XCQcDxPTL1NEEKhyE8ojhdKi4QudUK3g0L388KZt4WkUCTzE1HxIq8ikXedaPZBke950ZzbIoVwur/f9MD46cFF00PrpocfnB5xfvq829NpoVjlJ2bixdFFYk2dOPagOO68eMFtsVYo0flJEuIlSUWSlDpJ2kFJ+nnJ0tuSDKE0y0+aEy/NLZLm10lXHpQWnJcW3pbqhc4GP2c23tlY5Fxa51x+0LnivPO6285moUuVn0t1vMuGIpeaOpfagy6bzrtsvu1iEbpa/Vzr410bilwb61ybDro2n3fdedu1Rei2y89td7zbniK3vXVu+w667T/vduC2W6twRpvfjPb4GR1FMzrrZnQdnNF9fsbx2zN6hO4n/NxPxrufKnI/Xed+5qD72fPu52679wqf6vN7qj/+qUtFT12pe+rawacGzj/17e2nbghn3vSb+V38zO+LZt6qm/nDwZk/np/50+2Zg8Knh/yeHo5/eqTo6fX3654ePfj02PmnH91+GolIzJ/EdaSdgRRYSYc20rGPnDpEEiIPkb+HWOchNXi4WD3c2jzc+zxmDnmQIpnMX0bpZF4GmbdVNrtN5tsnmzMkU4hm+fvPCtTNCjbMCrXOCm+bFdE3a97QLFpEqfwpRkdFGyiNlYpto+L6qAVDlFbkqfP3TNB5Jhk8U6yeaW2e6X2eS4c8M0ReWf5eOTqvXINXvtVrZZtXQZ9X4ZCXXiQ3+MtZndxokJda5eVt8oo++bohuVnkXeXvXa3z3mDwrrF617Z5b+rz3jzkbRH5WP196nU+DQafRqtPU5tPc5/PziGfFtHsXf6zd+tm7zHM3mudva9t9v6+2QeGZreKnmnzf6Zd90yH4ZlO6zNdbc909z1zfOiZHpHvCX/fkzrfUwbf01bfM22+Z/t8zw359oqe7fN/tl/37CXDs1esz15re3ag79lvh569IZpz03/Od7o53xvm3LLO+aFtzo99c34amjMoem7I/7lh3XMjhufuW58bbXturO+5R0PPoekKLECBL1LYFSsEWxQOhxSOFxRT7yiI6X6iAD/xIj9psZ/LFj+3Q37uF/xm3vEjp/vLAvypRf5exf7eW/xnH/L3veA/546/YnqAf0BA4KKA4OKA0C0B4YcCIi4EzLsTQE8PVAUEMosCo4sDNVsCYw8Fxl0IXHAnUDs9SBcQlLAoKKk4KGVLUNqhoPQLQUvvBGVMD84KCM5ZFJxbHJy/JXjloeCCC8GFd4L100MMASHsohBjcUjplpDyQyEVF0LW3QkxTw+tCgitXhS6oTi0Zkto7aHQTRdCN98JtUwPswaE1S8KaygOa9wS1nQorPlC2M47YS3Tw3cFhO9eFL6nOHzvlvB9h8L3Xwg/cCe8dfrctoC57YvmdhTP7dwyt+vQ3O4Lc4/fmdszPeJEQMTJRRGniiNOb4k4cyji7IWIc3cieqc/3xfwfP+i5y8VP39ly/PXDj0/cOH5b+88f2P6vJsB875bNO/74nm3tsz74dC8Hy/M++nOvPWD018YCnhheNELI8Uv3N/ywuihF8YuvPDozgtITGOBNJ5A27G0oJ52aKcd++mpwzQhVooCleIEpZRVutQr3dqV7v3KmcNKUqySBaqoBJUXq/KuV81uV/n2q+YMqxTiSP/AyMCEyGA2MrQ+Mrw9MqI/ct5wJC1mVIEMk8BEs4ymnoltZ+L6mQXDjFYcpQuMSkiISmKjUuqj0tqj0vujlg5HZYijswKjcxKic9no/Prole3RBf3RhcPRerHaEKhmE9RGVl1ary5vV1f0q9cNq81iTVWgpjpBs4HV1NRrats1m/o1m4c1FnGMNTCmPiGmgY1prI9pao9p7o/ZORzTIo7dFRi7OyF2Dxu7tz52X3vs/v7YA8OxreIX2wJfbE94sYN9sbP+xa72F7v7Xzw+/GKPOO5EYNzJhLhTbNzp+rgz7XFn++PODcf1iuf3Bc7vT5h/iZ1/pX7+tfb5A/3zvx2ef0O84Gbggu8SFnzPLrhVv+CH9gU/9i/4aXjBoHjhUODC4YSFI+zC+/ULR9sXjvUvfDS8EEm0WJAWT9TalWgFW7UOh7WOF7VT72oJSbwoKF6cGC8tiXfZGu92ON79YvzMu/GkRCcL0lGJOq8SnfdW3ezDOt+Lujl3dQrJIv+gRYGJi4JLFoVuXRR+eFHExUXz7i6iJQmqoAQmMSG6JEGzNSH2cELcxYQFdxO0kkRdUGJCYmJSSWLK1sS0w4npFxOX3k3MkCRlBSXlJCblliTlb01aeTip4GJS4d0kvSTZEJTMJiYbS5JLtyaXH06uuJi87m6yWZJSFZRSnZiyoSSlZmtK7eGUTRdTNt9NsUhSrUGp9YmpDSWpjVtTmw6nNl9M3Xk3tUWStisobXdi2p6StL1b0/YdTtt/Me3A3bRWyeK2oMXtiYs7ShZ3bl3cdXhx98XFx+8u7pGknwhKP5mYfqok/fTW9DOH089eTD93N71XsqQvaEl/4pJLJUuubF1y7fCSgYtLvr275IZk6c2gpd8lLv2+ZOn6W1uX/nB46Y8Xl/50d+mgZNlQ0LLhxGUjJcvub102enjZ2MVlj+4uQ9IMLDgDT8qwM2YIGjIcOjIcL2VMHckgpJmi4ExxUqbUmOnSkOnWkel+KXPmSCYpzZIFZ1FJWV7GLO+GrNkdWb6XsuaMZCmk2f7B2YFJ2cHG7NCG7PCO7IhL2fNGsmlpjio4h0nKiTbmaBpyYjty4i7lLBjJ0UqX64KXJyQtTzIuT2lYntaxPP3S8qUjyzOkuVnBuTlJubnG3PyG3JUduQWXcgtHcvXSPENwHpuUZzTmlTbklXfkVVzKWzeSZ5bmVwXnVyflbzDm1zTk13bkb7qUv3kk3yJdYQ1eUZ+0osG4orFhRVPHiuZLK3aOrGiRrtwVvHJ30so9xpV7G1bu61i5/9LKAyMrW6UvtQW/1J70Uofxpc6Gl7o6Xuq+9NLxkZd6pAUnggtOJhWcMhacbig401Fw9lLBuZGCXumqvuBV/UmrLhlXXWlYda1j1cClVd+OrLohLbwZXPhdUuH3xsJbDYU/dBT+eKnwp5HCQenqoeDVw0mrR4yr7zesHu1YPXZp9aOR1chZj4Xo8WS9nUkv2KZ3OKJ3vKyfek9POBeJQorEyUVSU5HLtiK3I0Xul4tm3isinQ2yEAOVbPAyGby3GWYfMfheNsy5Z1A4F/uHFAcmFwebikO3FYcfKY64XDzvXjHtzKpCWCaZjTaxmm1s7BE27jK74B6rdS7RhZQkJJckmUpStpWkHSlJv1yy9F5JhrMxK8SYk2zMNRnztxlXHjEWXDYW3jPqnU2GEBObbDKaTKXbTOVHTBWXTevumczOpVUhpdXJpRtMpTXbSmuPlG66XLr5XqnFucwaUlafXNZgKmvcVtZ0pKz5ctnOe2UtzuW7Qsp3J5fvMZXv3Va+70j5/svlB+6VtzqvaQtZ0568psO0pnPbmq4ja7ovrzl+b02Pc8WJkIqTyRWnTBWnt1WcOVJx9nLFuXsVvc5r+0LW9ievvWRae2Xb2mtH1g5cXvvtvbXrbzivuxmy7rvkdd+b1t3atu6HI+t+vLzup3vrBp3XD4WsH05eP2Jaf3/b+tEj68cur390bz1yMWOhZjzFbFdqFjSaHTrNjlfMU++bCZdKUWilOKVSWlrp0ljp1lnpfqVy5v1K0qVKFlpFpVR5lVZ5N1bN7qzyvVI1536VwuVl/9CXA1NeDi59ObTx5fDOlyOuvDzv/su0S7UqtJpJqY4urdY0Vsd2VsddqV5wv1rr8oou9JWElFeSSl9JaXwlrfOV9CuvLL3/SobLhqzQDTkpG3JLN+Q3bljZuaHgyobC+xv0Lq8aQl9lU141lr5a2vhqeeerFVdeXXf/VbNLTVVoTXVKzYbSmprGmtrOmk1Xajbfr7G4bLSGbqxP2dhQurGxcWNT58bmKxt33t/Y4lK7K7R2d0rtntLavY21+zpr91+pPXC/ttXltbbQ19pTXusofa2z8bWuzte6r7x2/P5rPS6bToRuOpmy6VTpptONm850bjp7ZdO5+5t6XV7vC329P+X1S6WvX2l8/Vrn6wNXXv/2/us3XDbfDN38Xcrm70s332rc/EPn5h+vbP7p/uZBlzeGQt8YTnljpPSN+41vjHa+MXbljUf330CuFizMgqda7Mosgu0Wh6MWx6uWqQ8shGudKKxOnFonLatz2V7ndrTO/WrdzAd1pKtVFmalUq1eZVbv7dbZR62+V61zHlgVrlv8w7YEpm4JLtsSun1L+NEtEVe3zHuwhXatV4XVM6n10WX1mu31sUfr467WL3hQr3XdqgvbmpC6Nalsa8r2rWlHt6Zf3br0wdYM14assIac1Ibcsob87Q0rjzYUXG0ofNCgd91mCNvGpm4zlm0r3b6t/Oi2iqvb1j3YZnZtrAprrE5t3FDWWLO9sfZo46arjZsfNFpct1vDttenbm8o2964fXvT0e3NV7fvfLC9xbVpV1jT7tSmPWVNe7c37TvatP9q04EHTa2uO9rCdrSn7ugo29G5fUfX0R3dV3ccf7Cjx7X5RFjzydTmU2XNp7c3nznafPZq87kHzb2ub/aFvdmf+ualsjfXX9n+5rWjbw5cffPbB2/ecN15M2znd6k7vy/beWv7zh+O7vzx6s6fHuwcdH1rKOyt4dS3Rsreur/9rdGjb41dfevRg7eQWwsW3oKntdiVtwiaWhy6WhyvtUwdbSHc3haFvy1Oe1ta/rZL09tuXW+7X3t75ujbpNsuWfguKm2XV/ku76Zds7t2+V7bNWd0l8LtHf/wdwLT3gkufye06Z3wrncirr0zb/Qd2m23Knw3k7Y7uny3pml3bNfuuGu7F4zu1rq9qwt/NyHt3aTyd1Oa3k3rejf92rtLR9/NcNuTFb4nJ21Pbvme/KY9K7v2FFzbUzi6R+/2niH8PTbtPWP5e6VN75V3vVdx7b11o++Z3fZWhe+tTtu7oXxvTdPe2q69m67t3Ty61+L2vjX8/fq09xvK329ser+p6/3ma+/vHH2/xW3frvB9u9P27Snft7dp376uffuv7Tswuq/V7YO28A/a0z7oKP+gs+mDrq4Puq99cHz0gx63/SfC959M23+qfP/ppv1nuvafvbb/3Oj+XrcP+8I/7E/78FL5h1eaPrzW9eHAtQ+/Hf3whtuBm+EHvks78H35gVtNB37oOvDjtQM/jR4YdPtoKPyj4bSPRso/ut/00WjXR2PXPno0+hGa0YrNbcUXt9qtaRXsaHU41up4vXXqw1ZixkHR3IPixQelaw667Djoduyg+/WDMx8eJGe0yea2UYvbvNa0ee9om32szfd625yHbYoZh/znHgpcfCh4zaHQHYfCjx2KuH5o3sND9Ix21dx2ZnF79Jp2zY722GPtcdfbFzxs1844rJt7OGHx4aQ1h1N2HE47djj9+uGlDw9nzOjImtuRs7gjd01H/o6Olcc6Cq53FD7s0M84Yph7hF18xLjmSOmOI+XHjlRcP7Lu4RHzjM6quZ3Vizs3rOms2dFZe6xz0/XOzQ87LTOOWucerV98tGHN0cYdR5uOHW2+fnTnw6MtM7p2ze3avbhrz5quvTu69h3r2n+968DDrtYZx9rmHmtffKxjzbHOHce6jh3rvn7s+MNjPTO6T8ztPrm4+9Sa7tM7us8c6z57vfvcw+5lvTM+7pv7cf/ijy+t+fjKjo+vHft44PrH3z78+MaM4zfnHv9u8fHv1xy/teP4D8eO/3j9+E8Pjw/O+GRo7ifDiz8ZWfPJ/R2fjB77ZOz6J48efoLce7CIHjy9x66iR9Dc49Dd4zjQM3Wsh3D/VBTxqTj9U2nFpy7Nn7p1f+o+8OnMsU9J9xOyiBNU+gmvihPezSdmd5/wHTgxZ+yEwv0z/4jPAtM/C674LLT5s/DuzyIGPps39hntflIVcZJJPxldcVLTfDK2+2TcwMkFYye17p/rIj5PSP88qeLzlObP07o/Tx/4fOnY5xnup7IiTuWkn8qtOJXffGpl96mCgVOFY6f07l8YIr5g078wVnxR2vxFefcXFQNfrBv7wux+uiridHX66Q0Vp2uaT9d2n940cHrz2GmL+5fWiC/r079sqPiysfnLpu4vmwe+3Dn2ZYv7mV0RZ3ann9lTcWZv85l93Wf2D5w5MHam1f2rtoiv2tO/6qj4qrP5q67ur7oHvjo+9lWP+9kTEWdPpp89VXH2dPPZM91nzw6cPTd2ttf9676Ir/vTv75U8fWV5q+vdX89MPD1t2Nf33A/dzPi3Hfp576vOHer+dwP3ed+HDj309i5QfdvhiK+GU7/ZqTim/vN34x2fzM28M2jsW/QU73Y8734kl67tb2CN3sdPu51/FPv1L/2Ek+dFz1/XrzkvHTteZc3z7t9fN79T+dn/vU8+VSf7Pk+akmf19o+7zf7Zn/c5/unvjl/7VM8dcH/+QuBSy4Er70Q+uaF8I8vRPzpwry/XqCf6lc9388s6Y9e2y/BJT0ciSFO4jL+3y9lIMTj4ATN4+O2L03xwRfsCeTuRCA08a2pkIMEcCab+I6U8qInvkqkaAmSDMoku9x+9U3kRKUX/bfvHM3SvZj37xSPfxXZKXTXYghxH83kPMLRP/pzxYeX20k5+HrCH2M4OnE0m8HgRUiFO/OV+kAT3wvH1XxnvYqSqQ1UiZKVqDnODMvF+XLMyxljDXy5PpoTybAJqihGLFLKicQ8rsGEqHiZUchIaINMxZfnUGy83EufgTvr1RJSSOkpxGImxiOKxukiRimhKbWBw9Oo1bRCzaNUfD2lFfMz+AxjUAuVGIdF0UiXLDKpCRPNj2eoTMyDo/ZQ8GicSmBV8XaBKpOJZNXFItyIsEqClYnzeB6qZMykZ3meBn5UgFhNZcnZougSViVUctTJcoMxWh/IGJDcpMRplYxZLzLZMXq2SM7QrMmoZwg9l+J7JSkpldAgN4nUplxGLaFYXYkUETK5M+bJKPQsKTbOilZ6JHDFgTEmwsQpgh4YtcFHSSp9VCpjsthIaRmKMkRz9GqVmDQU2anrKT7f2YRjZWp1Peaj41PqDBPNeIhwgyhbptarxGKVip0lkyOZUpeHi734JkOwKYGhPIpziuz4Wn4812TEiURGQcpFYj0Gt9w0n6XzyEpJkVxPcZFRbUeJnZ2VakzuxVMmI8RQDM/AqAweMpZh2SgToVcbxQZxoDYqis9ouTLawDLr1WSyIa+Oz8qJhFmi3GSKx5hwPUedI8fkpiQDaypSmjzkPEMuX8TXq8qiPPhqJgtTmzyinTmkSi8novPUQrms2EgKjXQUtDfp+SYOXuQsL2NUOM3QGUUhORiLZGqcKco20WqDXVSWCclIkWcORlGUJ6Mu2obAdXlqkcggweW0WG5i2EATh5YZ+FLkxbIMHwlxhpUQGJ+vVonYjASC4jNCtbhOjzkby5yVQtyEkzqKyTCwrMnDpJaRataZv42K5MlFajtWZlSp1IyeVjFqipeVJMSVSpkJwjVauF5OGfWJJkQjZyFtMqnwHBrlqbAoPjJ6wqMQa/JSI1rNi+JkqXJMeRgmTyrSU0LwZXEOX4a0SM7jK/nR28QUK2VEpHiRB89ebUrI0PnIMopkuJ7J0eGzlKqsYoi6SI8Mk4rATSoDpi2S8+R0PINLxWq5UYzRDK5Xks6UB11E6TN07CwPXEZQ8GRlDFFw1GI7Uk4osGiWJkk1X5KBY+oovdzZpCdVLJWnAhlw+EqDimBxNk2Wma92NvkhvhGTMSY9J8NEReFCHBkScAhdxEd6pM7Eo2gPESsXr1crE1FUsJytNqmV+lzEllB2xShSTXuQYlylxuWmIg5rZHMZL38VnSynPPQSancxRc7ykHvQuIrPkuAMPuuRVZycRyWSeoOagxtlHsKiYgZB8OCyGCaP1okJCDtSycKC4LIcuihEqVegbKR3NqgydPEqvYFW6fU5HnoDbmIDZZyMIpxfz+aY5JBu5CF5NF1koqJFWM7yIpKUkzkmcH0RX63P0KqjTf4MbmD0Yl5Gnh4paR4uy2LIaAPurM6IVidTmL8ph9JF8XM4RBRPpOdw1Fg0B+dHR0O2wfnraRpnPe3EyoQEA8SPs86ZNpTpxV7ixAQiJ5so4emVBGtQqzPVSq0aQ6SHYQOGXg1RmFRBQkKBMNaEEihW78yWQHpjk9VqkpHjBpVSL8NVjErczqpMOiNOsTxWnYBUkWpOVpTMM0uZGS1FBsokk7L6BNaTVlMGg7JIzy9xxhElL9Eqk9VMHp/Pt0hloKXkHDZJrWJnJDMEw1I0RtEMI3Y2yYtYPMpEG/VFxZDDhB4qWSSrFPE9KYOa0pJ8ZzUu0+NCxkB7BBKMLq+oSE4FsyIGx1mVM+aBI6SbOysqnhSp+XKaNWiV+hxxkYlQyVWEgY4iaZUSY/g5tJBFYnmRktXKKLXJWWhSyQzJjJGW85zFMpymTck50KPKxBZFOVNiA4ubmUi1vEQtg8zvjytZNVSwfDkrNhTBBqJiEYK9sVCij5M4jG+NIRoebFLLV2WuKLCDg+LlmYbsfI5DRc4Kw/Jslg9F+kwDW7jcMAUOC5eblmXnZxYWLi+AnbHzacml6b/YGYMtXG+7iQ5c7CauH98BB6a5k1zbDij6Zzvg3/4MOOpZLxCRnHo8zUzZi6gewoeoYirFSCfixFTT2B4Uu5sW4hqzjLESnBoyRot5cmYOV+Jmb46FrMIYDKOwelpDkFVWSmsldVaEMPtYkVIo01TKSDNmryPxGBnSyagYGSWoZpTwZ2ViRVRtNV6HeJW4T0w1s7EeF2ACGvO2kriFYqwUwjABQdnXiJBK5qOq18TjSiRWmmUeG3fRsSQN/dO7mFjS076FWW+xeovEiCARJsI5IqqG8lESgipEx1fTNSD7atyK+cSbmZoqQaw4RkDEVJGeyiqKpjR1pKCGFMRiMVWUj7Uat+BKLcazWDSVZAwilPYyTi2prJIhM+UtRLi5CmGkR50ZF1JKczVFWxmBRSBooQSYhtOCx+DK+Bam1ozsSYFZzCBkr9uNYlCUFhfUVONVOKoU2ZuRN2qBxORhT3nCYKwyZQ3usV6LR9XgMbGkvdbCxIjtLTIeh2KgUaWIR1M+sThP00LpKLKuRSDYTcModRhPRPAcxD40SZsRYyXJqmqBQKTR4ByLiKPCPDcispIUVFpxK07DytqLNIJdVA1idFUkVoWELYIYSmklPLEqRlvPaJAnIgRI7FODOBYZIqoEZgy8gKuoqFo8plLsLRTZW8VKFQYmGDMcy5CF9LY3ewt3kXW4YH0t4SPajdMWXIUphaIYDemjIpCZpGMoSokrzVUaK8mYSU5NNamqQgIMr6qCi2ma9DG3oEoC7hMFlRhpNuOxFkEVwaNbNNp6vBbWBPnUYlR8vbcFhxxum7zSTAsIn41iSoUzhNgeBqoV+8RWU0IshhB52tejeEqAMIGG1GysIoUkRyiOwsx0fD1Ft5AbRfbx0AnlrRRFEdXkRjGDIQ0HketFiKkjlHWkj1CMa3BvsxhHMo5ORluqKXCnCFNqMFJFxdSIfJCVqRXbV+I4FFrNtJL01phJ8GVdvbeDLIZuQRsJewEFMkI6s4YmIICUVWKOCGlEyNNKCiBMq2BhCQFEi70Zt7fFp6eKiFGSyEp6mutpezFtvxsJ6xlRlXcNZV+HKAcSlnSjfT3ENtxeMZUYqsI9a3bjSjGj2o1Xoaj1StJTA2Ks9q7CNbXIPsaiMYsERD1DyKJ0BNxyCuKtuIiMicGjtDI8RsxoCE/RLrpGRApk5MYqgYNZQGBKJKO1pKeAREjmrdqlURIeHBklpPBKscdGgjZjPAzWp4WOp2ilGacpBC6sxKIITONgppFVALaQWMMhvHUQbJSHFmc0Ms8akocoqhbn1cpwhHGqME/zLgpkBiGHyehagrJQymfr6vEqmbeAsNe0eENsWa2MvQyJCBRbz3BAPQiPEeEiRNXW0yIRKQL3iCmR2FtHIasIryE5G6txyK2khIqDD1tuJSKe/CiBg/72y4ZWgaRL8KvniSeVv/5lw29Lx5NpIz7sjD3+ZQPHyRzNwfJ7xIjr4Yu4QhGaAutpFsD5ISnibnRHU7hYnRB3gzoCTZHU4DRXinh1MgLZczg07YIClC3wVPQuwSFdzbjOrwUXkBoPutFCYBSaxol7Z5fVwxGu5AvtBGI3xPPgEIjHJQjEjSLQtFX2JC2iOVIU4OHX0/3lQRIzR07xoR3NnEoF4eBN+L2MS9GUt102cULBKg8WVCj0JswYh2qRIaGSMPNaCFhwxK10gYHXYDVOLog3vXomcuJ4cFQ1YIL7uQLx/UgSyj2aXWCWMMO3HTxInLI9z8E0OaHImdvi7uJAZ9EkUyVCfI5qoxRJviTNAjIHIwMjYcDKABHYgLsuDwqWzz6AVPBgKJlK+72zQEwiGIo35u3IEWgoNAWeGupaFIj7Iomc3udieIYArvBQtdMEjKou2sGjkgLf4YJE8MbLPOiTV22G0XEwAvHBHSTiCZ3EyElp94pAY5WCSasfjGCuEgYuUXJICziTx/EmPUVwjdANTVOqHGhe+CZ3OH0VnCTnzEauyioXBw5t5pgJs22loogEb3dkr/wcF9lmDON5pwXXuEPfGUo3ZD+FdvAT2xbejJkh7mo4ks2cOIlsPACZwcjvFyL0H8At4C/AD8B/Aj8C/wX8BPw3MAjcBoaAO8AwcBcYWTgetUZJ+S9jFrcVu+C2ziFWf3E2HqNzbz0OUJ6FiyxcjoWLWbhcCxe3cKHEzsLlW7gCC9fewnWwcKdYuI4WrpOFO9XCnWbhEjAHWhIYJxGMz4Ac/2+TuU6CCOy3UtrnJNnv9CspcX9XSr8tHR/mRbvhzZzHI8WcEO1NcpAA9bijVpufHUFRGAbrZnt4NyMEOxsU2y8EYUXSoKwpyBFxlRyMRCAvjAsLO4vTY4bxEjwwyuMoHUE59hji2iahAKlxSbQJzkgPNOs03EsgJKjCYF9CAhnHHlWTCGwIekiuAJHmT1EV4ggQaBBDFoX9acdqAWx3LQiMeEH2CkQ9iMQgAjFHDpTx4C4N4o8rI0GURb6fIYQjUgD3yhgMJIAj4Dgg/Y1XP7vBfRXB1oXMU4la9DLsYRlwzEWYGU1FnBpkdoRB2fF7SLhoClZtxrQ9GOqxg6nA7QZMQcjlmnEYP7zBPoWjk6BhmDy0CUAozvZJw1i4HJDDFC54CzzZcxOBNuwwkgZNYzAjDOEE3SNSQDvhIEgbRiZAjjb9OOpPgL4x3EMfuolB4ARHBUyfhyHCwzR4mYNA504Inb2BmbGT4FC4hkA4SQpokDwXjk7QoPpIC8wc1gnhCheYqCPpYA8u4WGEkz1kAIwGuWKOJE5CYNk78MG0nWx8YhEcsgqZzzoIaAIuA8XDxHocBcgMLueAr2kFZAZYPgFHwfkU1UB6eFUB+SFSM9XmaYR8zbYeuZA8FfMRTM421yqKjEMcR8xM2YIAbkCQSAYrNtXsgWAYQkT0oB4Xzp9vCKCOr4LB2u4WeRj3JkSZE0ZSsAnSYNjxBCQRuNOpxKbCTM7xuAqISBmGERgnILTSFnTgeVqABEKBiKONwyAqpnEVuKIG2Z4zNfxBszvHZXBlELiH9wz4H9ILRjrSPZjGJiQYFrz32FZVAInYfhasJ+lvFkC64SoCMmDGXIh5rm12dqcRAzFKuNuGg3w5JKSezQiBIS5PPC4SCGbQF+Qg14og5GJXnJ0PTxUSR3je8MRcsBU5SOIAB3bGFcUr2GIkcYQT/uOHCU8U526TtK2lffbqQuNyA7scLsDgnJuTWebpGFfwpJ5XUmi7XmoJcnV3LfBC7mAwCNkRrjYbEgzKpS2jXOmGPZhX7UWOl+Bf++mgq69t75ZgtvRCwEeEj52rFyQI2zd7YMrhsanHs5gw1+8p7XT32vke5rV5D/Yvfj/4u/b2Yrf8Hxt0fGzwiacmLDZ6SDslXn2fYV6nTmD/4LnrNz1LzzRhrtC7hWt+0vsTz/3s84n+B+2lj+y9jl/BvB5dxv61O5T/wYHYY4u2VZ2w9QiT1nC99v0b5jX2Z+yf7yz/Q99PZjMRIRO9106Tmqd59f875lX979i/tkH8E2vS6j/h0LuXQDp2B4OGLnb6zMKczGKX9+3WyFYU5iwvXZa9uqBkVWGxLJxcvMSXlE2cLhuvW/53peOna2SFmauWw5FsRY4MqnJXLC/IWfbrsgkjy9gy/URhIRscaCsvLFmlL/tt8arlbGZOJpsJhYUlBQVrfcmfjUzE728N/Vz+d8ZyC1Zn/q65X1T8M4OP4/e3Fn9R8XcmV2ethFD+rcVi1rCiMO9/NPgkpH/H5C+r/h86FWL6t8YeF/6dGehi+W+t/Dzjf2ZmPLx/a+hvxf+XM7IFZiYLPs4qYcdDdc1aW6galmeyqw22U1nBiixDpqHM1ou+LNNgWG2y9QMuLV6xutBW6h8wRzHHT7b258H8otJWFyBbi1wclTrdwuTwiY3Cxez0nO0VlhelVCrjlROvF5XKQKUqTxmtVOYpI/PGy1SqX9WbbJ9Rf6tXK5mJ8ye9jNfH2D5V45/jnQTailW2o8iXoL0qJGZVQUmaOikwxX+BMUuTxGYVzl+xcIUqK2WRKS9m1eOygjB91ipdwXJ1UnnMytV5yX6K4pjI2JVZ/qV+WclBE2UBxSuyVkWzaYtigqFOnxYZY2uzKjM5qTgtOqwkNdmvwNYO7L0UswL6LlTlQ5/52X5hiuUpqid1JTlMqmK8flWQX1aKKiglQBeUrU6EMSlXZCYHKRasjF8RF6lckZWcpEhN1uXnqKNs4y3JSS4tzoUxLy+L/dlWYZo+279AkV32D8by63pTanLQS6kpC3JzNAWmx/NYlaUOy/9nY0pbVWpMTYn3XzAxXzYtRZefpo5WpNquV0N7dWlYXKTNz0H5WckT16T658Pcgwqy/qGPFqyGsZSkJZvG55qtjoY1ii7/pd0s/9iitOQF/3Bc2QG6MvBX4US9X0GOOhrmpsu39Z9VmFScpYE11PxqzWA9g/zTUmIVackTPk5bVVCQpdbl/rM2vze2X61TYRKbrSn4pU/1WYX/mr+gPmhiHmn6tOTSl1L8f6fud+PJFh+J/2gcxtRV+oLUgH8lnpJKMlN05f9oLDnJQfoczfz/b36Z0GS0IkcTq08tTFKkpYxrNSR3QqtlacnRiqyAmPGymFWl0CY2P7vwpYl40BTAcawxZyLWbWtYnpkcVjI+r5Ux5XErlSXzF8WG/XrsaQXZhQv0Wf6B433MLws0xa2cvyJ3PL+k2lLSY83Mf3yuTLTlnnLbUawt/6hesh0u/DkpJdpSna1Cma980slEPpp4RdveHvtxPH89bm/r2dYy6sn1kapflP58vS0HKm0xodTEQcvQ8cIsLRzahhMfMz4Izc/jGX9F2g7VkOsKbfPVFaTZCtUJT65Xjbd8kXl8HpU4nmRVT/Lvk1e2rXBlJvgua1VSsa1/1eP68r/Znx//OCn/yr7Klpo1j3PReLeQzSFfQ7n6yRBtnUWPX5pqMz3/sfEnnTzxZ/bf+SPS9paZbGuWZ3NOjK1J5K/drUQupD7TUFSynH02W69/dnxjIx9vXOTEluZaAM8pf/eHhhwR0ip1fv8HUEsDBBQAAAAIAAc9kF2+2xsNmQAAANQAAAAiAAAAc3RvcmVmcm9udC9sZWFkZXJib2FyZHMvdW5pdHMueWFtbCWNQQ7CMAwE736FH4BQEReUryBUucm2ikidKnEr8XtMOXp21quyIvCu2TodaD1XDXyjhhkNGj3rVv1qVY06CqKNP+WQkpOY69SjCyc0dKO5ljTKsjQsZx54hSgd0j6Bn2tNKKP66oW3vKFkxdVreRXfedG0pwUWiHmS+IamwKVGKQ7arn3c0Pw51AI/nHXEqumPPQ98Hwb6AlBLAwQUAAAACAAHPZBdSOsw0KsCAADBBQAAJAAAAHN0b3JlZnJvbnQvdGVtcGxhdGVzL3N0b3JlZnJvbnQueWFtbIVUwW4aMRC971dYueRCtkCjHFZqL/mMKLKMdxaseO3teBZCI/69z14CBaL2APKOPZ733rxxshvqjd4SJxdDoxZVH1vyOpieGpUkMnUcg1QDx855xHy0xleeTEu8iobbRn1Mp8fgJB3yyZWnvlErFwzvq6o1YhJJUymV4siW8kqpkV2j8t63RClXT/Vg+NdIUraFkjTqrjV79fOHul/Ol08P88XD4un+DvtvtG/Ui2tfse7IyMiUENi6BAwzZTcmBPJ515sVeWBsqXMAWFjaGMBYqJ2pVvYDsLsgBxzGhtA76r4UMjk/Dd7JhLgn2UTwFdeTXoFTOyHNnzb6zGZfIlvjHZihlk5iOPM44X+8q6rBDeRdKEIMTFDMQoLIaarzABx+7MOZ0WuJA4zQcDw0HTxK7/phFOKZgoIIYIncjyRshNZQqqfWmXA43GYCX2jRRZ3QVuLDDYC/pPwXAiiXrxL9NRQoMhaLvIW4+xIIG4aKGW9kR+kqv3cBEo8BUj59lR0D6U0UTcHCv4UG/ON6AwdPaKdzPq4d4lYzrXmyXdm9KPaMOajnxQ9o5IrN5JpjqcEbkZnaudDGnUbLkbLMh4eY5LaVxyzZoNwm+vaKmB0ldl2j5vX3+eFwmUPvA1m4VBczXiWWmB6IdTJ5Lpd1zq/QchircE5EMOvjMi9PTviIA2Rxvz/nVfeGMAWOUamwhNK4hnLDJt5VMT47e6J0HndNzOB6EZ/GXkNp/NLVHloLwBbPykUcqmkz2gJ63VOQC+dVeD/eSvXCboJRLtEZcX4pSiiOAu9lcTBUrSuE8CU8UmkmA44+z+Z0T4ee5A5Ol+Zhh8ANwrzLY5GHu7qYaDvylo5a2G1zc+2ln+CX47DXJ0PW50bWz58PxlgesHk9X8xgBvzBgq//p/UHUEsBAhQDFAAAAAgAM22OXQAAAAACAAAAAAAAACUAAAAAAAAAAAAAAKSBAAAAAHN0b3JlZnJvbnQvc3JjL2V4YW1wbGVfbWwvX19pbml0X18ucHlQSwECFAMUAAAACAAzbY5dWfy8QjAAAAA4AAAAMAAAAAAAAAAAAAAApIFFAAAAc3RvcmVmcm9udC9zcmMvZXhhbXBsZV9tbC9ldmFsdWF0b3JzL19faW5pdF9fLnB5UEsBAhQDFAAAAAgAM22OXSbIjKJKAQAAgwIAAC0AAAAAAAAAAAAAAKSBwwAAAHN0b3JlZnJvbnQvc3JjL2V4YW1wbGVfbWwvZXZhbHVhdG9ycy91bml0cy5weVBLAQIUAxQAAAAIADNtjl14QV8jMwAAAD4AAAA0AAAAAAAAAAAAAACkgVgCAABzdG9yZWZyb250L3NyYy9leGFtcGxlX21sL3Bvc3Rwcm9jZXNzb3JzL19faW5pdF9fLnB5UEsBAhQDFAAAAAgAM22OXdWSHhQZAQAALgIAADEAAAAAAAAAAAAAAKSB3QIAAHN0b3JlZnJvbnQvc3JjL2V4YW1wbGVfbWwvcG9zdHByb2Nlc3NvcnMvdW5pdHMucHlQSwECFAMUAAAACAAHPZBdAbSbCx4EAAAYCQAAFAAAAAAAAAAAAAAApIFFBAAAc3RvcmVmcm9udC9uYXRpdmUucHlQSwECFAMUAAAACAAHPZBdqNRbHH8AAAC9AAAAGQAAAAAAAAAAAAAApIGVCAAAc3RvcmVmcm9udC9tbHByb2plY3QueWFtbFBLAQIUAxQAAAAIAAc9kF0/VUk0jgAAAMQAAAAZAAAAAAAAAAAAAACkgUsJAABzdG9yZWZyb250L3B5cHJvamVjdC50b21sUEsBAhQDFAAAAAgABz2QXRGPxBXhLAAA/GkAACAAAAAAAAAAAAAAAKSBEAoAAHN0b3JlZnJvbnQvZGF0YS9zZXNzaW9ucy5wYXJxdWV0UEsBAhQDFAAAAAgABz2QXb7bGw2ZAAAA1AAAACIAAAAAAAAAAAAAAKSBLzcAAHN0b3JlZnJvbnQvbGVhZGVyYm9hcmRzL3VuaXRzLnlhbWxQSwECFAMUAAAACAAHPZBdSOsw0KsCAADBBQAAJAAAAAAAAAAAAAAApIEIOAAAc3RvcmVmcm9udC90ZW1wbGF0ZXMvc3RvcmVmcm9udC55YW1sUEsFBgAAAAALAAsAjQMAAPU6AAAAAA==</script>
 <script>
 const extensions = {
   "source": [
@@ -2321,20 +2592,6 @@ const extensions = {
     "from .custom import read_sessions",
     "dataset:\n  source: {name: sessions, uri: data/sessions.parquet}",
     "Return a DataFrame with unique column names. Read the snapshot specified by the recipe. Leave row selection to the dataset planner.",
-    "custom",
-    {
-      "validation/units_mae": 0.54063,
-      "validation/binary_log_loss": 0.46321,
-      "validation/brier_score": 0.14835,
-      "validation/roc_auc": 0.72005
-    }
-  ],
-  "processor": [
-    "strip_channel",
-    "import machine_learning_lib as ml\n\n@ml.register.processor(\"strip_channel\")\ndef strip_channel(rows):\n    return rows.assign(channel=rows.channel.str.strip())",
-    "from .custom import strip_channel",
-    "dataset:\n  processors: [{name: strip_channel}]",
-    "Remove stray spaces before splitting. A processor sees every row, so keep it deterministic and leave learned statistics to a preprocessor.",
     "custom",
     {
       "validation/units_mae": 0.54063,

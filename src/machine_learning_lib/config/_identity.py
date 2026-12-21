@@ -73,7 +73,7 @@ class Resolution:
         body = asdict(self.request)
         data = body["dataset"]
         data["uri"] = str(data["uri"])
-        for key in ("train_period", "test_period", "label_condition"):
+        for key in ("train_period", "test_period", "label_condition", "label_definition"):
             if data[key]:
                 data[key] = _expression(data[key])
         data["filters"] = [_expression(value) for value in data["filters"]]
@@ -98,8 +98,6 @@ class Resolution:
 
         pipeline = body["pipeline"]
         defaults(pipeline["estimator"], "pipeline.estimator")
-        for i, processor in enumerate(data["processors"]):
-            defaults(processor, f"dataset.processors.{i}")
         for i, group in enumerate(pipeline["preprocessors"]):
             for j, step in enumerate(group["steps"]):
                 defaults(step, f"pipeline.preprocessors.{i}.steps.{j}")
@@ -136,7 +134,11 @@ class Resolution:
             "score_on": self.request.options.score_on,
             "optimize": self.request.trainer.optimize,
             "direction": self.request.trainer.direction,
-            "label": data["label_condition"] or {"column": data["label_column"]},
+            "label": (
+                {"definition": data["label_definition"], "dtype": data["label_dtype"]}
+                if data["label_definition"]
+                else data["label_condition"] or {"column": data["label_column"]}
+            ),
             "horizon": data["horizon_days"],
             "weights": data["scoring_weight_column"],
             "eval_filters": data["eval_filters"],

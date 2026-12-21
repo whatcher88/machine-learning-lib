@@ -56,7 +56,6 @@ _BASES = {
 # For extension points without a shared ABC, check the documented call shape.
 _METHODS = {
     "source": {"read": 1},
-    "processor": {"process": 1},
     "splitter": {"split": 2},
     "sampler": {"sample": 2},
     "preprocessor": {"fit": 2, "transform": 1},
@@ -97,7 +96,7 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
             )
         _bind(symbol, None, None)
         return
-    if kind in ("source", "processor") and inspect.isfunction(symbol):
+    if kind == "source" and inspect.isfunction(symbol):
         _bind(symbol, None)
         return
 

@@ -11,7 +11,6 @@ from .entry import Entry
 
 _KINDS = (
     "source",
-    "processor",
     "splitter",
     "sampler",
     "preprocessor",

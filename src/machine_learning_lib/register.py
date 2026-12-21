@@ -32,7 +32,6 @@ def _kind(kind: str):
 
 
 source = _kind("source")
-processor = _kind("processor")
 splitter = _kind("splitter")
 sampler = _kind("sampler")
 preprocessor = _kind("preprocessor")
