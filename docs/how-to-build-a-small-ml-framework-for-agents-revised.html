@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="William Hatcher">
+<meta name="description" content="How to design a shared training workflow, compare machine learning experiments and give AI agents a role in the team’s work.">
+<link rel="icon" href="data:,">
+<title>How to Build a Machine Learning Framework for Your Team</title>
+<style>
+:root{--bg:#fff;--text:#161616;--title:#090909;--link:#285953;--caption:#555;--accent:#376761;--grotesk:"Helvetica Neue",Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 clamp(1.05rem,1rem + .13vw,1.125rem)/1.66 var(--grotesk);letter-spacing:-.009em;-webkit-font-smoothing:antialiased}
+main{max-width:92rem;margin:auto;padding:clamp(2.25rem,4vw,3.75rem) 0 6rem}
+article{--measure:min(42.5rem,calc(100vw - 2.65rem));--art:min(53rem,calc(100vw - 2.75rem));width:var(--measure);margin:auto}
+.article-heading{text-align:center;width:min(52rem,calc(100vw - 2.65rem));position:relative;left:50%;transform:translateX(-50%);color:var(--title)}
+.article-meta{display:flex;justify-content:center;align-items:baseline;gap:1.2em;color:var(--caption);font-size:.875rem;line-height:1.4}
+.article-meta span:first-child{color:var(--title)}
+h1,h2,h3{color:var(--title);text-wrap:balance;line-height:1.13;letter-spacing:-.035em;font-weight:550}
+h1{font-weight:500;font-size:clamp(2.15rem,4.95vw,4rem);line-height:1.04;letter-spacing:-.05em;margin:.52em auto .42em}
+h1+p{margin:0 auto;max-width:36rem;text-wrap:balance;font-size:clamp(1.03rem,1.5vw,1.22rem);line-height:1.48;color:#494949;letter-spacing:-.01em}
+.byline{margin:1.32rem 0 0;font-size:1rem;line-height:1.5}
+p,ul{margin:1.26em 0;text-wrap:pretty}
+h2{font-size:clamp(1.75rem,2.65vw,2.15rem);margin:2.2em 0 .65em}
+h3{font-size:clamp(1.33rem,2vw,1.55rem);letter-spacing:-.024em;margin:1.85em 0 .55em;line-height:1.24}
+h2+p,h3+p{margin-top:.66em}
+h2,h3,#introduction,#what-do-we-need-to-check-every-time,#runs,#model-leaderboard,#experiment-logbook{scroll-margin-top:4.5rem}
+strong{font-weight:650}
+code{font:500 .86em Menlo,monospace;color:var(--title)}
+pre{background:#f6f9f7;color:var(--title);border-left:3px solid var(--accent);margin:1.25em 0;padding:1.15em 1.25em;overflow:auto;font:500 clamp(.81rem,3.4vw,1.015rem)/1.52 Menlo,Consolas,monospace;break-inside:avoid}
+pre code{font:inherit}
+code{overflow-wrap:anywhere}
+.cli{margin:1.25em 0 1.55em;border:1px solid #c9dad6;border-radius:9px;overflow:hidden;break-inside:avoid}
+.cli-heading{display:flex;align-items:center;gap:9px;padding:.73em 1.2em;font:600 clamp(.9rem,.82rem + .33vw,1.02rem)/1.4 var(--grotesk);color:#214c44;background:#f2f7f5;border-bottom:1px solid #d7e4e0}
+.cli-heading svg{width:1.24em;height:1.24em;flex-shrink:0}
+pre.terminal{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;background:#fff;border:0;padding:1.05em 1.24em 1.1em;font-size:clamp(.77rem,3.5vw,1.02rem);line-height:1.55;tab-size:2}
+.terminal code{color:#19322e}
+.terminal b{color:#185849;font-weight:700}
+.terminal .opt{color:#536764}
+.terminal .variable{color:#944221}
+.terminal .value{font-weight:600}
+@media(max-width:520px){.cli{margin-inline:-.48em}.cli-heading{padding:.62em .9em}pre.terminal{padding:.9em .85em}}
+@media(max-width:420px){pre{padding:.95em .75em}}
+a{color:var(--link);text-underline-offset:.15em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+a:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+ul{padding:0 0 0 1em}
+li{padding:0 0 0 .17em;margin:.8em 0}
+li::marker{color:var(--accent);font-size:.88em}
+figure{width:var(--art);margin:1.9em 0 1.95em 50%;transform:translateX(-50%);break-inside:avoid}
+figure.agent-workflow{width:min(48rem,var(--art));margin-top:.8rem;margin-bottom:2.65rem}
+figure.agent-workflow img{filter:brightness(1.025)}
+figure a,figure img{display:block}
+figure a{cursor:zoom-in}
+img{width:100%;height:auto}
+figcaption{font:400 clamp(.84rem,.8rem + .12vw,.92rem)/1.5 var(--grotesk);text-align:center;color:var(--caption);max-width:39rem;text-wrap:balance;margin:.78rem auto 0}
+@media(max-width:580px){body{line-height:1.57}figure,figure.agent-workflow{width:100vw;margin-top:1.5em;margin-bottom:1.55em}figure.agent-workflow{width:calc(100vw - 1.2rem);margin-top:1em}figcaption{padding:0 1.22rem}h2{margin-top:1.65em}}
+@media print{body{font-size:11pt;background:white;color:black}main{padding:0;width:100%}figure,figure.agent-workflow{max-width:100%;transform:none;margin:1.5em 0}h1,h2,h3{break-after:avoid}figure img{max-height:15cm;object-fit:contain}li{break-inside:avoid}p{orphans:3;widows:3}}
+/* Article figures can be read as still images or explored directly in the browser. */
+.mlb {
+  --pine:#205e53; --ink:#132b29; --stone:#47645f; --rule:#c5d9d4;
+  --rust:#a14224; --wash:#edf6f2;
+  container-type:inline-size;
+  color:var(--ink); background:#fff; font:500 16px/1.4 "Helvetica Neue",Arial,sans-serif;
+  text-align:left; font-variant-numeric:tabular-nums; -webkit-font-smoothing:antialiased;
+  letter-spacing:normal; scroll-margin-block:1.2rem;
+}
+.mlb *,.mlb {box-sizing:border-box}
+.mlb [hidden],.mlb[hidden] {display:none!important}
+.mlb svg {height:1.1em;width:1.1em;display:inline-block;flex-shrink:0}
+.mlb b,.mlb strong {font-weight:700}
+.mlb button,.mlb select {font:inherit;background:none;color:inherit;cursor:pointer;appearance:none;border:0;border-radius:0;letter-spacing:inherit;padding:0}
+.mlb :is(button,select,a):focus-visible {outline:3px solid var(--pine);outline-offset:-3px}
+.mb-title,.mb-heading,.mb-context,.mb-phase,.mb-help,.mb-pick,.mb-why {display:flex;align-items:center}
+.mb-title {gap:8px;justify-content:space-between;padding:2.4cqw 2cqw 0}
+.mb-heading {gap:.46em;font-size:clamp(21px,4.1cqw,34px);line-height:1.12;letter-spacing:-.04em}
+.mb-heading svg {color:var(--pine);height:.95em;width:.95em}
+.mb-sub {color:var(--stone);margin:.65em 2cqw 1.15em;font-size:clamp(15px,2.25cqw,21px);line-height:1.34}
+.mlb .mb-help,.mb-pick {display:flex;gap:.25em;color:var(--pine);font-size:clamp(15px,2cqw,18px);font-weight:600;align-items:center}
+.mlb .mb-help {min-height:38px;padding:5px}
+.mb-help:hover {text-decoration:underline;text-underline-offset:.24em}
+.mb-help[aria-expanded=true] svg,.mb-line[aria-expanded=true] .mb-more {transform:rotate(180deg)}
+.mb-explain {padding:1em 1.2em;margin:.6em 2cqw 1.4em;background:#f1f7f5;font-size:clamp(15px,2.1cqw,18px)}
+.mb-explain div+div {margin-top:.5em}
+.mb-explain b {font-weight:700;color:var(--pine);margin-right:.25em}
+.mb-grid {display:grid;grid-template-columns:7% 29% 14% 15.5% 14% 16% 4.5%;align-items:center;width:100%;text-align:center}
+.mb-head {grid-template-rows:auto auto; font-size:clamp(15px,2.18cqw,21px);border-bottom:2px solid var(--pine);padding-top:.15em}
+.mb-head>span {white-space:nowrap}
+.mb-cat {color:var(--stone);position:relative;line-height:1.5;padding-bottom:.3em;font-size:.95em}
+.mb-cat:after {content:"";position:absolute;bottom:0;left:.5em;right:.5em;border-bottom:1px solid #aac4bc}
+.mb-p,.mb-r{grid-column:3}.mb-s,.mb-t{grid-column:4}.mb-a{grid-column:5/7}.mb-u{grid-column:5}.mb-g{grid-column:6}
+.mb-p,.mb-s,.mb-a{grid-row:1}
+.mb-m,.mb-modelhead,.mb-rank{grid-row:2;font-weight:650;padding-block:.38em .55em;letter-spacing:-.02em}
+.mb-rank {grid-column:1}.mb-modelhead {grid-column:2;text-align:left;padding-left:1.7cqw}
+.mb-entry {border-bottom:1px solid var(--rule);position:relative}
+.mb-lead {background:var(--wash)}
+.mb-lead:before,.mb-out:before {content:"";position:absolute;top:0;bottom:0;width:4px;background:var(--pine)}
+.mb-out {background:#fcf4ee;color:#30241f;border-bottom:0;margin-top:1.7cqw}
+.mb-out:before {background:var(--rust)}
+.mb-line {padding-block:1.65cqw}
+.mlb button.mb-line {padding-block:1.65cqw;text-align:center}
+.mlb button.mb-line:hover,.mlb button.mb-line[aria-expanded=true] {background:rgba(77,129,115,.085)}
+.mb-place {color:var(--stone);font-size:clamp(20px,3.05cqw,32px);font-weight:600;display:flex;justify-content:center}
+.mb-lead .mb-place,.mb-lead .mb-val:nth-child(3),.mb-lead .mb-val:nth-child(4){color:var(--pine)}
+.mb-out .mb-place,.mlb .mb-breach {color:var(--rust)}
+.mb-place svg {stroke-width:2.5}
+.mb-id {display:flex;flex-direction:column;gap:.08em;text-align:left;padding-left:1.7cqw}
+.mb-id b {font-size:clamp(18px,2.74cqw,27px);letter-spacing:-.03em}
+.mb-model {font-size:clamp(14px,2.1cqw,21px);color:var(--stone);white-space:normal;line-height:1.18;text-wrap:balance}
+.mb-val {display:flex;flex-direction:column;align-items:center;justify-content:center}
+.mb-val b {font-size:clamp(17px,2.68cqw,27px);font-weight:550;letter-spacing:-.02em;white-space:nowrap}
+.mb-val:nth-child(3) b,.mb-lead .mb-val:nth-child(4) b,.mb-breach b {font-weight:720}
+.mb-key {display:none}
+.mb-more {display:flex;align-items:center;justify-content:center;color:var(--stone)}
+.mb-more svg {width:clamp(18px,2.6cqw,28px);height:auto}
+.mb-why {color:var(--rust);padding:0 1em 1.65cqw 8.7%;font-size:clamp(15px,2.13cqw,21px);line-height:1.32;gap:.5em}
+.mb-note {display:flex;flex-direction:column;gap:.4em;font-size:clamp(15px,2.1cqw,18px);padding:1.2em 5% 1.25em 8.7%;border-top:1px solid var(--rule)}
+.mb-segments {color:var(--pine);margin:.45em 0;line-height:1.35}
+.mb-segment {display:grid;grid-template-columns:1.4fr 1fr .8fr 1fr;gap:.4em;align-items:baseline;border-top:1px solid var(--rule);color:var(--ink);padding:.5em 0;text-align:right}
+.mb-segment small {grid-column:1/-1;text-align:left;font-size:.92em;color:var(--stone)}
+.mb-segment:first-of-type {margin-top:.4em}
+.mb-segment:last-child {border-bottom:1px solid var(--rule)}
+.mb-segment span:first-child {text-align:left}
+.mb-segment b:last-of-type:not(.mb-breach) {color:var(--pine)}
+@container (max-width:520px) {
+  .mb-segment {grid-template-columns:1fr auto auto;row-gap:.15em;column-gap:.6em}
+  .mb-segment span:nth-child(2) {grid-row:2;grid-column:1/4;text-align:left;font-size:.94em;color:var(--stone)}
+}
+.mlb .mb-note a {color:var(--pine);text-decoration:underline;display:inline-block;width:fit-content;cursor:pointer;text-underline-offset:.22em;font-weight:600;margin-top:.22em;padding-block:.15em}
+.mb-foot {color:var(--stone);font-size:clamp(15px,2.27cqw,22px);line-height:1.38;padding:.94em 2cqw .6em}
+.mb-pick {position:relative}
+.mb-pick select {cursor:pointer;min-height:40px;font-weight:650;border:1px solid #9cbcb4;border-radius:7px;padding:6px 28px 6px 11px;color:var(--pine);background:white}
+.mb-pick svg {position:absolute;right:8px;pointer-events:none}
+.mb-context {margin:2.4cqw 2cqw 0;padding:1.8cqw 0;gap:1.9cqw;border-top:2px solid var(--pine);border-bottom:1px solid var(--rule);font-size:clamp(17px,2.8cqw,26px);line-height:1.3;letter-spacing:-.02em}
+.mb-context > span {color:var(--stone);font-size:.91em}
+.mb-context b {margin-left:auto;color:var(--pine);font-size:.92em}
+.mlb .mb-back {display:inline-block;font-size:16px;font-weight:600;color:var(--pine);padding:.6em .25em;margin:0 1em;cursor:pointer;text-decoration:underline;text-underline-offset:.2em}
+.mb-events {padding:3.7cqw 3cqw 2cqw}
+.mb-event {position:relative;display:grid;grid-template-columns:6.2cqw auto;column-gap:2.5cqw}
+.mb-event+.mb-event {padding-top:3.9cqw}
+.mb-event:not(:last-child):after {content:"";position:absolute;top:5cqw;bottom:-5cqw;left:3.1cqw;border-left:2px solid #aecac2}
+.mb-glyph {position:relative;background:var(--wash);color:var(--pine);border:1px solid var(--rule);width:6.2cqw;height:6.2cqw;display:grid;place-items:center;border-radius:50%;z-index:1}
+.mb-glyph svg {width:54%;height:54%}
+.mb-warn .mb-glyph {color:var(--rust);background:#fcf4ee;border-color:#ecd0bf}
+.mb-phase {color:var(--pine);font-weight:700;font-size:clamp(19px,3.05cqw,29px);line-height:1.23;letter-spacing:-.03em;gap:.7em}
+.mb-phase span {font-size:.83em;color:var(--stone);font-weight:500;letter-spacing:0}
+.mb-body {margin-top:.24em;color:var(--ink);font-size:clamp(17px,2.62cqw,26px);line-height:1.38;letter-spacing:-.01em}
+.mb-warn .mb-phase {color:var(--rust)}
+@container (max-width:680px) {
+  .mb-title {padding:14px 14px 0;flex-wrap:wrap}
+  .mb-heading {font-size:clamp(20px,5.3cqw,27px);gap:.32em}
+  .mb-sub {margin:8px 14px 16px}
+  .mb-head {display:none}
+  .mb-entry {border-top:1px solid var(--rule);border-bottom:0}
+  .mb-line,.mlb button.mb-line {grid-template-columns:repeat(4,1fr);grid-template-rows:auto auto;gap:10px 0;padding:13px 10px 14px}
+  .mb-line .mb-place {grid-column:1;grid-row:1;justify-self:start;align-self:center;padding-left:4px;font-size:21px}
+  .mb-id {grid-row:1;grid-column:1/5;padding-left:34px;line-height:1.25}
+  .mb-key{display:block;font-size:clamp(12px,3.5cqw,15px);color:var(--stone);line-height:1.55}
+  .mb-model {font-size:15px}
+  .mb-more {grid-row:1;grid-column:4;justify-self:end;margin-right:3%}
+  .mb-why {display:block;padding:0 16px 14px}.mb-why b {margin-right:6px}
+  .mb-note {padding:16px 16px 18px}.mb-foot{padding:12px 15px}
+  .mb-events {padding:18px 14px}
+  .mb-event {grid-template-columns:33px auto;column-gap:12px}
+  .mb-event+.mb-event {padding-top:22px}
+  .mb-event:not(:last-child):after {top:30px;bottom:-33px;left:16px}
+  .mb-glyph {height:33px;width:33px}
+  .mb-context {margin:16px 14px 0;padding:14px 0;flex-wrap:wrap;gap:6px 12px}
+  .mb-body {font-size:17px}.mb-phase {font-size:18px;flex-wrap:wrap;gap:2px 9px}
+  .mlb .mb-help {min-height:36px;padding:0;font-size:14px}
+}
+@container (max-width:365px){
+  .mb-title {gap:3px}
+  .mb-phase {font-size:17px}
+  .mb-heading svg {display:none}
+  .mb-body {font-size:16px}
+}
+@media screen {
+  figure.mb-ready>a,figure.mb-ready>img{display:none}
+}
+@media print {.mlb{display:none!important}}
+/* The same two files appear side by side in print and stack on narrow screens. */
+.mlc-example {
+  background:#fff; color:#15272a; container-type:inline-size;
+  font:500 16px/1.3 "Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.mlc-example * {box-sizing:border-box}
+.mlc-files {display:grid;grid-template-columns:56% 44%;padding-block:1.5cqw}
+.mlc-file {min-width:0;padding:0 2.2cqw}
+.mlc-file+.mlc-file {border-left:1px solid #c0d5ce;padding-left:3cqw}
+.mlc-head {display:flex;align-items:center;gap:.42em;font-size:3.05cqw;letter-spacing:-.035em;
+  padding-bottom:.52em;border-bottom:2px solid #296158;margin-bottom:.63em}
+.mlc-head svg {height:1em;width:.78em;color:#285e55}
+.mlc-head span {margin-left:auto;font:500 1.75cqw/1.4 Menlo,Consolas,monospace;color:#486760;letter-spacing:0}
+.mlc-example pre.mlc-source,.mlc-example code {
+  background:none;padding:0;margin:0;border:0;white-space:pre;
+  color:#142c2a;font:500 1.965cqw/1.45 Menlo,Consolas,monospace;
+  overflow-wrap:normal;letter-spacing:-.025em;tab-size:4;
+}
+.mlc-example pre.mlc-source {overflow:visible}
+.mlc-source b,.mlc-word {color:#236356}
+.mlc-source b {font-weight:800}
+.mlc-num {color:#9a4628;font-weight:600}
+.mlc-str {color:#556664}
+.mlc-source mark {background:#f9e9dd;color:inherit;box-shadow:4px 0 #f9e9dd}
+.mlc-source mark span {color:#963a1d;font-weight:700}
+.mlc-change {border-left:3px solid #ac4b2c;padding:.12em 0 .12em .9em;margin-top:5.65cqw;font-size:2.17cqw}
+.mlc-change span {font-weight:650;letter-spacing:-.014em}
+.mlc-change div {display:flex;gap:.9em;align-items:baseline;margin-top:.35em}
+.mlc-change b {color:#963a1d}
+@container (max-width:729px){
+  .mlc-files {grid-template-columns:100%;gap:26px}
+  .mlc-file,.mlc-file+.mlc-file {padding:0 1.75cqw;border:0}
+  .mlc-head {font-size:clamp(21px,5.5cqw,25px)}
+  .mlc-head span {font-size:clamp(12px,3.3cqw,16px)}
+  .mlc-example pre.mlc-source,.mlc-example code {font-size:min(3.7cqw,17px)}
+  .mlc-change {font-size:clamp(16px,4.5cqw,19px);margin-top:1.4em}
+}
+@media screen {
+  figure.mlc-figure>img,figure.mlc-figure>a {display:none}
+}
+@media print {
+  .mlc-example {display:none}
+  .mlc-figure img {object-fit:contain}
+}
+
+
+#runs,#false-alarms{margin:1.65em 0 1.85em;border-collapse:collapse;width:100%;font:500 clamp(.93rem,.76rem + .52vw,1.12rem)/1.38 var(--grotesk);color:var(--title);scroll-margin-top:2rem;break-inside:avoid}
+#runs th,#runs td,#false-alarms th,#false-alarms td{padding:.78em .65em;vertical-align:middle;border-bottom:1px solid #c5d9d4;text-wrap:balance}
+#runs th,#false-alarms th{font-weight:600;vertical-align:bottom;border-bottom:2px solid var(--accent);color:#2b5f57}
+#runs td:nth-child(n+2){color:#205e53;font-weight:650}
+#runs tr:first-child td:nth-child(2){color:var(--caption);font-weight:500}
+#runs td:first-child,#runs th:first-child{padding-left:0}
+#runs td:last-child,#runs th:last-child{padding-right:0}
+#runs td:last-child{white-space:nowrap}
+@media(max-width:500px){#runs,#false-alarms{font-size:clamp(.86rem,3.82vw,1rem)}#runs th,#runs td,#false-alarms th,#false-alarms td{padding:.68em .35em}}
+#false-alarms{font-variant-numeric:tabular-nums}
+@media(max-width:370px){#false-alarms td:nth-child(2),#false-alarms td:nth-child(3){width:21%}}
+#false-alarms th:first-child,#false-alarms td:first-child{padding-left:0}
+#false-alarms th:last-child,#false-alarms td:last-child{padding-right:0}
+#false-alarms td:last-child{font-weight:650;color:var(--link)}
+#false-alarms tr:nth-child(2) td{background:#fcf4ee}
+#false-alarms tr:nth-child(2) td:last-child{color:#a04423}
+#false-alarms tbody tr:last-child{font-weight:650}
+@media(max-width:460px){#false-alarms{font-size:clamp(.83rem,3.66vw,.95rem)}#false-alarms td,#false-alarms th{padding:.7em .28em}}
+/* The section index belongs to the reading column on small screens. */
+.chapters{background:var(--bg);font-size:.95rem;line-height:1.48;letter-spacing:normal;margin-bottom:1.6rem}
+.chapters ol{list-style:none;padding:0;margin:0;max-height:calc(100dvh - 6rem);overflow-y:auto;overscroll-behavior:contain}
+.chapters li{margin:0;padding:0}
+.chapters a{display:block;padding:.58rem 0;text-decoration:none;color:#606060;text-wrap:pretty}
+.chapters a[aria-current]{color:#080808;font-weight:500}
+.chapters a:focus-visible{outline-offset:-2px}
+.chapters a:hover{color:#090909;text-decoration:underline;text-underline-offset:.23em}
+.chapters button{display:none;border:0;width:100%;align-items:center;justify-content:space-between;color:var(--title);background:white;font:500 .95rem/1.3 var(--grotesk);padding:.9rem 0;cursor:pointer}
+.chapters button::after{content:"";width:.46em;height:.46em;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 .26em .22em 1em}
+.chapters button[aria-expanded="true"]::after{transform:rotate(225deg);margin-bottom:-.22em}
+.article-copy{min-width:0}
+.article-copy>p:first-child{margin-top:0}
+@media screen and (max-width:61.999rem){
+  .chapters{border-block:1px solid #e5e5e5;padding-block:.3rem}
+  .chapters.enhanced{position:sticky;top:0;z-index:5;padding:0}
+  .chapters.enhanced button{display:flex}
+  .chapters.enhanced button[aria-expanded="false"]+ol{display:none}
+  .chapters.enhanced ol{position:absolute;inset:100% 0 auto;background:white;padding:.5rem 0 1rem;border-block:1px solid #e5e5e5;box-shadow:0 .8rem .8rem -.85rem #0002}
+  .chapters a{padding-block:.74rem}
+}
+@media screen and (min-width:62rem){
+  article{--art:clamp(42.5rem,100vw - 23rem,53rem);width:100%;display:grid;grid-template-columns:1fr var(--measure) .58fr}
+  .article-heading,.article-copy,article>figure{grid-column:2}
+  .article-heading{grid-row:1}
+  article>figure{grid-row:2}
+  .article-copy{grid-row:3}
+  .chapters{grid-area:2/1/4/2;align-self:start;position:sticky;top:2.5rem;margin:4.25rem 0 0 clamp(1.5rem,2.3vw,2.1rem);width:min(14rem,calc(100% - (var(--art) - var(--measure)) / 2 - 3.5rem));font-size:clamp(.83rem,1.04vw,.94rem)}
+  .chapters li+li{margin-top:.12rem}
+  .chapters ol{max-height:calc(100dvh - 4.5rem)}
+  h2,h3,#introduction,#what-do-we-need-to-check-every-time,#runs,#model-leaderboard,#experiment-logbook{scroll-margin-top:1.65rem}
+}
+@media(max-width:580px){
+  article{--art:100vw}
+  h1{font-size:clamp(1.9rem,8.8vw,2.65rem);margin:.7em auto .55em}
+  .byline{font-size:.96rem;margin-top:1rem}
+  .article-meta{font-size:.83rem}
+}
+@media print{
+  .chapters{display:none}
+  article,.article-heading{width:auto;max-width:none}
+  figure.agent-workflow{width:100%}
+  .article-heading{transform:none;left:auto}
+  h1{font-size:29pt}
+}
+
+.task-config .value{color:#2b665b}
+.task-config .key{color:#153c35;font-weight:650}
+.task-config .number{color:#a14224}
+.task-config .terminal{line-height:1.48}
+.task-config .parameter-line{display:inline-block;box-sizing:border-box;width:100%;text-indent:-6ch;padding-left:6ch;vertical-align:top}
+#running-a-validation-curve-from-the-terminal,#submitting-a-training-job{scroll-margin-top:4.5rem}
+@media(max-width:520px){
+  .cli:not(.task-config) pre.terminal{font-size:3.33vw;letter-spacing:-.02em}
+  .task-config pre.terminal{font-size:3.44vw;letter-spacing:-.015em}
+}
+</style>
+</head>
+<body>
+<main>
+<article>
+<header class="article-heading">
+<div class="article-meta"><span>Engineering</span><span>25 min read</span></div>
+<h1 id="how-to-build-a-machine-learning-framework-for-your-team"><a id="how-to-build-an-ml-framework-for-ai-agents" aria-hidden="true"></a>How to Build a <span style="white-space:nowrap">Machine Learning</span> Framework for Your Team</h1>
+<p>A manager’s guide to training models, comparing results and running experiments with AI agents.</p>
+<p class="byline">By William Hatcher</p>
+</header>
+<figure class="agent-workflow">
+<a href="assets/ml-framework-guide/01-model-artifact.png" aria-label="View full-size illustration. Agents submit a configuration to the training workflow. It saves a model artifact for evaluation. Run B fails a check, and the leaderboard ranks A, C and the current model."><img src="assets/ml-framework-guide/01-model-artifact.png" width="1902" height="827" alt="Agents submit a configuration to the training workflow. It saves a model artifact for evaluation. Run B fails a check, and the leaderboard ranks A, C and the current model."></a>
+<figcaption>An agent submits a configuration to the same training workflow the team uses. The evaluator applies the rules we agreed on before the experiment.</figcaption>
+</figure>
+<nav class="chapters" aria-label="Article sections">
+<button type="button" aria-expanded="false" aria-controls="section-list">On this page</button>
+<ol id="section-list">
+<li><a href="#introduction">Introduction</a></li>
+<li><a href="#1-which-parts-of-training-should-the-team-share">Which parts of training should the team share?</a></li>
+<li><a href="#an-example-from-fraud-detection">An example from fraud detection</a></li>
+<li><a href="#2-what-should-a-data-scientist-be-able-to-change">What should a data scientist be able to change?</a></li>
+<li><a href="#3-how-do-we-decide-whether-a-model-is-better">How do we decide whether a model is better?</a></li>
+<li><a href="#4-which-tasks-can-we-delegate-to-ai-agents">Which tasks can we delegate to AI agents?</a></li>
+<li><a href="#why-i-keep-building-this-framework">Why I keep building this framework</a></li>
+</ol>
+</nav>
+<div class="article-copy">
+<p id="introduction">Experimentation is central to machine learning. Yet a team can easily spend more time building data pipelines, writing training loops and getting a model into production than testing ideas. Then the next model comes along and much of that work starts all over again.</p>
+<p>As a manager, I need to understand how someone on my team trained and evaluated a model before I can recommend deploying it. I need the same context as a colleague picking up their work. When everyone writes their own pipeline, I can spend most of a review tracing two sets of code just to find out whether we tested both models on the same data.</p>
+<p>Engineering teams usually agree on how to test, review and ship code while giving each engineer room to decide how to solve a problem. A machine learning pipeline is software too. Why do we so often leave the entire process up to each data scientist?</p>
+<p>That’s why I think companies should invest in their own <strong>machine learning framework</strong>. AI coding tools have made it cheaper to adapt existing libraries to our data and the experiments we run most often. Data scientists and AI agents can then use the same workflow to run experiments, compare results and keep track of what they’ve already tried.</p>
+<p>A framework can cover more than training. Someone has to prepare and maintain data the team can trust, even if there’s no dedicated data engineering team. Once a model is ready, we need a way to deploy it and enough observability to know how it performs in production. This article focuses on <strong>training and experimentation</strong> between those two stages.</p>
+<h2 id="1-which-parts-of-training-should-the-team-share"><a id="1-design-the-training-workflow-around-the-artifact" aria-hidden="true"></a><span>1.</span> Which parts of training should the team share?</h2>
+<p>In most supervised learning projects, training starts with a <strong>dataset</strong> and ends with a <strong>model artifact</strong>, a package we can load to make predictions on new data. Between the two, we decide how to split the data, transform the inputs, fit the model and use its predictions.</p>
+<p>I’d share the code that runs those steps, records the results and packages the model. That’s our <strong>training workflow</strong>. Once the team agrees on what each step takes in and what it returns, a data scientist can change one step without having to rewrite the others.</p>
+<p>If I want to try a different loss function, for instance, I should be able to change that one setting and rerun the experiment. The framework should know which data to train on, how to evaluate both versions and where to save the results so a colleague can compare them.</p>
+<figure>
+<a href="assets/ml-framework-revised/02-workflow.png" aria-label="View full-size illustration. The training workflow starts with a dataset. Split the data, prepare the features and fit the model. Optionally calibrate probabilities and postprocess predictions before saving the model artifact."><img src="assets/ml-framework-revised/02-workflow.png" width="1800" height="1478" alt="The training workflow starts with a dataset. Split the data, prepare the features and fit the model. Optionally calibrate probabilities and postprocess predictions before saving the model artifact."></a>
+<figcaption>The fitted model can go straight into the artifact. Some applications also need calibrated probabilities or a rule for turning a score into a decision.</figcaption>
+</figure>
+<p id="what-do-we-need-to-check-every-time"><a id="why-the-team-needs-a-shared-training-workflow" aria-hidden="true"></a><strong>1. Define the dataset.</strong> Decide what you want to predict (the <strong>target</strong>) and when you need the prediction. For each input (a <strong>feature</strong>), ask whether you could have known its value at that moment. Using information that arrived later is a form of <strong>data leakage</strong>. It can make a model look more accurate in testing than it will be in production.</p>
+<p><strong>2. Split the data.</strong> How will the model be used? If it will predict future events, train on earlier observations and evaluate on later ones. If it needs to work for customers it has never seen, keep each customer’s entire history in one split. Save the split so everyone can use it again.</p>
+<p><strong>3. Prepare the features.</strong> Scaling numerical inputs can help a regularized linear model, while a tree can usually use the original values. For categories, <strong>one-hot encoding</strong> creates an indicator for each category. <strong>Ordinal encoding</strong> preserves a meaningful order, such as low, medium and high. Some models handle categories directly. We <a href="https://scikit-learn.org/stable/common_pitfalls.html#data-leakage">fit any learned transformations on the training data</a> and save them with the model.</p>
+<p><strong>4. Fit the model.</strong> We choose the algorithm and decide which observations it learns from. We might filter out records from a process we’ve retired or sample rare cases more often. I’d make those changes only within the training split. Validation and test data should retain the mix of cases we expect in production. That’s how we find out whether the change helps the model generalize.</p>
+<p>We can also give certain observations more weight in the <strong>loss function</strong>, which determines how much each error counts during training. Or we can design a loss around a business decision. Suppose we’re forecasting demand. Each unit we fall short costs $8 in lost margin, while each excess unit costs $2 to store. A custom loss can penalize a shortage four times as heavily as an equal surplus. Then we can test whether the forecast actually lowers our total cost.</p>
+<p>The last two steps are optional.</p>
+<p><strong>5. Calibrate probabilities.</strong> A model can rank cases correctly and still overestimate how often an event will happen. If we use its probabilities to estimate costs, that matters. A <a href="https://scikit-learn.org/stable/modules/calibration.html">calibrator</a> learns to adjust those probabilities using predictions for observations the model didn’t train on.</p>
+<p><strong>6. Postprocess the prediction.</strong> A product might need a yes or no answer, a ranked list or a forecast in the original units. A threshold, a ranking rule or an inverse transformation turns the model’s output into the form the application needs.</p>
+<p><strong>What goes into the artifact?</strong> We save the <strong>prediction pipeline</strong>, the fitted model and all the transformations it needs to make predictions on new inputs. Splitting the data and sampling the training set happen only during training.</p>
+<p>To keep the workflow <strong>modular</strong>, I’d give components that do the same job a common interface. For a preprocessor, <code>fit</code> learns from the training data and <code>transform</code> applies what it learned to new inputs. Once we agree on what those methods accept and return, anyone can add an encoder without changing the trainer or the evaluation code.</p>
+<h3 id="what-else-can-we-learn-from-the-same-pipeline"><a id="using-the-same-pipeline-for-different-tasks" aria-hidden="true"></a>What else can we learn from the same pipeline?</h3>
+<p>The first two tasks I’d build are <strong>train</strong> and <strong>evaluate</strong>. Training fits the pipeline and saves it. Evaluation loads a saved pipeline, makes predictions on a dataset and calculates the metrics we care about.</p>
+<p>Some questions take several training runs to answer. We can reuse the same trainer for all of them.</p>
+<figure>
+<a href="assets/ml-framework-revised/03-tasks.png" aria-label="View full-size illustration. One pipeline can produce a model artifact, cross-validation scores, a validation curve, a learning curve or a time-based learning curve."><img src="assets/ml-framework-revised/03-tasks.png" width="1800" height="1320" alt="One pipeline can produce a model artifact, cross-validation scores, a validation curve, a learning curve or a time-based learning curve."></a>
+<figcaption>Training returns a fitted model. The other tasks repeat training to show how the score changes as we vary one part of the experiment.</figcaption>
+</figure>
+<p><strong>How much does the result depend on the split?</strong> In <a href="https://scikit-learn.org/stable/modules/cross_validation.html">cross-validation</a>, each split, or <strong>fold</strong>, gives us data for training and a separate sample for validation. I’d compare candidates on the same folds and look at the spread of their scores. An average can hide a model that wins on one split and loses on every other one.</p>
+<p><strong>How much data do we need?</strong> A <a href="https://scikit-learn.org/stable/modules/learning_curve.html">learning curve</a> shows how performance changes as we increase the training sample. A <strong>time-based learning curve</strong> asks how much history is useful. We keep the validation dates and the end of the training period fixed, then extend the start date further into the past.</p>
+<p><strong>How often should we retrain?</strong> Keep the training window the same length, but move it back a month at a time. Score every model on the same validation period. If performance drops sharply when the newest training data is two months old, I’d repeat the test across several periods to see whether retraining more often is worth the cost.</p>
+<p><strong>Which settings matter?</strong> A <strong>validation curve</strong> shows how training and validation scores change as we vary one hyperparameter, like tree depth. We can use it to narrow the range before tuning several hyperparameters together. For <strong>feature selection</strong>, we can repeat a comparison with and without a group of features to see whether they’re worth maintaining.</p>
+<p><strong>Would fine-tuning help?</strong> With a pretrained model, we can continue training on our own data, updating some or all of the weights the model has already learned. I’d compare the original model with the fine-tuned version on the same validation set to see what we gained.</p>
+<p><strong>Has the data changed?</strong> With <strong>adversarial validation</strong> we train a separate classifier to distinguish older observations from newer ones. If it succeeds, the features it relies on give us a place to look for what changed.</p>
+<p>We can build all these experiments from the same four components. The <strong>dataset</strong> supplies the observations. The <strong>pipeline</strong> defines how to turn inputs into predictions. The <strong>trainer</strong> fits that pipeline once. The <strong>task</strong> decides how often to call the trainer, what to vary and what to return.</p>
+<p>I’d standardize how each task reports its results. For every <strong>run ID</strong>, I’d record the configuration, the versions of the data and code, and the splits we used. Training adds a link to the model artifact. Cross-validation adds scores by fold. A validation curve adds the parameter value for each score. That structure lets one evaluation tool read all three results.</p>
+<h3 id="what-do-we-save-after-training">What do we save after training?</h3>
+<p>An engineer should be able to load the artifact on another machine, pass in the same inputs and get the same predictions. That’s true whether the model handles one request at a time or scores a batch of records overnight. Here’s what I’d put in the package for a Python model.</p>
+<pre class="text"><code>model/
+├── pipeline.joblib
+├── model_code/
+│   ├── __init__.py
+│   ├── adapter.py  # optional
+│   ├── transforms.py
+│   ├── estimator.py
+│   └── postprocess.py
+├── requirements.txt
+├── recipe.yaml
+├── schema.json
+└── checks/
+    ├── inputs.json
+    └── expected.json</code></pre>
+<p><strong>The fitted pipeline and its code.</strong> Here <code>pipeline.joblib</code> holds the model and its fitted transformations. Python needs to find the <a href="https://docs.python.org/3/library/pickle.html#what-can-be-pickled-and-unpickled">class definition</a> of any custom transformer, so we keep the module paths we used during training.</p>
+<p><strong>An optional adapter.</strong> If the application sends nested JSON, <code>adapter.py</code> can put the fields into a pandas DataFrame with the right names and types. Transformations that learn from the training data belong inside the fitted pipeline.</p>
+<p><strong>The environment and the recipe.</strong> Pin the dependencies in <code>requirements.txt</code>. In <code>recipe.yaml</code>, record the Python version, what to load, which prediction method to call and a link to the training run. With <a href="https://scikit-learn.org/stable/model_persistence.html">pickle-based formats such as joblib</a>, only load artifacts from a trusted source.</p>
+<p><strong>The inputs, outputs and a check.</strong> The schema defines what the artifact accepts and returns. In <code>checks/</code> I’d save representative inputs and the predictions we expect. We can run that check in a clean environment with only the declared dependencies. That gives the team a way to verify the handoff before anyone integrates the model into an application.</p>
+<h3 id="an-example-from-fraud-detection">An example from fraud detection</h3>
+<p>Suppose we work at an online grocery store. Most fraudulent orders come from new accounts, but we’re seeing a rise in <strong>account takeovers</strong>. Fraudsters are placing orders through accounts our regular customers have used for years.</p>
+<p>We can catch more takeovers by lowering the score at which we block an order. The problem is that we also block more of our regular customers’ own purchases. Repeated <strong>false positives</strong> can cost us a family’s weekly grocery orders. I’d want to know how often we make that mistake on existing accounts, even when the overall numbers improve.</p>
+<p>Our first model used logistic regression because it was a good fit for the infrastructure we had. At the time, the checkout service had to calculate the score itself using the coefficients we gave the engineers.</p>
+<p>Our engineering team has since built an endpoint that can load a trained model. That opens up options like <strong>XGBoost</strong>, whose trees can learn how features interact. A new device, for instance, may carry more risk when the delivery address is also new.</p>
+<p>We also have 32 new features and a year of labeled orders. I’d use the same workflow for three runs, changing one thing at a time. We’ll compare all four models on the same test set.</p>
+<table id="runs" aria-label="Models, features and training windows">
+<thead>
+<tr>
+<th style="text-align: left;">Run</th>
+<th style="text-align: left;">Model</th>
+<th style="text-align: right;">Features</th>
+<th style="text-align: right;">Training data</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Current</td>
+<td style="text-align: left;">Logistic regression</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">3 months</td>
+</tr>
+<tr>
+<td style="text-align: left;">A</td>
+<td style="text-align: left;">XGBoost</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">3 months</td>
+</tr>
+<tr>
+<td style="text-align: left;">B</td>
+<td style="text-align: left;">XGBoost</td>
+<td style="text-align: right;">40</td>
+<td style="text-align: right;">3 months</td>
+</tr>
+<tr>
+<td style="text-align: left;">C</td>
+<td style="text-align: left;">XGBoost</td>
+<td style="text-align: right;">40</td>
+<td style="text-align: right;">12 months</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-what-should-a-data-scientist-be-able-to-change"><a id="2-make-the-workflow-declarative" aria-hidden="true"></a><span>2.</span> What should a data scientist be able to change?</h2>
+<p>A <a href="https://arxiv.org/abs/2107.08148"><strong>declarative workflow</strong></a> separates the description of an experiment from the code that runs it. A data scientist specifies the inputs, transformations, model and training settings in a configuration. The framework assembles the pipeline and runs it. To review two experiments, we can start by comparing their configurations.</p>
+<p>Uber introduced <a href="https://www.uber.com/us/en/blog/introducing-ludwig/">Ludwig</a> in 2019 with a way to declare input features and prediction targets in YAML. NVIDIA’s <a href="https://docs.nvidia.com/nemo-framework/user-guide/latest/nemotoolkit/starthere/fundamentals.html">NeMo</a> uses configuration to define both the model and the trainer. The two frameworks share a design principle, but each defines its own set of choices.</p>
+<p><strong>The hardest part of making a workflow declarative is deciding what to parameterize.</strong> The table above leaves one question open. How well would our current logistic regression perform with Run B’s 40 features?</p>
+<p>I’d want to start from B, replace <a href="https://xgboost.readthedocs.io/en/stable/python/sklearn_estimator.html">XGBoost</a> with logistic regression and keep the preprocessing, training dates and evaluation exactly the same. If choosing a model also determines which features it gets, I can’t make that comparison.</p>
+<p>Here’s how I’d separate those decisions.</p>
+<ul>
+<li>The <strong>dataset</strong> specifies which observations to use, which columns are features and what we want to predict.</li>
+<li>The <a href="https://scikit-learn.org/stable/modules/compose.html"><strong>pipeline</strong></a> specifies how to transform each input, which model to fit and whether to calibrate its predictions.</li>
+<li>The <strong>trainer</strong> controls how we sample or weight the training examples and when to stop training.</li>
+</ul>
+<p>I’ve kept the fraud example simple so it’s easy to see how the dataset, pipeline and trainer fit together. With a more complex model, we could use the same approach to compare two neural network architectures while keeping the training data and evaluation fixed.</p>
+<p>The excerpts below show <strong>Run B</strong> in Python and YAML. The target, <code>is_fraud</code>, tells us whether fraud was confirmed within 30 days.</p>
+<figure class="mlc-figure">
+<a href="assets/ml-framework-revised/04-declarative.png" aria-label="View full-size illustration. Run B in Python and YAML. Both excerpts show five of the 40 inputs, one-hot encoding for payment method and device type, and an XGBoost classifier with 500 trees."><img src="assets/ml-framework-revised/04-declarative.png" width="1800" height="2244" alt="Run B in Python and YAML. Both excerpts show five of the 40 inputs, one-hot encoding for payment method and device type, and an XGBoost classifier with 500 trees."></a>
+<div class="mlc-example"><div class="mlc-files"><div class="mlc-file"><div class="mlc-head"><svg width="25" height="30" viewBox="0 0 32 42" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5H20L30.5 12V40.5H1.5ZM20 1.5V12h10.5M8 21H23M8 29H19"/></svg><b>Python</b><span>train.py</span></div><pre class="mlc-source" aria-label="Python"><code><span class="mlc-word">from</span> joblib <span class="mlc-word">import</span> dump
+<span class="mlc-word">from</span> sklearn <span class="mlc-word">import</span> compose, preprocessing
+<span class="mlc-word">from</span> sklearn.pipeline <span class="mlc-word">import</span> <span class="mlc-word">make_pipeline</span>
+<span class="mlc-word">from</span> xgboost <span class="mlc-word">import</span> <span class="mlc-word">XGBClassifier</span>
+
+<b># Dataset</b>
+features = [
+    <span class="mlc-str">"amount"</span>,
+    <span class="mlc-str">"account_age_days"</span>,
+    <span class="mlc-str">"orders_30d"</span>,
+    <span class="mlc-str">"payment_method"</span>,
+    <span class="mlc-str">"device_type"</span>,
+<span class="mlc-str">    # 35 more features omitted</span>
+]
+X, y = train[features], train[<span class="mlc-str">"is_fraud"</span>]
+
+<b># Pipeline</b>
+<span class="mlc-word">def</span> build_pipeline(seed):
+    cats = [<span class="mlc-str">"payment_method"</span>, <span class="mlc-str">"device_type"</span>]
+    encode = preprocessing.<span class="mlc-word">OneHotEncoder</span>(
+        handle_unknown=<span class="mlc-str">"ignore"</span>,
+        sparse_output=False,
+    )
+    prep = compose.<span class="mlc-word">ColumnTransformer</span>(
+        [(<span class="mlc-str">"onehot"</span>, encode, cats)],
+        remainder=<span class="mlc-str">"passthrough"</span>,
+    )
+    model = <span class="mlc-word">XGBClassifier</span>(
+        n_estimators=<span class="mlc-num">500</span>, max_depth=<span class="mlc-num">6</span>,
+        learning_rate=<span class="mlc-num">0</span>.<span class="mlc-num">1</span>, random_state=seed,
+    )
+    <span class="mlc-word">return</span> <span class="mlc-word">make_pipeline</span>(prep, model)
+
+<b># Trainer</b>
+<span class="mlc-word">def</span> fit(X, y, seed):
+    pipeline = build_pipeline(seed)
+    pipeline.fit(X, y)
+    dump(pipeline, <span class="mlc-str">"pipeline.joblib"</span>)
+
+fit(X, y, seed=<span class="mlc-num">42</span>)</code></pre></div><div class="mlc-file"><div class="mlc-head"><svg width="25" height="30" viewBox="0 0 32 42" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5H20L30.5 12V40.5H1.5ZM20 1.5V12h10.5M8 21H23M8 29H19"/></svg><b>YAML</b><span>fraud.b.yaml</span></div><pre class="mlc-source" aria-label="YAML"><code><span class="mlc-word">model_name</span>: fraud.b
+<span class="mlc-word">profile</span>: local
+<span class="mlc-word">problem</span>: binary
+
+<b>dataset</b>:
+  <span class="mlc-word">features</span>:
+    - amount
+    - account_age_days
+<mark>    - orders_30d</mark>
+<mark>    - payment_method</mark>
+<mark>    - device_type</mark>
+<span class="mlc-str">    # 35 more features omitted</span>
+  <span class="mlc-word">label</span>:
+    <span class="mlc-word">definition</span>: is_fraud
+    <span class="mlc-word">dtype</span>: int
+
+<b>pipeline</b>:
+  <span class="mlc-word">preprocessors</span>:
+    - <span class="mlc-word">columns</span>:
+        - payment_method
+        - device_type
+      <span class="mlc-word">steps</span>:
+        - <span class="mlc-word">name</span>: one_hot_encoder
+  <span class="mlc-word">estimator</span>:
+    <span class="mlc-word">name</span>: xgboost_classifier
+    <span class="mlc-word">parameters</span>:
+      <span class="mlc-word">iterations</span>: <span class="mlc-num">500</span>
+      <span class="mlc-word">depth</span>: <span class="mlc-num">6</span>
+      <span class="mlc-word">learning_rate</span>: <span class="mlc-num">0</span>.<span class="mlc-num">1</span>
+
+<b>trainer</b>:
+  <span class="mlc-word">seed</span>: <span class="mlc-num">42</span>
+  <span class="mlc-word">strategy</span>:
+    <span class="mlc-word">optimize</span>: binary_log_loss
+    <span class="mlc-word">direction</span>: min</code></pre><div class="mlc-change"><span>Run B uses 40 features</span><div>Five are shown here</div></div></div></div></div>
+<figcaption>Three of Run B’s new inputs are highlighted. We use the order count as it is and one-hot encode the payment method and device type.</figcaption>
+</figure>
+<p>I’d save the settings the framework actually used, including the defaults. Otherwise, a library upgrade could change the learning rate without leaving any trace in the two configurations I’m reviewing.</p>
+<h3 id="trying-a-new-preprocessor">Trying a new preprocessor</h3>
+<p>A configuration file can only describe options we’ve made available. What happens when a data scientist wants to try a transformation nobody has written yet?</p>
+<p>I’d let them supply a Python module with the experiment. At the start of the job, the framework registers the transformation under a name the configuration can refer to. This <strong>registry</strong> lasts for one run, so a project can try new code without changing how anyone else trains a model.</p>
+<p>Before we rely on the result, I’d check that we can save the new pipeline, load it on another machine and reproduce the predictions. I’d leave the code with the project until a second team needs it.</p>
+<h3 id="choosing-a-task-and-a-profile"><a id="choosing-a-task-from-the-terminal" aria-hidden="true"></a><a id="running-a-validation-curve-from-the-terminal" aria-hidden="true"></a><a id="submitting-a-training-job" aria-hidden="true"></a>Choosing a task and a profile</h3>
+<p>The <code>train</code> task fits the pipeline and saves the model. The <strong>profile</strong> tells the framework where to run it. In this example, we’ve defined two profiles in <code>mlproject.yaml</code>. I can train on my laptop with <code>local</code> or send the same job to SageMaker with <code>remote</code>.</p>
+<div class="cli"><div class="cli-heading"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l7 7-7 7m10 0h8"/></svg>Terminal</div><pre class="terminal"><code><b>ml run</b> fraud.b <span class="opt">--task</span> <span class="value">train</span> <span class="opt">--profile</span> <span class="value">local</span>
+<b>ml run</b> fraud.b <span class="opt">--task</span> <span class="value">train</span> <span class="opt">--profile</span> <span class="value">remote</span></code></pre></div>
+<p>We set the maximum tree depth to 6. Does that choice hold up over time? Would shallower trees do just as well?</p>
+<p>In <code>fraud.b.yaml</code>, we list <code>train</code> and both validation tasks under <strong><code>tasks</code></strong>, at the same level as <code>dataset</code>, <code>pipeline</code> and <code>trainer</code>.</p>
+<div class="cli task-config"><div class="cli-heading">fraud.b.yaml</div><pre class="terminal"><code><b>tasks</b>:
+  <span class="key">train</span>:
+    <span class="key">outputs</span>: {<span class="key">predictions</span>: <span class="number">true</span>}
+  <span class="key">cross_validation</span>:
+    <span class="key">folds</span>: <span class="number">5</span>
+    <span class="key">splitter</span>: forward_time
+  <span class="key">validation_curves</span>:
+    <span class="key">cv</span>: <span class="value">cross_validation</span>
+<span class="parameter-line">    <span class="key">parameter</span>: pipeline.estimator.parameters.depth</span>
+    <span class="key">values</span>: [<span class="number">2</span>, <span class="number">4</span>, <span class="number">6</span>, <span class="number">8</span>, <span class="number">10</span>]</code></pre></div>
+<p>Since <code>fraud.b.yaml</code> sets <code>profile: local</code> by default, we can run both checks locally by changing just <code>--task</code>.</p>
+<div class="cli"><div class="cli-heading"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l7 7-7 7m10 0h8"/></svg>Terminal</div><pre class="terminal"><code><b>ml run</b> fraud.b <span class="opt">--task</span> <span class="value">cross_validation</span>
+<b>ml run</b> fraud.b <span class="opt">--task</span> <span class="value">validation_curves</span></code></pre></div>
+<p>The first command checks depth 6 across five periods. Each time, we train on earlier data and validate on the period that follows. The second command compares five depths. The line <code>cv: cross_validation</code> tells it to reuse the same splits, so we can see whether a shallower tree did better consistently or just had one exceptionally good period.</p>
+<h2 id="3-how-do-we-decide-whether-a-model-is-better"><a id="3-evaluation-and-the-leaderboard" aria-hidden="true"></a><span>3.</span> How do we decide whether a model is better?</h2>
+<p>I’d use <strong>model metrics</strong> to choose a candidate for a live test and <strong>business metrics</strong> to decide whether it should replace the model in production.</p>
+<p>Take <strong>recall</strong>, the share of fraudulent orders we catch. Suppose the two models agree on every fraudulent order from last month except 11. Our current model would block one $500 order. The new model would block the other ten, worth $20 each. The new model catches nine more cases, so recall goes up. But the value of the fraud we stop on those 11 orders falls from $500 to $200.</p>
+<p>Past orders can tell us how much fraud we would have stopped. They can’t tell us whether a regular customer would come back after we declined a legitimate purchase. In a live test, I’d want to see fraud losses per 1,000 checkout attempts fall without a drop in checkout completion or the share of customers who buy again within 30 days.</p>
+<h3 id="choosing-a-metric-and-setting-limits"><a id="how-much-fraud-can-we-detect-within-the-limit" aria-hidden="true"></a>What should the evaluator optimize?</h3>
+<p>In the validation curve, we used log loss to compare probability estimates. For the leaderboard, I’d maximize <strong>recall at 5% FPR</strong>. What’s the largest share of fraudulent orders we can catch while blocking at most 5% of legitimate orders?</p>
+<p>The evaluator calculates this metric from each model’s scores and the labels. Run A catches 840 of 1,000 fraudulent orders (<strong>84% recall</strong>) and flags 400 of 10,000 legitimate orders (<strong>4% false positive rate</strong>, or FPR). The 5% is a ceiling, so I’d report the actual rate alongside recall.</p>
+<p>I’d add one more rule to protect regular customers. On <strong>existing accounts</strong> (at least 90 days old), the current model blocks 4% of legitimate orders. We check each candidate against that <strong>4% limit</strong> using the same <a href="https://scikit-learn.org/stable/modules/classification_threshold.html">decision threshold</a> we used to measure its overall recall.</p>
+<h3 id="comparing-models-on-the-same-data"><a id="comparing-models-on-the-same-orders" aria-hidden="true"></a>Comparing models on the same data</h3>
+<p>If two people on the team use different validation splits, their best scores can be hard to compare. One may have tested a model on a particularly easy period. A shared <strong>leaderboard</strong> lets each person choose how to train and tune a model while giving everyone the same final comparison.</p>
+<p>For each version of the leaderboard, <strong>we fix the test data, labels and scoring rules</strong>. When we have enough data, I’d reserve a separate period for a final check on the model we choose.</p>
+<figure>
+<a href="assets/ml-framework-guide/05-evaluation.png" aria-label="View full-size illustration. Training includes validation and early stopping. The fixed leaderboard test set is reused to rank candidates. When enough data is available, a separate production holdout is scored only after the model and threshold are frozen."><img src="assets/ml-framework-guide/05-evaluation.png" width="1800" height="798" alt="Training includes validation and early stopping. The fixed leaderboard test set is reused to rank candidates. When enough data is available, a separate production holdout is scored only after the model and threshold are frozen."></a>
+<figcaption>A time-based split when we have enough data for all three stages. Only the training period is divided into folds.</figcaption>
+</figure>
+<ul>
+<li><strong>Training and validation.</strong> We fit models, tune parameters and decide when to stop training. Each cross-validation fold has its own validation rows.</li>
+<li><strong>Leaderboard test set.</strong> The evaluator reports recall at 5% FPR and checks the false positive rate on existing accounts at each model’s threshold. We use the results to choose between models, so this set becomes part of development.</li>
+<li><strong>Production holdout.</strong> Once we’ve chosen a candidate, we freeze the artifact and threshold. Then we compare the candidate with the current model on data nobody has used to make those choices.</li>
+</ul>
+<h3 id="what-if-we-dont-have-enough-data">What if we don’t have enough data?</h3>
+<p>What matters here is how many examples we have of the events we care about. If we split a handful of rare cases across two test periods, a single prediction could change the conclusion in either one.</p>
+<p>In that situation, I’d keep one fixed set for the leaderboard and skip the separate holdout. I’d do most of the experimentation inside cross-validation and send only the strongest candidates to the leaderboard. Each time we use a score to decide what to try next, we learn something about those particular orders. We can <a href="https://research.google/blog/the-reusable-holdout-preserving-validity-in-adaptive-data-analysis/">overfit the test set</a> even if the estimator never trained on a single one of them.</p>
+<p>For an independent check, we can freeze the model and threshold and score new orders alongside the current model. The current model still makes the decisions. Once the 30-day reporting window closes, we can compare the predictions on orders whose outcomes we can observe.</p>
+<h3 id="where-did-we-gain-and-where-did-we-lose">Where did we gain and where did we lose?</h3>
+<p>Checkout completion can rise overall even as it falls for regular customers. Each segment’s weight in the overall rate depends on its share of checkout attempts. A smaller segment may barely move the average and still account for a large share of revenue.</p>
+<p>I’d make <strong>segment analysis</strong> part of every model review. Before training, we agree on which segments to track and what would rule out a model. For each segment, the evaluator compares the number and rate of errors for the current model and the candidate. We use the same segments to measure business results in a live test.</p>
+<p>Run B raises recall at 5% FPR from 79% to 89%. Of the 300 orders linked to account takeovers, it catches 255, up from 210. It also blocks <strong>50 fewer legitimate orders</strong> overall. Which customers see fewer false alarms?</p>
+<table id="false-alarms" aria-label="Legitimate orders flagged by account age">
+<thead>
+<tr>
+<th style="text-align: left;">False alarms</th>
+<th style="text-align: right;">Current</th>
+<th style="text-align: right;">Run B</th>
+<th style="text-align: right;">Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">New accounts</td>
+<td style="text-align: right;">180 (9%)</td>
+<td style="text-align: right;">50 (2.5%)</td>
+<td style="text-align: right;">−130</td>
+</tr>
+<tr>
+<td style="text-align: left;">Existing accounts</td>
+<td style="text-align: right;">320 (4%)</td>
+<td style="text-align: right;">400 (5%)</td>
+<td style="text-align: right;">+80</td>
+</tr>
+<tr>
+<td style="text-align: left;">All accounts</td>
+<td style="text-align: right;">500 (5%)</td>
+<td style="text-align: right;">450 (4.5%)</td>
+<td style="text-align: right;">−50</td>
+</tr>
+</tbody>
+</table>
+<p>Run B flags 130 fewer of the 2,000 legitimate orders on new accounts. For the 8,000 legitimate orders on existing accounts, the false positive rate rises from 4% to 5%. That one percentage point means <strong>80 more blocked purchases</strong>. I’d rule out B because it exceeds the 4% limit we set for existing accounts.</p>
+<p>I’d also investigate possible <strong>model bias</strong>. In this test, Run B was twice as likely to block a legitimate order on an existing account as on a new one. Does that gap persist when we compare similar orders across several weeks? How many customers would we have turned away more than once?</p>
+<h3 id="can-we-trust-the-probabilities">Can we trust the probabilities?</h3>
+<p>Two models can flag exactly the same orders and still assign them very different probabilities. If the business uses those probabilities, I’d also check <strong>calibration</strong>. Within each segment, we group orders with similar predicted probabilities and compare the average prediction with the fraction that turned out to be fraudulent.</p>
+<p>For one group, Run B predicted 78% on average and the observed rate was 75.8%. That’s a gap of 2.2 percentage points. If the model underestimated risk in another group, the overall average could look fine.</p>
+<p>We agree in advance on the groups, the minimum number of observations and the largest gap we’ll accept. Here the limit is three percentage points in any required group. If there’s too little data to judge, the evaluator flags the result for review.</p>
+<h3 id="ranking-the-models-that-passed">Ranking the models that passed</h3>
+<p>The leaderboard ranks the models that passed our checks. The <strong>experiment logbook</strong> keeps a record of every run. If a colleague suggests using device history six months from now, I’d like them to find B and see what happened to existing customers.</p>
+<p>We can use a tool like <a href="https://wandb.ai/site/experiment-tracking/">Weights &amp; Biases</a> to save the configuration, scores, threshold and findings together.</p>
+<figure>
+<a href="assets/ml-framework-revised/06-leaderboard.png" aria-label="View full-size illustration. A and C tie on recall. A has higher precision. Run B catches the most fraud, but flags 5% of legitimate orders on existing accounts, above the 4% limit."><img src="assets/ml-framework-revised/06-leaderboard.png" width="1800" height="1588" alt="A and C tie on recall. A has higher precision. Run B catches the most fraud, but flags 5% of legitimate orders on existing accounts, above the 4% limit."></a>
+<div class="mlb" id="model-leaderboard" data-ml-board hidden></div><figcaption>We rank eligible models by recall at 5% FPR. All four scored the same 11,000 orders. The numbers are illustrative.</figcaption>
+</figure>
+<p>A and C both caught 840 fraudulent orders. To break the tie, we use <strong>precision</strong>, the share of flagged orders that were fraudulent. A flagged 1,240 orders in total, so its precision was 67.7%. C flagged 1,320, giving it 63.6%. A caught just as much fraud while blocking 80 fewer legitimate orders.</p>
+<p>I’d take A to the production holdout. I’d also keep working on B. Can we keep the gains on account takeovers without blocking more of our regular customers?</p>
+<h2 id="4-which-tasks-can-we-delegate-to-ai-agents"><a id="4-bringing-agents-into-the-workflow" aria-hidden="true"></a><span>4.</span> Which tasks can we delegate to AI agents?</h2>
+<p>I’d been training and evaluating models this way for years before I started using AI agents. One reason I built a shared workflow was to make it easy for a colleague to pick up an experiment where I’d left off.</p>
+<p>As agents became more capable, I started bringing them into that same workflow. An agent can read the logbook, compare past runs and suggest what to try next. Because the workflow is <strong>declarative</strong>, I can put the agent’s proposed configuration next to the one I used last time and see exactly what would change.</p>
+<p>Once we agree on what to try, the agent runs the experiment. The evaluator scores the model on the same data and applies the same rules as before. That leaves us time in the review to discuss what the result means and what we still can’t explain.</p>
+<h3 id="what-do-we-put-in-a-skill">What do we put in a skill?</h3>
+<p>A <strong>skill</strong> is a reusable set of instructions that tells an agent when and how to carry out a task. With <a href="https://code.claude.com/docs/en/skills">Claude Code</a> or <a href="https://developers.openai.com/codex/skills/">Codex</a>, we can write those instructions in a <code>SKILL.md</code> file.</p>
+<p>I’d organize the skills around the work we want to delegate.</p>
+<ul>
+<li><strong>Review past experiments.</strong> Find related runs, check whether we can compare them and read the findings the team recorded.</li>
+<li><strong>Propose an experiment.</strong> Explain what the evidence suggests, what’s still uncertain and which comparison could resolve it.</li>
+<li><strong>Create a new estimator.</strong> Check whether an estimator in the <a href="#trying-a-new-preprocessor">registry</a> already supports the change. If it does, update the configuration. Otherwise, implement a new estimator in the project and register it under its own name.</li>
+<li><strong>Run the comparison.</strong> Validate the configuration, run the task and compare the results with the baseline, including the segments we care about.</li>
+<li><strong>Record the findings.</strong> Link the conclusion to the runs that support it and note any questions we left open.</li>
+</ul>
+<p>I’d include a working example in the estimator skill. For a custom random forest, the agent would decorate the class with <code>@register.estimator("forest")</code> and export it from the project’s <code>estimators</code> package. Anyone on the team could then select it by setting <code>pipeline.estimator.name</code> to <code>forest</code> in YAML. I’d have the agent verify that the pipeline makes the same predictions after we save and reload it.</p>
+<p>The agent’s <strong>harness</strong> connects it to the tools it needs and enforces the rules the team has agreed on. For example, the agent can submit a model for evaluation while the team controls the test set and scoring rules. For a long training job, we can also set a time limit.</p>
+<h3 id="one-question-can-take-several-runs">One question can take several runs</h3>
+<p>An <strong>experiment</strong> groups the work we do to answer one question. Each task gets its own <strong>run ID</strong>. If an agent runs a validation curve, then trains a model with the chosen settings, I want to see both results and how one led to the other.</p>
+<p>For the grocery store, I’d group A, B and C under <code>order-features</code>. Each run records who requested it, which configuration it used and where to find its outputs.</p>
+<h3 id="what-does-the-evidence-suggest-we-try-next"><a id="how-do-we-steer-the-next-experiment" aria-hidden="true"></a>What does the evidence suggest we try next?</h3>
+<p>Comparing <a href="#runs">Runs A and B</a>, the agent finds that B caught 25 more orders linked to account takeovers. It also flagged 120 more legitimate orders on existing accounts. <strong>Did the same features cause both changes?</strong></p>
+<p>The agent notices that we introduced all 32 features at once. It proposes two more runs. One would add only purchase history to A. The other would add only device and payment information. With A and B, we’d have all four combinations and could see whether the extra false alarms appear only when we use both sets together.</p>
+<p>The fraud team has a hunch that B is blocking regular customers who’ve changed phones. We agree to check how often A and B flagged legitimate orders placed on a new device for delivery to a familiar address. The agent can do that with the predictions we’ve already saved, then track the same group in both new runs.</p>
+<figure>
+<a href="assets/ml-framework-revised/07-logbook.png" aria-label="View full-size illustration. Run B’s logbook. The agent proposes testing each set of features separately. The team adds a check for false alarms on orders placed from a new device for delivery to a familiar address."><img src="assets/ml-framework-revised/07-logbook.png" width="1800" height="1532" alt="Run B’s logbook. The agent proposes testing each set of features separately. The team adds a check for false alarms on orders placed from a new device for delivery to a familiar address."></a>
+<div class="mlb" id="experiment-logbook" data-ml-log hidden></div><figcaption>The logbook records why the agent proposed two more runs and what the team added to the comparison.</figcaption>
+</figure>
+<h3 id="checking-the-candidate-before-deployment">Checking the candidate before deployment</h3>
+<p>The team makes the final comparison. Once we choose a candidate, we freeze its artifact and threshold. If we reserved a production holdout, the evaluation service scores the candidate and current model on that same untouched data. The agent running experiments has no access to the holdout.</p>
+<p>If Run A holds up, I’d recommend a live test. We still need to find out whether it reduces fraud losses without costing us repeat business. I’d compare fraud losses per 1,000 checkout attempts, checkout completion and the share of regular customers who buy again within 30 days.</p>
+<h2 id="why-i-keep-building-this-framework">Why I keep building this framework</h2>
+<p>At Cornershop, we were a small team of data scientists building fraud models for several countries. One question we had was whether we’d catch more fraud in Mexico by training on Mexican orders alone or by including orders from other countries.</p>
+<p>If a colleague had already trained one of those models, I wanted to be able to pick up their experiment and run the other half of the comparison. That’s why we started building our first framework. We could try a lot more ideas if we could build on each other’s work.</p>
+<p>After Uber acquired Cornershop, I joined Uber’s grocery fraud team. That’s where I first worked with <strong>declarative machine learning</strong>. I trained neural networks there and could change the inputs, the transformations and even the architecture of the network in a configuration file. I loved working that way. I took the idea back to Cornershop to finish the framework we’d started.</p>
+<p>Ten years after working on PC Factory’s distribution system for my thesis, I returned as a consultant. Every day, the distribution team had to decide how many units of each product to ship to each store. I built the optimizer that calculated those quantities and the web application the team used to review its recommendations.</p>
+<p>Two stores with the same sales forecast could need very different shipments today. The optimizer had to account for how much stock each store had on hand and how long that stock had to last until the next delivery. When the warehouse couldn’t cover every store’s needs, the optimizer had to decide how to divide the available stock among them.</p>
+<p>I built three models to forecast sales over the next 14 days for each product at each store. One estimated the probability of selling at least one unit. The other two estimated how many units would sell, one for lower sales volumes and one for higher volumes.</p>
+<p>At Cornershop, I’d needed a framework so we could work together. At PC Factory, I needed one because I was working alone. With the optimizer and the web application to deliver as well, I built a smaller version that let me swap out any of the three models in the configuration and see whether the final forecast improved.</p>
+<p>When I joined Galgo to build the data science team, one of the first things I did was set up two repositories. One contained the training workflow I’ve described here. The other let us load the artifact we’d just evaluated into a service and make predictions available through an endpoint.</p>
+<p>We put five real-time models and three or four batch models into production. Alongside our pricing and credit risk models, we had two fraud models, one for onboarding and one for checkout. A daily conversion model helped the sales team prioritize leads. The collections team used a batch model to prioritize its work, too.</p>
+<p>I later joined Mercado Libre in a senior staff product role on the Search Ads team. Our bidder used a <strong>correction factor</strong> to adjust the prediction it received from the pGMV model before calculating how much to bid for an ad. My first job was to build an evaluation framework to see how different ways of estimating that factor would affect our business results.</p>
+<p>The model that estimated the correction factor was small enough to train on my laptop. I ended up building a lightweight version of my training framework and running experiments alongside the machine learning team. This time I brought an AI agent into the workflow.</p>
+<p>One of the machine learning engineers proposed a new estimator. With the agent’s help, we changed its loss function to penalize prediction errors according to what they cost the business. When we ran the evaluation again, we saw a clear improvement in the metric I’d built the framework to measure.</p>
+<p>Agents are improving so quickly that I can imagine one handling everything from the first experiment to deployment.</p>
+<p>The more of that work we delegate, the more important the <strong>harness</strong> becomes. The team decides what the agent can change and what counts as an improvement. If the agent recommends a model, we can trace that recommendation back to the experiments, see which customers might be worse off and decide whether to proceed.</p>
+<p><strong>Even if an agent runs the entire process, we still own the model and the consequences of putting it into production.</strong></p>
+</div>
+</article>
+</main>
+<script>
+// Illustrative threshold sweeps on one fixed leaderboard test set, shared by both figures.
+(function () {
+  const segments = [
+    {key:'new', label:'New accounts', positives:600, negatives:2000},
+    {key:'existing', label:'Existing accounts', positives:400, negatives:8000},
+  ];
+  // Investigators confirmed a takeover for this subset of the 400 frauds on older accounts.
+  const takeoverOrders = 300;
+  const positives = segments.reduce((count,s)=>count+s.positives,0);
+  const negatives = segments.reduce((count,s)=>count+s.negatives,0);
+  const rules = {maxFpr:5, maxExistingFpr:4, maxGap:3};
+  // Counts are cumulative as the cutoff falls. All segments use one cutoff per model.
+  function point(threshold, tpNew, tpExisting, fpNew, fpExisting, takeovers) {
+    const tp=tpNew+tpExisting, fp=fpNew+fpExisting;
+    return {threshold, tp, fp, takeovers, caught:{new:tpNew,existing:tpExisting},
+      falseAlerts:{new:fpNew,existing:fpExisting},
+      recall:100*tp/positives, precision:100*tp/(tp+fp), fpr:100*fp/negatives};
+  }
+  const rank = (a,b)=>b.recall-a.recall || b.precision-a.precision;
+  function selectThreshold(points){
+    return points.filter(p=>p.fpr<=rules.maxFpr).sort(rank)[0];
+  }
+  const runs = [
+    {
+      id:'Current', agent:0, model:'Logistic regression', inputs:'8 features · 3 months', trees:null, gap:1.7,
+      sweep:[point(.76,490,258,130,270,198), point(.68,510,280,180,320,210), point(.62,540,300,220,390,226)],
+      plan:'Check that the endpoint reproduces the checkout scores for the current logistic regression. Evaluate it on the fixed set of orders.',
+      finding:'The current model caught 210 of 300 confirmed takeover orders. It flagged 320 of 8,000 legitimate orders on existing accounts (4%).',
+      next:'Train XGBoost on the same eight features and the same three months of orders.',
+      author:'Team', nextAuthor:'Agent 1',
+    },
+    {
+      id:'A', agent:1, model:'XGBoost', inputs:'8 features · 3 months', trees:500, gap:1.4,
+      sweep:[point(.81,520,278,95,235,211), point(.74,540,300,120,280,230), point(.66,561,324,160,375,246)],
+      plan:'Train XGBoost with 500 trees. Keep the features and training dates from the current logistic regression.',
+      finding:'On existing accounts, A caught 20 more takeover orders and raised 40 fewer false alarms than the current model.',
+      next:'Keep the XGBoost settings and training dates fixed. Add purchase history, device and payment features.',
+      author:'Agent 1', nextAuthor:'Agent 2',
+    },
+    {
+      id:'C', agent:2, model:'XGBoost', inputs:'40 features · 12 months', trees:500, gap:2.1,
+      sweep:[point(.82,514,280,125,240,210), point(.72,540,300,160,320,225), point(.65,558,325,185,380,245)],
+      plan:'Keep all 40 features from B and extend the training window from three months to a year.',
+      finding:'Compared with B, the false positive rate on existing accounts fell from 5% to 4%. We caught 30 fewer orders linked to takeovers.',
+      next:'Compare C with A. Both found 840 cases of fraud. How many legitimate orders did each flag?',
+      author:'Agent 2', nextAuthor:'Agent 2',
+    },
+    {
+      id:'B', agent:2, model:'XGBoost', inputs:'40 features · 3 months', trees:500, gap:2.2,
+      sweep:[point(.85,510,306,45,320,222), point(.76,550,340,50,400,255), point(.67,570,360,75,460,270)],
+      plan:'Of the 32 features we’re adding to A, 16 describe past purchases. The other 16 describe devices and payments.',
+      finding:'Compared with A, B caught 25 more orders linked to takeovers and raised 120 more false alarms on existing accounts.',
+      next:'We added both sets of features at once. I’d test each set separately to see if we can catch more takeovers without the extra false alarms.',
+      author:'Agent 2', nextAuthor:'Agent 2',
+      decision:'We’ll run both tests and track false alarms on orders placed from a new device for delivery to a familiar address.',
+    },
+  ].map(run=>({...run,...selectThreshold(run.sweep)}));
+  const baseline = runs.find(run=>run.id==='Current');
+  const rows = runs.map(run => {
+    const breakdown = segments.map(s=>{
+      const caught=run.caught[s.key], fp=run.falseAlerts[s.key];
+      const delta=100*(fp-baseline.falseAlerts[s.key])/s.negatives;
+      return {...s,caught,recall:100*caught/s.positives,delta,fp,
+        precision:100*caught/(caught+fp),fpr:100*fp/s.negatives};
+    });
+    const failures = [];
+    const existing = breakdown.find(s=>s.key==='existing');
+    if(existing.fpr>rules.maxExistingFpr) failures.push('Flags '+existing.fp+' legitimate orders on existing accounts. The limit is '+(rules.maxExistingFpr*existing.negatives/100)+'.');
+    if(run.gap>rules.maxGap) failures.push('Calibration gap exceeds '+rules.maxGap+' pp.');
+    return {...run,breakdown,existingFpr:existing.fpr,failures,name:run.agent?'Run '+run.id:run.id,eligible:failures.length===0};
+  }).sort((a,b)=>Number(b.eligible)-Number(a.eligible)||rank(a,b));
+  rows.forEach((run,i)=>{run.rank=run.eligible?i+1:null;});
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {rows, rules, positives, negatives, takeoverOrders, selectThreshold};
+    return;
+  }
+
+  const icon = (path, view = 24) => '<svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 '+view+' '+view+'">'+path+'</svg>';
+  const down = icon('<path d="m6 9 6 6 6-6"/>');
+  const cross = icon('<path d="M6 6l12 12M6 18 18 6"/>');
+  const ranking = icon('<path d="M2 5h2M2 12h2M2 19h2"/><path stroke-width="3" d="M9 5h13M9 12h9M9 19h5"/>');
+  const notebook = icon('<path d="M5 2.5h15v19H5zm-2 4h4M3 12h4m-4 5.5h4M11 8h5m-5 4h4"/>');
+  const stars = icon('<path stroke="none" fill="currentColor" d="M12 0l1.5 8.4L21 3l-5.4 7.5L24 12l-8.4 1.5L21 21l-7.5-5.4L12 24l-1.5-8.4L3 21l5.4-7.5L0 12l8.4-1.5L3 3l7.5 5.4z"/>');
+  const shield = icon('<path d="M12 2L3 5v6q1 7 9 11 8-4 9-11V5zM8 11l3 3 5-5"/>');
+  const pencil = icon('<path d="m15 5 4 4M3 21l5-1L21 7q1-1 0-2l-2-2q-1-1-2 0L4 16z"/>');
+  const pick = id => rows.find(r=>r.id===id);
+  const number = (n,dec) => n.toFixed(dec);
+  const metric = (value, label, extra = '') => '<span class="mb-val '+extra+'"><span class="mb-key">'+label+'</span><b>'+value+'</b></span>';
+  const scores = r => metric(number(r.recall,0)+'%','Recall')+
+    metric(number(r.precision,1)+'%','Precision')+metric(number(r.fpr,1)+'%','All FPR')+
+    metric(number(r.existingFpr,1)+'%','Existing FPR',r.existingFpr>rules.maxExistingFpr?'mb-breach':'');
+  const title = (symbol,name) => '<div class="mb-heading">'+symbol+'<strong>'+name+'</strong></div>';
+  const settings = r => r.model+' · '+r.inputs.split(' · ').map(value=>'<span style="white-space:nowrap">'+value+'</span>').join(' · ');
+  function breakdown(r) {
+    const header = r.id==='Current' ? 'False alarms by account age' : 'False alarms by account age vs. current model';
+    return '<div class="mb-segments"><b>'+header+'</b>'+r.breakdown.map(s=>{
+      const change = s.delta===0?'No change':(s.delta>0?'+':'−')+Math.abs(s.delta)+' pp';
+      const style = s.delta>0?'mb-breach':'';
+      const subset = s.key==='existing' ? ' · Takeover orders caught '+r.takeovers+' of '+takeoverOrders : '';
+      return '<div class="mb-segment"><span>'+s.label+'</span><span>'+s.fp+' of '+s.negatives.toLocaleString('en-US')+'</span>'+
+        '<b>'+s.fpr+'%</b><b class="'+style+'">'+(r.id==='Current'?'Baseline':change)+'</b>'+
+        '<small>Fraud caught '+s.caught+' of '+s.positives+' ('+Number(number(s.recall,1))+'%)'+subset+'</small></div>';
+    }).join('')+'</div>';
+  }
+  function row(r,still){
+    const kind = r.rank===1?' mb-lead':!r.eligible?' mb-out':'';
+    const rowText = '<span class="mb-place">'+(r.rank||cross)+'</span>'+
+      '<span class="mb-id"><b>'+r.name+'</b><span class="mb-model">'+settings(r)+'</span></span>'+scores(r);
+    const opened = 'mb-note-'+r.id;
+    const accessible=[r.rank?'Rank '+r.rank:'Unranked',r.name,r.model,r.inputs,
+      'Recall at 5% FPR, '+r.recall+'%', 'Precision '+number(r.precision,1)+'%', 'False positive rate '+number(r.fpr,1)+'%',
+      'False positive rate on existing accounts '+r.existingFpr+'%', 'Maximum calibration gap '+r.gap+' percentage points'].join(', ');
+    const button = still?'<div class="mb-grid mb-line">'+rowText+'</div>':
+      '<button class="mb-grid mb-line" type="button" aria-label="'+accessible+'" data-run="'+r.id+'" aria-expanded="false" aria-controls="'+opened+'">'+rowText+'<span class="mb-more">'+down+'</span></button>';
+    const why = r.eligible?'':'<div class="mb-why"><b>Unranked</b> '+r.failures.join(' ')+'</div>';
+    const cutoff='<span>'+(r.trees?r.trees+' trees · ':'')+'Decision threshold <b>'+number(r.threshold,2)+'</b> · Actual FPR <b>'+number(r.fpr,1)+'%</b></span>';
+    const higher=r.sweep.find(p=>p.threshold>r.threshold);
+    const alternative=r.id==='B' ? '<span>At '+number(higher.threshold,2)+', B flags '+higher.falseAlerts.existing+' legitimate orders on existing accounts (4%) and catches '+higher.takeovers+' of '+takeoverOrders+' takeover orders.</span>' : '';
+    const detail = still?'':'<div class="mb-note" id="'+opened+'" hidden>'+
+      '<strong>'+r.tp+' true positives · '+r.fp+' false positives · '+(positives-r.tp)+' missed</strong>'+
+      cutoff+breakdown(r)+alternative+
+      '<span>Largest calibration gap <b>'+number(r.gap,1)+' percentage points</b>.</span>'+
+      '<span>'+r.finding+'</span><a href="#experiment-logbook" data-read="'+r.id+'">Read the logbook entry ↓</a></div>';
+    return '<div class="mb-entry'+kind+'">'+button+why+detail+'</div>';
+  }
+  function board(still){
+    const help = still?'':'<button class="mb-help" type="button" aria-expanded="false" aria-controls="mb-rules">Ranking rules '+down+'</button>';
+    const rulesText = still?'':'<div id="mb-rules" class="mb-explain" hidden>'+
+      '<div><b>Recall at 5% FPR</b> We rank models by the highest recall they achieve while flagging at most 5% of legitimate orders. Precision breaks ties.</div>'+
+      '<div><b>Segments</b> Use that same threshold on accounts at least 90 days old. Flag at most 4% of legitimate orders on those accounts.</div>'+
+      '<div><b>Calibration</b> A gap above 3 percentage points in any required group rules a model out.</div></div>';
+    return '<div class="mb-title">'+title(ranking,'Model leaderboard')+help+'</div>'+
+      '<div class="mb-sub"><b>Weights &amp; Biases</b> · Fixed test set · 10,000 legitimate and 1,000 fraudulent orders</div>'+rulesText+
+      '<div class="mb-grid mb-head"><span class="mb-rank">Rank</span><span class="mb-modelhead">Model and inputs</span>'+
+      '<span class="mb-cat mb-p">Primary</span><span class="mb-cat mb-s">Tie-break</span><span class="mb-cat mb-a">False positive rate</span>'+
+      '<span class="mb-m mb-r">Recall ↑</span><span class="mb-m mb-t">Precision ↑</span><span class="mb-m mb-u">All ≤ 5%</span><span class="mb-m mb-g">Existing ≤ 4%</span></div>'+
+      rows.map(r=>row(r,still)).join('')+
+      '<div class="mb-foot">A changes the model. B adds 32 features. C adds nine months of training data. On accounts at least 90 days old, the false positive rate must stay at or below 4%.'+
+      (still?'':' Select a run to see thresholds and segment scores.')+'</div>';
+  }
+
+  function entry(symbol,who,phase,body,cls){
+    return '<div class="mb-event '+cls+'"><div class="mb-glyph">'+symbol+'</div><div><div class="mb-phase">'+phase+'<span>'+who+'</span></div><div class="mb-body">'+body+'</div></div></div>';
+  }
+  function logBody(r){
+    const status = r.eligible?'Rank '+r.rank:'Unranked';
+    return '<div class="mb-context"><strong>'+r.name+'</strong><span>'+settings(r)+'</span><b class="'+(r.eligible?'':'mb-breach')+'">'+status+'</b></div>'+
+      '<div class="mb-events">'+
+      entry(pencil,r.author,r.agent?'Before training':'Before evaluation',r.plan,'')+
+      entry(shield,r.author,'Findings',r.finding,r.eligible?'':'mb-warn')+
+      entry(stars,r.nextAuthor,r.decision?'Proposal':'Next experiment',r.next,'')+
+      (r.decision?entry(pencil,'Fraud team','Decision',r.decision,''):'')+'</div>';
+  }
+  function logbook(still){
+    const select=still?'':'<span class="mb-pick"><select aria-label="Choose a logbook entry">'+
+      ['A','B','C','Current'].map(id=>'<option value="'+id+'" '+(id==='B'?'selected':'')+'>'+pick(id).name+'</option>').join('')+'</select>'+down+'</span>';
+    return '<div class="mb-title">'+title(notebook,'Experiment logbook')+select+'</div>'+
+      '<div class="mb-sub">Experiment · <b>order-features</b></div>'+
+      '<div class="mb-live" aria-live="polite">'+logBody(pick('B'))+'</div>'+
+      (still?'':'<a class="mb-back" href="#model-leaderboard">↑ Back to the leaderboard</a>');
+  }
+  const root = document.querySelector('[data-ml-board]');
+  const log = document.querySelector('[data-ml-log]');
+  const still = document.body.hasAttribute('data-benchmark-print');
+  if (root) root.innerHTML=board(still);
+  if (log) log.innerHTML=logbook(still);
+  for(const el of [root,log]){
+    if (!el) continue;
+    el.hidden=false;
+    const figure=el.closest('figure');
+    if(figure) figure.classList.add('mb-ready');
+  }
+  if (still || !root || !log) return;
+  const select = log.querySelector('select');
+  const show = id => {
+    select.value = id;
+    log.querySelector('.mb-live').innerHTML = logBody(pick(id));
+  };
+  select.addEventListener('change',()=>show(select.value));
+  function toggle(button,expanded){
+    button.setAttribute('aria-expanded',String(expanded));
+    document.getElementById(button.getAttribute('aria-controls')).hidden=!expanded;
+  }
+  log.querySelector('.mb-back').addEventListener('click', event=>{
+    event.preventDefault();
+    const corresponding=root.querySelector('[data-run="'+select.value+'"]');
+    root.querySelectorAll('[data-run]').forEach(button=>toggle(button,button===corresponding));
+    corresponding.scrollIntoView({block:'center'});
+    corresponding.focus({preventScroll:true});
+  });
+  root.addEventListener('click',event=>{
+    const link=event.target.closest('[data-read]');
+    if (link) {
+      event.preventDefault();
+      show(link.dataset.read);
+      log.scrollIntoView({block:'center'});
+      select.focus({preventScroll:true});
+      return;
+    }
+    const button=event.target.closest('button');
+    if(!button)return;
+    const expand=button.getAttribute('aria-expanded')!=='true';
+    if(button.dataset.run){
+      root.querySelectorAll('[data-run]').forEach(other=>toggle(other,false));
+    }
+    toggle(button,expand);
+  });
+})();
+// The links work without JavaScript. Track the current section and collapse the list on small screens.
+(() => {
+  const nav = document.querySelector('.chapters');
+  const menu = nav.querySelector('button');
+  const links = Array.from(nav.querySelectorAll('a'));
+  const sections = links.map(link => document.getElementById(link.hash.slice(1)));
+  const setOpen = open => menu.setAttribute('aria-expanded', String(open));
+  nav.classList.add('enhanced');
+  menu.addEventListener('click', () => {
+    const opening = menu.getAttribute('aria-expanded') !== 'true';
+    setOpen(opening);
+    if (opening) nav.querySelector('ol').scrollIntoView({block:'nearest'});
+  });
+  nav.addEventListener('click', event => {
+    if (event.target.closest('a')) setOpen(false);
+  });
+  nav.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      setOpen(false);
+      menu.focus();
+    }
+  });
+  const closeOutside = event => {
+    if (!nav.contains(event.target)) setOpen(false);
+  };
+  document.addEventListener('pointerdown', closeOutside);
+  document.addEventListener('focusin', closeOutside);
+  let active = -1;
+  function updateSection() {
+    const mark = Math.max(84, Math.min(180, innerHeight * .22));
+    let current = 0;
+    for (let i = 1; i < sections.length; i++) {
+      if (sections[i].getBoundingClientRect().top > mark) break;
+      current = i;
+    }
+    if (scrollY + innerHeight >= document.documentElement.scrollHeight - 2) current = links.length - 1;
+    if (current === active) return;
+    if (active >= 0) links[active].removeAttribute('aria-current');
+    links[current].setAttribute('aria-current','location');
+    active = current;
+    const list = links[current].closest('ol');
+    const item = links[current].getBoundingClientRect(), visible = list.getBoundingClientRect();
+    if (item.bottom > visible.bottom) list.scrollTop += item.bottom - visible.bottom;
+    if (item.top < visible.top) list.scrollTop -= visible.top - item.top;
+  }
+  addEventListener('scroll', updateSection, {passive:true});
+  addEventListener('resize', updateSection);
+  addEventListener('pageshow', updateSection);
+  updateSection();
+})();
+</script>
+</body>
+</html>
