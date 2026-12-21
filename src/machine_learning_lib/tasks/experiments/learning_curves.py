@@ -39,7 +39,8 @@ class TimeLearningCurveOptions(ExperimentOptions):
     def check_recipe(self, template, registry):
         _check_sizes(self.window_days, self.report_at)
         if (
-            not template.dataset.split.time_col
+            not template.dataset.split
+            or not template.dataset.split.time_col
             or template.tasks[self.cv]["splitter"] != "forward_time"
         ):
             raise ValueError("Time windows require forward_time folds and a time_col")

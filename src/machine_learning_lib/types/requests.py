@@ -21,8 +21,8 @@ class DatasetSpec:
     context: tuple[str, ...]
     label_condition: str | None
     horizon_days: int
-    train_period: str
-    test_period: str
+    train_period: str | None
+    test_period: str | None
     split_method: str
     time_col: str | None
     validation_start: str | None
@@ -34,7 +34,6 @@ class DatasetSpec:
     weight_column: str | None = None
     outcomes: tuple[str, ...] = ()
     source_parameters: Mapping[str, object] = field(default_factory=dict)
-    processors: tuple["ComponentSpec", ...] = ()
     validation_size: float | None = None
     stratify: bool = False
     split_seed: int = 0
@@ -43,6 +42,8 @@ class DatasetSpec:
     availability_column: str | None = None
     eval_filters: tuple[str, ...] = ()
     scoring_weight_column: str | None = None
+    label_definition: str | None = None
+    label_dtype: Literal["bool", "int", "float"] | None = None
 
     @property
     def parameters(self) -> Mapping[str, object]:

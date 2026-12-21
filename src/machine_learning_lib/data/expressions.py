@@ -203,3 +203,65 @@ def bind_condition(source: str, schema: Mapping[str, str]) -> tuple[Condition, s
         return _parse(node, schema), ast.unparse(node)
     except (SyntaxError, ValueError) as exc:
         raise ValueError(f"Invalid condition {source!r}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class BoundLabel:
+    """A safe SQL projection shared by the stratification audit and the target read."""
+
+    sql: str
+    params: list[Scalar]
+    columns: set[str]
+    alias: str
+
+    def to_sql(self) -> tuple[str, list[Scalar]]:
+        return self.sql, self.params
+
+
+_ARITHMETIC = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/"}
+
+
+def bind_label(definition: str, dtype: str, schema: Mapping[str, str]) -> tuple[BoundLabel, str]:
+    """Allow a column, the existing predicate grammar, or numeric arithmetic only."""
+    params = []
+    names = set()
+
+    def numeric(node):
+        if isinstance(node, ast.Name):
+            column = _column(node, schema)
+            if column.kind != "number" and not column.kind.startswith("DECIMAL"):
+                raise ValueError(f"Expected numeric column {column.name!r}")
+            names.add(column.name)
+            return column.sql()
+        if isinstance(node, ast.Constant) and type(node.value) in (float, int):
+            params.append(node.value)
+            return "?"
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return f"(-({numeric(node.operand)}))"
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            return f"({numeric(node.left)} {_ARITHMETIC[type(node.op)]} {numeric(node.right)})"
+        raise ValueError("Expected numeric columns, constants and +, -, * or /")
+
+    try:
+        node = ast.parse(definition.strip(), mode="eval").body
+        if dtype == "bool" and not isinstance(node, ast.Name):
+            condition = _parse(node, schema)
+            sql, params = condition.to_sql()
+            names = condition.columns
+        elif dtype == "bool":
+            column = _column(node, schema)
+            if column.kind not in ("BOOLEAN", "number"):
+                raise ValueError("Expected boolean or 0/1 column")
+            names.add(column.name)
+            sql = column.sql()
+        else:
+            sql = numeric(node)
+        if not names:
+            raise ValueError("Label must reference a source column")
+    except (SyntaxError, ValueError, TypeError) as exc:
+        raise ValueError(f"dataset.label.definition = {definition!r}: {exc}") from exc
+    alias = "_ml_target"
+    reserved = {name.casefold() for name in schema}
+    while alias in reserved:
+        alias += "_"
+    return BoundLabel(sql, params, names, alias), ast.unparse(node)

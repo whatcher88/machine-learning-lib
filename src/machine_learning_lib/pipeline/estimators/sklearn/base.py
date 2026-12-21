@@ -98,7 +98,9 @@ class SklearnEstimator(Estimator):
         classes = self._model.classes_.tolist()
         matrix = DataFrame(self._model.predict_proba(batch.X), columns=classes, index=batch.keys)
         if self.problem == "binary":
-            return Predictions(matrix[[self._positive_class]].set_axis(["probability"], axis=1))
+            # A boolean column label can be mistaken for a pandas row mask.
+            positive = classes.index(self._positive_class)
+            return Predictions(matrix.iloc[:, [positive]].set_axis(["probability"], axis=1))
         return Predictions(DataFrame(index=batch.keys), matrix[list(self._class_mapping)])
 
     def check_schema(self, inputs: FeatureSchema, outputs: PredictionSchema) -> None:

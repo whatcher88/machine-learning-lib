@@ -1,12 +1,15 @@
 """YAML shapes for project training requests."""
 
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Literal
 
+from pandas import DataFrame
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    InstanceOf,
     JsonValue,
     NonNegativeInt,
     PositiveInt,
@@ -14,6 +17,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from ..types import Direction
 
@@ -100,7 +104,34 @@ class Component(Schema):
 
 
 class Source(Component):
+    """A prepared snapshot with optional, disjoint row assignments.
+
+    Omit train to use all filtered rows outside validation and test. An
+    explicit train condition can leave otherwise eligible rows unassigned.
+    """
+
+    name: Text = "parquet"
+    rows: SkipJsonSchema[InstanceOf[DataFrame] | None] = Field(default=None, exclude=True, repr=False)
     uri: Text | None = None
+    train: Text | None = None
+    validation: Text | None = None
+    test: Text | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def infer_reader(cls, value):
+        if isinstance(value, dict) and "name" not in value:
+            if value.get("rows") is not None:
+                return {**value, "name": "frame"}
+            params = value.get("parameters")
+            if isinstance(params, dict) and "database" in params:
+                return {**value, "name": "duckdb"}
+        return value
+
+    @field_validator("uri", mode="before")
+    @classmethod
+    def path_string(cls, value):
+        return str(value) if isinstance(value, Path) else value
 
 
 class Calibration(Component):
@@ -119,6 +150,13 @@ class Postprocessing(Component):
 
 
 class Label(Schema):
+    """A column or a row-local expression with an explicit result type."""
+
+    definition: Text
+    dtype: Literal["bool", "int", "float"]
+
+
+class LegacyLabel(Schema):
     condition: Text | None = None
     column: Text | None = None
     horizon_days: NonNegativeInt
@@ -144,30 +182,62 @@ class Split(Schema):
         return date.fromisoformat(value).isoformat() if value is not None else None
 
 
-class Dataset(Schema):
+class DatasetConfig(Schema):
+    """A dataset declaration shared by Python and project templates."""
+
     source: Source
-    processors: list[Component] | None = None
     availability_column: Text | None = None
-    scoring_weight_column: Text | None = None
     key: Names
     features: Names
     context: list[Text] | None = None
-    inference_context: list[Text] | None = None
-    weight_column: Text | None = None
-    outcomes: Names | None = None
-    outcomes_through: Text | None = None
     label: Label
-    train_period: Text
-    test_period: Text
-    split: Split
+    split: Split | None = None
     filters: list[Text] | None = None
 
-    @field_validator("key", "features", "context", "inference_context")
+    @classmethod
+    def from_yaml(cls, path: str | Path):
+        """Read just the dataset, resolving paths from the project or YAML directory."""
+        from ._yaml import load_template
+
+        document = load_template(Path(path).expanduser())
+        key = "dataset" if "dataset" in document.data else ""
+        config = document.validate(cls, key=key)
+        root = next(
+            (p for p in document.path.parents if (p / "mlproject.yaml").is_file()),
+            document.path.parent,
+        )
+        source = config.source
+        if source.uri is not None:
+            source.uri = str((root / source.uri).resolve())
+        if source.name == "duckdb" and isinstance(source.parameters.get("database"), str):
+            source.parameters["database"] = str((root / source.parameters["database"]).resolve())
+        return config
+
+    @field_validator("key", "features", "context", "inference_context", check_fields=False)
     @classmethod
     def unique_columns(cls, names):
         if names and len(set(names)) != len(names):
             raise ValueError("expected distinct column names")
         return names
+
+
+class Dataset(DatasetConfig):
+    """Template compatibility for previously authored targets and availability rules."""
+
+    label: Label | LegacyLabel
+    inference_context: list[Text] | None = None
+    outcomes: Names | None = None
+    outcomes_through: Text | None = None
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def parse_label(cls, value):
+        # Validate partial parents against their own format. Errors from the
+        # other union branch would treat valid fields as unknown settings.
+        if isinstance(value, dict):
+            schema = Label if value.keys() & {"definition", "dtype"} else LegacyLabel
+            return schema.model_validate(value)
+        return value
 
 
 class ColumnGroup(Schema):
@@ -209,6 +279,7 @@ class Loader(Schema):
 
 
 class Trainer(Schema):
+    weight_by: Text | None = None
     name: Text | None = None
     patience: PositiveInt = 10
     max_epochs: PositiveInt = 20

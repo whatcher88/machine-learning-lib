@@ -22,10 +22,10 @@ def _forward(flags, usable, count):
         raise ValueError(f"Insufficient history for {count} forward folds")
     for _, validation in TimeSeriesSplit(n_splits=count).split(days):
         # Keep all rows of a day together. Include the final embargo in the audit.
-        pool = flags.pool
+        train = flags.train
         if validation[-1] != len(days) - 1:
-            pool = pool & (flags.day <= days[validation[-1]])
-        yield flags.assign(pool=pool), days[validation[0]]
+            train = train & (flags.day <= days[validation[-1]])
+        yield flags.assign(train=train), days[validation[0]]
 
 
 def _non_temporal(flags, usable, count, splitter, seed):
@@ -41,27 +41,32 @@ def _non_temporal(flags, usable, count, splitter, seed):
             raise ValueError("Stratified folds require class labels")
         if (rows.target.value_counts() < count).any():
             raise ValueError("Each class must have at least one row per fold")
-        splits = StratifiedKFold(count, shuffle=True, random_state=seed).split(rows, rows.target)
+        splits = StratifiedKFold(count, shuffle=True, random_state=seed).split(
+            rows, rows.target
+        )
     elif splitter == "random":
         splits = KFold(count, shuffle=True, random_state=seed).split(rows)
     else:
         raise ValueError(f"Unknown fold splitter {splitter!r}")
     for _, validation in splits:
-        yield flags.assign(fold_validation=flags.index.isin(rows.index[validation])), None
+        yield (
+            flags.assign(fold_validation=flags.index.isin(rows.index[validation])),
+            None,
+        )
 
 
 def plan_folds(
     flags: pd.DataFrame, *, folds: int, splitter: str, split_seed: int, **policy
 ) -> FoldManifest:
-    """Use the whole eligible pool, independent of the single-fit validation rule."""
+    """Use all eligible training rows, independent of the single-fit holdout."""
     if type(folds) is not int or folds < 2:
         raise ValueError("Cross-validation requires at least two folds")
     forward = splitter == "forward_time"
     method = "time_based" if forward else splitter
     shared = plan_partitions(
-        flags, split_method=method, validation_start=None, pool_only=True, **policy
+        flags, split_method=method, validation_start=None, before_folds=True, **policy
     )
-    usable = flags.index.isin(shared.partitions["pool"])
+    usable = flags.index.isin(shared.partitions["train"])
     assignments = (
         _forward(flags, usable, folds)
         if forward
@@ -80,7 +85,7 @@ def plan_folds(
         except ValueError as exc:
             raise ValueError(f"Fold {number}: {exc}") from exc
         parts = dict(fold.partitions)
-        if parts.pop("test") != shared.partitions["test"]:
+        if parts.pop("test", None) != shared.partitions.get("test"):
             raise ValueError("Test keys changed between folds")
         plans.append(
             replace(
@@ -90,4 +95,5 @@ def plan_folds(
                 split_seed=split_seed if splitter in ("random", "stratified") else None,
             )
         )
-    return FoldManifest({"test": shared.partitions["test"]}, tuple(plans), splitter)
+    test = {k: v for k, v in shared.partitions.items() if k == "test"}
+    return FoldManifest(test, tuple(plans), splitter)

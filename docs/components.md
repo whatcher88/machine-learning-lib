@@ -26,7 +26,6 @@ A decorator attaches an immutable declaration to the original class or function 
 | Category under `components.package` | Decorator | Export |
 |---|---|---|
 | `sources` | `@register.source("daily_sales")` | Dataset source or reader |
-| `processors` | `@register.processor("normalize_dates")` | Deterministic dataset processor |
 | `splitters` | `@register.splitter("branch_holdout")` | Splitter |
 | `samplers` | `@register.sampler("seasonal")` | Fit-only sampler |
 | `preprocessors` | `@register.preprocessor("stock_encoder")` | Feature transformer |

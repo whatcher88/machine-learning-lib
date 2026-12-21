@@ -8,9 +8,9 @@ import duckdb
 import pandas as pd
 import pytest
 
+from machine_learning_lib import register
 from machine_learning_lib.data import load_dataset
 from machine_learning_lib.registry import Registry
-from machine_learning_lib.types import ComponentSpec
 
 
 @pytest.fixture
@@ -94,7 +94,7 @@ def test_read_only_relation_and_missing_sources(spec, tmp_path):
         load_dataset(replace(spec, uri=tmp_path / "absent"))
 
 
-def test_source_and_ordered_processors_run_before_binding(spec, tmp_path, monkeypatch):
+def test_project_reader_works_without_discovering_legacy_processors(spec, tmp_path, monkeypatch):
     package = tmp_path / "consumer"
     package.mkdir()
     (package / "__init__.py").write_text("")
@@ -108,42 +108,22 @@ import pandas as pd
 class History(DatasetSource):
     def read(self, spec):
         assert spec.parameters["version"] == "2026"
-        return pd.read_parquet(spec.uri).rename(columns={"visits": "count"})
+        return pd.read_parquet(spec.uri)
 """)
-    (package / "processors/__init__.py").write_text("""
-from machine_learning_lib import register
-
-@register.processor("rename")
-def rename(rows):
-    return rows.rename(columns={"count": "visits"})
-
-@register.processor("increment")
-class Increment:
-    def __init__(self, amount: float):
-        self.amount = amount
-
-    def process(self, rows):
-        return rows.assign(visits=rows.visits + self.amount)
-
-@register.processor("bad")
-def wrong_type(rows):
-    return list(rows)
-""")
+    (package / "processors/__init__.py").write_text("raise AssertionError('old processor')")
     monkeypatch.syspath_prepend(str(tmp_path))
     registry = Registry("consumer")
     source = replace(
         spec,
         source="history",
         source_parameters={"version": "2026"},
-        processors=(ComponentSpec("rename"), ComponentSpec("increment", {"amount": 1.0})),
-        filters=("visits > 2",),
+        filters=("visits > 1",),
     )
     try:
-        data = load_dataset(source, registry=registry)
-        assert data.training_data().train.keys.tolist() == ["r02", "r03", "r04", "r05"]
-        assert data.training_data().train.X.visits.tolist() == [5.0, 3.0, 7.0, 4.0]
-        with pytest.raises(TypeError, match="DataFrame"):
-            load_dataset(replace(source, processors=(ComponentSpec("bad"),)), registry=registry)
+        assert not hasattr(register, "processor")
+        assert all(entry.kind != "processor" for entry in registry.components())
+        assert_matches(load_dataset(replace(spec, filters=source.filters)),
+                       load_dataset(source, registry=registry))
     finally:
         for name in tuple(sys.modules):
             if name.split(".")[0] == "consumer":

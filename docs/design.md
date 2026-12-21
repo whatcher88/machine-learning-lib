@@ -36,15 +36,16 @@ problem: binary
 
 dataset:
   source:
-    name: parquet
     uri: "data/sales14/v3/rows.parquet"
+    train: "fecha >= '2025-01-01' and fecha < '2025-10-01'"
+    test: "fecha >= '2025-10-01' and fecha < '2025-11-01'"
   key:
     - fecha
     - producto_id
     - sucursal_id
   label:
-    condition: "next14d_cantidad > 0"
-    horizon_days: 14
+    definition: "next14d_cantidad > 0"
+    dtype: bool
   features:
     - precio_publico
     - last7d_cantidad_norm
@@ -54,8 +55,7 @@ dataset:
     - is_pan
   filters:
     - "sucursal_id != '11'"
-  train_period: "fecha >= '2025-01-01' and fecha < '2025-10-01'"
-  test_period: "fecha >= '2025-10-01' and fecha < '2025-11-01'"
+    - "label_available_on <= '2025-11-14'"
   split:
     method: time_based
     time_col: fecha
@@ -87,6 +87,7 @@ pipeline:
 
 trainer:
   seed: 42
+  gap_days: 14
   filters:
     train: []
     eval: []
@@ -163,7 +164,7 @@ tasks:
 
 `cv: cross_validation` reuses the fold plan from the same template. Each task owns its outputs. The search space here contains three logistic regression settings. A tree template would tune a parameter such as `depth` instead. For learning curves, `report_at` fixes the point to score on test before fitting begins. It must match one of the listed fractions or windows. `evaluate` receives a model URI or source run ID at invocation.
 
-The frozen bundle declares its downstream inputs, class mapping and target scale. The reader supplies extra prediction-time fields by product, branch and date through `inference_context`. Only the two listed features enter the classifier. The forecast component applies routing once and emits units. The observed quantity `next14d_cantidad` is available for labels, fitting an optional [forecast correction](#correcting-pc-factory-forecasts) and evaluation. It never enters prediction.
+The frozen bundle declares its downstream inputs, class mapping and target scale. The production adapter looks up extra prediction-time fields by product, branch and date at the prediction cutoff. Only the two listed features enter the classifier. The forecast component applies routing once and emits units. The observed quantity `next14d_cantidad` is available for labels, fitting an optional [forecast correction](#correcting-pc-factory-forecasts) and evaluation. It never enters prediction.
 
 ### Reuse a model definition
 
@@ -581,7 +582,7 @@ For concurrent agents, coordinate database access through the library. Use a pro
 
 ## Dataset and training policy
 
-**Projects prepare data upstream.** Version one reads an existing frame, Parquet snapshot, database relation or set of partitions. `DatasetSpec` describes how to consume it. A `DatasetSource` reads rows. A `Dataset` exposes named partitions with aligned `X`, `y`, `keys` and `context`. Only declared features enter the model. Keep amounts, actual quantities and segment fields available to evaluators.
+**Projects prepare data upstream.** Publish one immutable, point-in-time correct snapshot. A reader retrieves rows. Pass a YAML path or `ml.DatasetConfig` to `ml.load_dataset`. Omit `partitions` to load all defined partitions. Use `partitions="test"` for test alone or `partitions=["train", "validation"]` for training and validation. Each selection returns an `ml.Dataset` with named batches and a manifest. For example, `data.train.X` is a pandas DataFrame and `data.train.y` is the aligned target Series. Python callers can pass a DataFrame to `ml.Source(rows=rows)`. Use `source.name` to identify a custom reader. Keys align the model inputs, target and optional reporting context. See the [Datasets guide](guide.html#datasets) for every field, executable Python examples and the split methods.
 
 ### Reading DuckDB as a dataset
 
@@ -589,7 +590,8 @@ The input warehouse below is read-only and separate from the project’s writabl
 
 ```yaml
 # Substitute for dataset.source
-name: duckdb
+train: "fecha >= '2025-01-01' and fecha < '2025-10-01'"
+test: "fecha >= '2025-10-01' and fecha < '2025-11-01'"
 parameters:
   database: data/warehouse-v3.duckdb
   relation: analytics.sales14_features
@@ -602,10 +604,10 @@ Open the existing database with a read-only connection per worker. Project reade
 
 | Stage | Scope | Examples |
 |---|---|---|
-| `dataset.processors` | Existing rows before splitting | Map columns, cast types, normalize timestamps, check nulls and unique keys, derive a label, apply a registered deterministic row function |
+| Upstream preparation | Once per snapshot version | Normalize types, apply business rules, compute lags and aggregates and attach historical targets |
 | `dataset.filters` | Entire eligible population | Exclude a branch, require a mature outcome or apply a pinned upstream prediction filter |
-| `dataset.train_period`, `dataset.test_period` | Select the training pool and fixed test rows at read time | Apply date conditions or read upstream assignments |
-| `dataset.split` | Divide the training pool into fit and validation rows | Use a time boundary, stratified sample or grouped holdout |
+| `dataset.source.train`, `validation`, `test` | Optionally assign rows directly in the source | Match dates or upstream assignments |
+| `dataset.split` | Optionally create validation rows when the source leaves them unassigned | Use a time boundary, stratified sample or grouped holdout |
 | `pipeline.preprocessors` | Fit on all training rows within the current fold | Learn medians, scales and vocabularies, then transform other splits with the same state |
 | `trainer.filters.train` | Estimator training rows after preprocessing | Restrict the estimator to a segment while preserving the broader vocabulary |
 | `trainer.sampling` | Filtered training rows only | Random undersampling, oversampling or a registered sampler |
@@ -616,19 +618,20 @@ Open the existing database with a read-only connection per worker. Project reade
 
 ### Multi-column labels and filters
 
-Use one condition language for `dataset.label.condition`, dataset and trainer filters, and named segments. Fortify and PC Factory already use expression strings for labels. Start with an expression when it reads naturally. For example, a different PC Factory task could predict whether the next 14 days of sales exceed current warehouse stock.
+Use one condition language for boolean `dataset.label.definition` expressions, dataset and trainer filters, and named segments. Fortify and PC Factory already use expression strings for labels. Start with an expression when it reads naturally. For example, a different PC Factory task could predict whether the next 14 days of sales exceed current warehouse stock.
 
 ```yaml
 dataset:
-  outcomes: [next14d_cantidad]
+  features: [precio_publico, stock_bodega]
   label:
-    condition: "next14d_cantidad > stock_bodega"
+    definition: "next14d_cantidad > stock_bodega"
+    dtype: bool
   filters:
     - "sucursal_id != '11'"
     - "(precio_publico > 0 and stock_bodega > 0) or is_pan == 1"
 ```
 
-The label compares two columns on the same row. Declaring `outcomes` separates future sales from current stock. Without this declaration the reader protects every label input. Use `dataset.inference_context` for fields available when predicting. Keep observed values in evaluation context. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
+The label compares two columns on the same row. Current stock is available at prediction time, so it can appear in both the features and the expression. Future sales are only known later and stay out of the feature list. The filter list combines its entries with **AND**, so branch 11 is always excluded. Among the other branches, keep a row if both price and stock are positive **or** the PAN flag is set. Parentheses make the exception's scope explicit.
 
 For the five sample rows below, the filter runs on input columns and the label is derived on eligible rows.
 
@@ -642,28 +645,29 @@ For the five sample rows below, the filter runs on input columns and the label i
 
 Use strings throughout the public YAML. Support comparisons, membership, null checks, parentheses and `and`, `or`, `not`. Parse once, validate column names and types, then compile to parameterized DuckDB predicates or equivalent vectorized frame operations. The legacy importer can translate simple `column/op/value` rules. Record normalized expressions in the manifest.
 
-A filter keeps only true rows. A binary label maps true to 1 and false to 0. An unknown label on an eligible row raises an error with field names and counts. Read every referenced column, even if only a rule uses it. Restrict estimator inputs to declared features. Join masks, labels and weights by unique row keys. Reject duplicate keys, empty required partitions and outcome fields used as predictors.
+A filter keeps only true rows. A missing label on a selected row raises an error. A label can also be a single column or a numeric expression with `dtype: int` or `dtype: float`. Join masks and labels by unique row keys. Reject duplicate keys and empty required partitions.
 
 ### Selecting train and test rows
 
-**Keep the period rules on `dataset`.** The source identifies the physical snapshot. The periods define the experiment population shared by Parquet, DuckDB and custom readers. Changing a reader should preserve both boundaries. Pass validated period predicates to the reader for efficient scans, then verify the selected row keys against the manifest.
-
-**The loader selects train and test. The splitter creates validation from train.** Fortify applies the shared dataset filters to both reads, adding `train_period` to one and `test_period` to the other. These conditions can refer to dates or to assignments already present in the source. The training pool includes rows that may later become validation rows.
+**Assign rows in the source.** Apply shared filters first. The three optional selectors accept dates or existing assignments. Explicit selections must be disjoint. Omit `source.train` to use all eligible rows outside validation and test. Specify it to restrict training further. Rows that match no explicit assignment stay outside the dataset. With no selectors or split, every eligible row is training data.
 
 ```text
 Eligible rows
-├── train_period → training pool
-│   ├── train task → dataset.split → fit rows + validation rows
-│   └── CV task    → fold plan     → fit rows + validation rows per fold
-└── test_period  → frozen test rows shared across tasks
+├── source.test       → optional final evaluation set
+├── source.validation → optional fixed validation set
+└── source.train      → selected or remaining rows
+    ├── no fixed validation and a split → fit and validation
+    └── otherwise                       → fit
 ```
 
-For example, Fortify’s ClaroPay extract already has a column named `split`. Its values select the training pool and test set. The nested YAML block controls the validation holdout.
+For example, Fortify’s ClaroPay extract already has a column named `split`. Its values identify training and test rows. The nested YAML block controls the validation holdout.
 
 ```yaml
 dataset:
-  train_period: "split == 'train'"
-  test_period: "split == 'test'"
+  source:
+    uri: data/claropay.parquet
+    train: "split == 'train'"
+    test: "split == 'test'"
   split:
     method: random
     validation_size: 0.10
@@ -671,22 +675,22 @@ dataset:
     seed: 42
 ```
 
-With 9,000 training-pool rows and 1,000 test rows, this gives 8,100 fit rows, 900 validation rows and the original 1,000 test rows. These counts precede any inner holdouts, training filters or sampling. The Fortify importer maps its legacy `split.test_size` to `split.validation_size` because the fraction applies to the training pool.
+With 9,000 rows available for training and 1,000 test rows, this gives 8,100 fit rows, 900 validation rows and the original 1,000 test rows. These counts precede any inner holdouts, training filters or sampling. The Fortify importer maps its legacy `split.test_size` to `split.validation_size` because the fraction applies to rows available for training.
 
 ### What the label horizon means
 
-`dataset.label.horizon_days: 14` means the label for date D uses outcomes from D+1 through D+14, inclusive. In the PC Factory example, September supplies validation and October supplies test. A September 16 forecast finishes on September 30 and can be validated. A September 17 forecast needs October 1 sales and would leak test information into validation.
+The prepared sales label for date D uses outcomes from D+1 through D+14, inclusive. In the PC Factory example, September supplies validation and October supplies test. A September 16 forecast finishes on September 30 and can be validated. A September 17 forecast needs October 1 sales and would leak test information into validation.
 
-For each forward-time boundary B, keep an earlier row only if `D + horizon_days < B`. Use the same check inside folds and calibration windows. A task gap is a minimum exclusion period. Apply the larger of the gap and horizon once. An explicit 14-day gap and a 14-day horizon leave a single 14-day gap. At the end of the snapshot, require outcomes through the forecast end date. A November 14 outcome watermark covers October 31.
+For this snapshot, labels are final at the close of D+14. Use `trainer.gap_days: 14` so each earlier row satisfies `D + 14 days < B` at every forward boundary B, including folds and calibration windows. Apply the larger of the trainer and task gaps once. The shared filter on `label_available_on` separately ensures that the snapshot includes only labels ready by November 14.
 
 Plan backwards from each validation start. For the September 1 boundary above, the last eligible calibration date is August 17. The 28-day calibration window spans July 21 through August 17, so the last estimator fit date is July 6. If a correction step is enabled, reserve its window closest to validation, then plan calibration and fit backwards again. Reserve identical windows for the uncorrected comparison. Learning-curve sizes apply to the remaining fit rows. Reject a fold with insufficient history and report the required dates.
 
-The horizon describes how the target was constructed upstream. Use zero for an immediately observed target. For delayed labels with varying maturity, a project reader must supply per-row outcome availability. Random assignment alone cannot enforce chronological availability.
+If reporting delays vary, set `dataset.availability_column` to the date when each label became known. Random assignment alone cannot enforce chronological availability.
 
-### How tasks use the training pool
+### How tasks use training rows
 
-- **Train.** Apply `dataset.split` once when validation is requested. A grouped holdout keeps an entity together. When validation rows are preassigned, include them in `train_period` and select them with `split.method: preassigned` and a `validation_condition` inside that pool. If calibration is requested, reserve its rows from the fit portion and remove them from the rows passed to the estimator.
-- **Cross-validation and searches using CV.** Build folds from the full training pool. Skip the single validation holdout. Each model fits its own preprocessing and reserves any calibration or early-stopping rows within its fit portion. Use validation folds for selection, then score the selected models on the frozen test rows.
+- **Train.** Use `source.validation` when supplied. It overrides `dataset.split`. Otherwise an optional split can reserve validation rows from training. A grouped holdout keeps an entity together. If calibration is requested, reserve its rows from the fit portion and remove them from the rows passed to the estimator.
+- **Cross-validation and searches using CV.** Build folds from eligible training rows. Skip the single holdout rule. Keep any source-assigned validation and test rows outside the folds. Each model fits its own preprocessing and reserves any calibration or early-stopping rows within its fit portion. Use validation folds for selection, then score the selected models on the frozen test rows.
 - **Evaluate.** Read only the requested scoring partition for the frozen model. Reuse the original row assignments when replaying a result.
 
 Reject overlapping train and test keys. Record rows outside both conditions, boundary exclusions and the actual key assignments in the manifest. A saved manifest can replay those assignments. Keep the test fingerprint independent of the validation method so a change in fold count leaves the scoring population verifiable.
@@ -757,7 +761,7 @@ class TrainTask(Task):
         )
 ```
 
-1. `training_data()` opens the training pool and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
+1. `training_data()` reads eligible training rows and reserves the requested fit, validation, calibration and correction rows. Unused optional partitions are `None`. The partition planner reserves any stopping rows before the trainer sees the fit batch.
 2. `ctx.fit(data)` constructs a fresh pipeline, passes the partitions to the selected trainer and binds the fitted predictor for scoring. The trainer learns the transformations, filters and samples the transformed rows, fits one estimator, then fits any learned output stages on disjoint predictions. The context returns the fitted pipeline and diagnostics for this fit.
 3. `scoring_data()` checks the selected split and evaluation filters. `predict` uses the frozen stages. `evaluate` computes the configured metrics and segments. Diagnostic collection honors output settings.
 4. The library persists the result and handles tracking. Cross-validation repeats the fit with fresh components and returns the fold table. A search selects by validation before requesting the common test set. See the [task contracts](components.md#tasks-and-results).
@@ -817,7 +821,7 @@ pipeline:
         fallback: global
 ```
 
-- **Fit once on historical predictions.** Freeze the classifier and probability calibrator first. Generate out-of-sample forecasts for a later correction window inside the training pool. Match exactly one observed quantity to each prediction. The correction target is `next14d_cantidad`, distinct from the binary label. For positive forecast totals, a candidate factor is `sum(observed) / sum(forecast)`. A ratio of 100/120 scales a future 12-unit forecast to 10 units.
+- **Fit once on historical predictions.** Freeze the classifier and probability calibrator first. Generate out-of-sample forecasts for a later correction window within the training period. Match exactly one observed quantity to each prediction. The correction target is `next14d_cantidad`, distinct from the binary label. For positive forecast totals, a candidate factor is `sum(observed) / sum(forecast)`. A ratio of 100/120 scales a future 12-unit forecast to 10 units.
 - **Apply after prediction.** At inference the stage receives forecast units and group values. Use a frozen global factor for sparse, unseen or zero-total groups and identity if the global denominator is zero. Preserve raw units alongside corrected units. A multiplicative factor cannot recover missed sales from a zero forecast. Inspect those routing errors separately.
 - **Check whether it generalizes.** Evaluate both paths on later validation dates and report `mean(predicted − observed)`, MAE and group-level totals. A better aggregate total can hide worse per-row error. Compare the policies before the shared test. Preserve all fitted state and record the correction window, support and bundle version.
 - **Handle changing bias.** Once actuals mature, monitor error by forecast date and group. A scheduled review can fit a new version on recent, fully observed forecasts from the same frozen pipeline and validate it on a subsequent period. Existing predictions keep their original correction version. The inference path never fits against incoming observations.
@@ -1185,7 +1189,7 @@ budget:
   backend: local
 ```
 
-Freeze the reference recipe, training pool, allowed feature pool, scoring rows, labels, evaluation filters, weights, metric definitions, decision rules and downstream bundle. Record the baseline run ID. Every eligible task evaluates **the same frozen test rows**, even when its training folds differ. Verify a fingerprint of the actual scored keys, targets, weights and scoring context after filtering. A failed prediction or dropped row must surface as an incomplete score.
+Freeze the reference recipe, eligible training rows, allowed features, scoring rows, labels, evaluation filters, weights, metric definitions, decision rules and downstream bundle. Record the baseline run ID. Every eligible task evaluates **the same frozen test rows**, even when its training folds differ. Verify a fingerprint of the actual scored keys, targets, weights and scoring context after filtering. A failed prediction or dropped row must surface as an incomplete score.
 
 This leaderboard permits changes to diagnostic segments, such as the extra `is_pan` report in the second parent. Hash those report settings separately. If a segment affects the objective or an eligibility constraint, freeze its definition and membership in the scoring fingerprint and reject changes to it.
 

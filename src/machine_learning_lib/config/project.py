@@ -100,6 +100,14 @@ class Project:
             or (self.registry.package and not package_digest)
         ):
             raise ValueError("Incompatible project or wheel identity for execution plan")
+        # Check the raw plan before rebinding components or dropping unknown fields.
+        if plan["dataset"].get("processors", []) != [] or any(
+            item["kind"] == "processor" for item in plan["components"].values()
+        ):
+            raise ValueError(
+                "Cannot replay dataset.processors. Use the original environment or prepare "
+                "the snapshot upstream and create a new run."
+            )
         for component in plan["components"].values():
             kind, name, recorded = component["kind"], component["name"], component["path"]
             entry = self.registry.lookup(kind, name, problem=plan["problem"])
@@ -182,11 +190,6 @@ class Project:
     ) -> Resolution:
         """Resolve a template and retain field origins and selected exports."""
         doc, template = self._template(model)
-        weight = template.evaluation.weight_by
-        if weight is not None:
-            if template.dataset.scoring_weight_column not in (None, weight):
-                raise doc.error("evaluation.weight_by", weight, "Conflicting scoring weights")
-            template.dataset.scoring_weight_column = weight
         chosen = template.profile if profile is None else profile
         if chosen not in self.marker.profiles:
             raise doc.error("profile", chosen, f"expected one of {sorted(self.marker.profiles)}")
