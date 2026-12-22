@@ -5,7 +5,7 @@ from hashlib import sha256
 from typing import Literal
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, PositiveInt, field_validator
+from pydantic import BaseModel, ConfigDict, PositiveInt, field_validator, model_validator
 
 from ..results._tables import digest
 from ..types import Batch, Direction
@@ -33,9 +33,15 @@ def resolve_logging(
 
 class Budget(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-    backend: Literal["local"] = "local"
+    backend: Literal["local", "sagemaker", "any"] = "local"
     runs_per_agent: PositiveInt | None = None
     seconds_per_run: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def _check_shared_store(self):
+        if self.backend != "local" and self.runs_per_agent is not None:
+            raise ValueError("runs_per_agent requires local execution in a shared store")
+        return self
 
 
 # Map YAML paths to the fields emitted by Resolution.execution_plan. Never

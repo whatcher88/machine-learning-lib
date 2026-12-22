@@ -98,8 +98,10 @@ def preflight(project, plan, *, retry_failed=False, tracker=None) -> Submission:
     aws.check_target(clients, profile, job.image_uri)
     backend = aws.backend(clients, store)
     job = _select_attempt(backend, plan, job, retry_failed)
-    if plan.get("tracking"):
-        if tracker is None and "wandb" not in image.package_versions:
+    if settings := plan.get("tracking"):
+        # The job publishes only with a secret. Otherwise the caller publishes after sync.
+        remote = settings["required"] or settings.get("secret_arn")
+        if tracker is None and remote and "wandb" not in image.package_versions:
             raise ValueError("Training image is missing wandb")
         if (
             tracker is None

@@ -32,7 +32,7 @@ def test_managed_cv_round_trip(example_project, tmp_path, tracker):
     )
     assert remote["metrics"] == result.metrics
     assert remote["fingerprints"] == inspected["plan"]["fingerprints"]
-    assert remote["config"]["trainer"] == inspected["plan"]["trainer"]
+    assert remote["seed"] == inspected["plan"]["trainer"]["seed"]
     assert not remote["log_to_leaderboard"]
     assert remote["headline"]["comparability_key"] is None
     assert (

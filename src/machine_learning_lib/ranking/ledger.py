@@ -79,7 +79,7 @@ def _check(db, reference, plan, agent, retry_of):
         raise ValueError("Expected a competitor and request ID")
     enabled = reference.enabled_for(plan)
     spec = reference.spec
-    if enabled and plan["backend"] != spec.budget.backend:
+    if enabled and spec.budget.backend not in ("any", plan["backend"]):
         raise ValueError("Backend exceeds leaderboard budget")
     if (
         db is not None

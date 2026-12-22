@@ -109,7 +109,7 @@ def test_failed_attempt_and_late_report(store, tracker, example_request):
     store.fail(run_id, "fit interrupted")
     assert publish(store, tracker, run_id)["status"] == "confirmed"
     failed = tracker.lookup("example", run_id)
-    assert failed["failure"] == "fit interrupted" and failed["status"] == "failed"
+    assert "failure" not in failed and failed["status"] == "failed"
     assert failed["headline"] is None and not failed["log_to_leaderboard"]
     report = store.record_finding(run_id, {"finding_id": "review", "author": "human"})
     receipt = publish(store, tracker, run_id, finding_id="review")

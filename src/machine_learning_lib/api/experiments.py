@@ -140,6 +140,9 @@ def leaderboard(
     for row in body["entries"]:
         row["experiment_id"] = groups[row["run_id"]]
         row["tracking_status"] = receipts.get(row["run_id"])
+        row["findings"] = [
+            f["conclusion"] for f in store.findings(row["run_id"]) if f.get("conclusion")
+        ]
     return body
 
 

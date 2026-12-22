@@ -21,8 +21,8 @@ For charts, pin a completed run and discover its available views. Use the chart 
 
 ```sh
 ml chart RUN_ID --list --json
-ml chart RUN_ID learning_curve --json
-ml chart RUN_ID cross_validation --json
+ml chart RUN_ID --json
+ml chart RUN_ID feature_importance --json
 ```
 
 Use the requested preset when present. Omit its name for the task default. Choose a saved metric with --metric. Pass --title, --subtitle and --caption for custom text. For a custom chart use ml chart RUN_ID table --table NAME --kind line --x FIELD --y FIELD --json. Repeat --y for multiple measures. Use --color, --facet-col and --facet-row for groups. For local CSV or Parquet replace RUN_ID table --table NAME with --data FILE.

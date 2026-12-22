@@ -44,7 +44,7 @@ def _track(clients, settings, results, run_id):
     config = Tracking.model_validate(settings)
     try:
         with _credentials(clients, config):
-            tracker = WandbTracker(entity=config.entity)
+            tracker = WandbTracker(entity=config.entity, project=config.project)
             return publish(results, tracker, run_id)["status"]
     except Exception:  # noqa: BLE001 - publication is recoverable from the verified completion
         # Provider errors can include connection details. Leave the committed run available.

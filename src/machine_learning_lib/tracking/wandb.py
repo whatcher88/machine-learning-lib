@@ -1,10 +1,24 @@
 """Optional W&B bridge. Importing tracking does not load the SDK or start a run."""
 
+import json
 import os
 import re
 
 from ..results._tables import canonical, digest
 from .publication import PublicationConflict
+
+# By default the client also uploads the Git remote, the command, the console output,
+# the installed packages and details of the publishing machine.
+_PRIVATE = {
+    "console": "off",
+    "disable_git": True,
+    "disable_code": True,
+    "disable_job_creation": True,
+    "x_disable_meta": True,
+    "x_disable_machine_info": True,
+    "x_disable_stats": True,
+    "x_save_requirements": False,
+}
 
 
 def _summary(record: dict) -> dict:
@@ -14,8 +28,9 @@ def _summary(record: dict) -> dict:
         for key in (
             "request_id",
             "experiment_id",
+            "hypothesis",
+            "backend",
             "status",
-            "failure",
             "selected_point",
             "source_run_id",
             "leaderboard",
@@ -43,7 +58,7 @@ def _summary(record: dict) -> dict:
     return scalars
 
 
-def _matches_summary(record, summary):
+def _matches_summary(record, summary, project):
     expected = _summary(record)
     # Also reject injected decision columns on an unscored or failed attempt.
     for key in summary.keys() - expected.keys():
@@ -53,15 +68,26 @@ def _matches_summary(record, summary):
         return False
     if record.get("finding"):
         reference = summary.get("finding/artifact", "")
-        path = re.escape(f"{record['project_name']}/{record['run_id']}")
+        path = re.escape(f"{project}/{record['run_id']}")
         return bool(re.fullmatch(rf"[^/]+/{path}:v[0-9]+", reference))
     return True
 
 
-class WandbTracker:
-    """Use with publish/reconcile. A supplied client implements the SDK surface."""
+def _record(remote):
+    try:
+        return json.loads(remote.config["record"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
-    def __init__(self, *, entity: str | None = None, client=None):
+
+class WandbTracker:
+    """Use with publish/reconcile. A supplied client implements the SDK surface.
+
+    Set project to keep several library projects in one W&B project.
+    """
+
+    def __init__(self, *, entity: str | None = None, project: str | None = None, client=None):
+        self.project = project
         self.entity = entity or os.environ.get("WANDB_ENTITY")
         self._client = client
 
@@ -81,7 +107,8 @@ class WandbTracker:
         entity = self.entity or api.default_entity
         if not entity:
             raise ValueError("A W&B entity is required")
-        matches = list(api.runs(f"{entity}/{project_name}", filters={"name": run_id}))
+        path = f"{entity}/{self.project or project_name}"
+        matches = list(api.runs(path, filters={"name": run_id}))
         if not matches:
             return None
         if len(matches) != 1 or matches[0].id != run_id:
@@ -92,7 +119,7 @@ class WandbTracker:
         remote = self._remote(project_name, run_id)
         if remote is None:
             return None
-        record = remote.config.get("record")
+        record = _record(remote)
         if (
             not isinstance(record, dict)
             or record.get("project_name") != project_name
@@ -105,13 +132,16 @@ class WandbTracker:
         if "record_sha256" not in summary and remote.state in ("crashed", "failed"):
             # A stopped writer may have reached init but never committed the summary.
             return None
+        if all(key.startswith("_") for key in summary):
+            # W&B can list a finished run shortly before its summary.
+            raise RuntimeError("W&B has not published the summary yet")
         expected_state = "failed" if record["status"] == "failed" else "finished"
         if (
             summary.get("record_sha256") != digest(record)
             or remote.state != expected_state
             or remote.job_type != record["task"]
             or remote.group != record["template"]
-            or not _matches_summary(record, summary)
+            or not _matches_summary(record, summary, self.project or project_name)
         ):
             raise PublicationConflict(run_id)
         return record
@@ -124,13 +154,13 @@ class WandbTracker:
         if remote is not None and (
             remote.state not in ("crashed", "failed")
             or "record_sha256" in dict(remote.summary)
-            or digest(remote.config.get("record")) != digest(record)
+            or digest(_record(remote)) != digest(record)
         ):
             raise PublicationConflict(run_id)
         tags = [str(record[k]) for k in ("dataset", "leaderboard") if record.get(k)]
         run = self.client.init(
             entity=self.entity,
-            project=project,
+            project=self.project or project,
             group=template,
             job_type=task,
             name=f"{template}-{task}",
@@ -138,7 +168,9 @@ class WandbTracker:
             resume="must" if remote is not None else "never",
             reinit="create_new",
             tags=tags,
-            config={"record": record},
+            # As text, because W&B drops empty mappings and the record must come back intact.
+            config={"record": canonical(record)},
+            settings=_PRIVATE,
         )
         try:
             if run.id != run_id:

@@ -73,6 +73,7 @@ class Results(Schema):
 class Tracking(Schema):
     provider: Literal["wandb"]
     entity: Text | None = None
+    project: Text | None = None
     required: bool = False
     secret_arn: Annotated[
         Text,

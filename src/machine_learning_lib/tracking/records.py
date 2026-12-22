@@ -7,6 +7,8 @@ from ..config._identity import _without_credentials
 from ..results import ResultStore
 from ..results._tables import digest
 
+_LOCAL = {"artifacts", "failure", "resources"}
+
 
 def _summary(store, run_id, plan):
     run = store.get_run(run_id)
@@ -84,6 +86,7 @@ def publication_record(
             "finding_id": finding_id,
             **({"experiment_id": row["experiment_id"]} if "experiment_id" in row else {}),
             "finding": _without_credentials(finding),
+            "leaderboard": row["leaderboard"],
             "status": "completed",
             "log_to_leaderboard": False,
             "headline": None,
@@ -91,18 +94,17 @@ def publication_record(
             "selected_point": None,
         }
 
-    # Membership can contain millions of row IDs. Publish its fingerprint only.
-    config = {k: v for k, v in plan.items() if k not in {"partitions", "scored_keys"}}
+    # Publish results only. The recipe, machine settings, file addresses and error
+    # text stay in the local database, and config_sha256 identifies that recipe.
+    results = {k: v for k, v in row.items() if k not in _LOCAL}
     return _without_credentials(
         {
-            **row,
-            "config": config,
+            **results,
             "config_sha256": digest(plan),
             "dataset": plan.get("dataset_tag") or plan.get("snapshot"),
             "parent_run_id": plan.get("parent_run_id"),
             "hypothesis": plan.get("hypothesis", plan.get("experiment", {}).get("hypothesis")),
             "git_revision": plan.get("git_revision"),
-            "package_versions": plan.get("package_versions"),
         }
     )
 
