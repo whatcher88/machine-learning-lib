@@ -17,7 +17,6 @@ def validate(
     task="train",
     profile=None,
     request_id=None,
-    dataset_id=None,
     frame=None,
     cache_dir=None,
     log_to_leaderboard=None,
@@ -63,15 +62,7 @@ def validate(
             "parent_run_id": parent_run_id,
         },
         **_evaluation_inputs(
-            handle,
-            model,
-            task,
-            profile,
-            source,
-            source_run_id,
-            segments_file,
-            read_object,
-            dataset_id,
+            handle, model, task, profile, source, source_run_id, segments_file, read_object
         ),
     )
 
@@ -90,7 +81,6 @@ def run(
     request_id=None,
     retry_failed=False,
     tracker=None,
-    dataset_id=None,
     frame=None,
     cache_dir=None,
     log_to_leaderboard=None,
@@ -137,14 +127,6 @@ def run(
             "parent_run_id": parent_run_id,
         },
         **_evaluation_inputs(
-            handle,
-            model,
-            task,
-            profile,
-            source,
-            source_run_id,
-            segments_file,
-            read_object,
-            dataset_id,
+            handle, model, task, profile, source, source_run_id, segments_file, read_object
         ),
     )

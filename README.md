@@ -141,12 +141,26 @@ The parameters become terminal options. Annotate each one as `str`, `int`, `floa
 
 ```sh
 ml task prepare --project second --uri s3://my-bucket/rows --first-model ../first/RUN_ID
-ml run mae --project second --dataset-id DATASET_ID
-ml run rmse --project second --dataset-id DATASET_ID
 ```
 
-- `ml task prepare` saves the rows in the project's `dataset.duckdb` with the parameters, a copy of `dataset.py` and the date. It prints the `dataset_id`. The same rows always get the same ID.
-- With `--dataset-id`, the config's `dataset` section needs only `features`. Remove `source` and `split`. The saved partitions and label supply the rest. Training does not run `dataset.py` or load the earlier models. An evaluation reads the dataset of the run that it scores.
+The command prints the `source` of the new dataset. Copy it into each config that trains on these rows. The features are the only other thing to declare.
+
+```yaml
+dataset:
+  source: {uri: s3://my-models/units/datasets/dataset_2f2a51738394423a/rows.parquet}
+  features: [price, stock]
+```
+
+```sh
+ml run mae --project second
+ml run rmse --project second
+```
+
+- `ml task prepare` saves the rows once under an ID made from their content, with the parameters, a copy of `dataset.py` and the date. They go to `datasets/` in the `s3_prefix` of the project's SageMaker profile, wherever the command runs.
+- A project without a SageMaker profile keeps the rows in its `dataset.duckdb`. The source is then `{parameters: {database: dataset.duckdb, relation: DATASET_ID}}`.
+- The key, label and partitions come from the saved columns. A config can still choose its own rows, such as `train: "(partition == 'train' and store == '2') or partition == 'validation'"`.
+- Training downloads the file once to the shared cache. It does not run `dataset.py` or load the earlier models.
+- `ml run` refuses to evaluate a model on another prepared dataset than its own. Use `--source-run-id` to score an older run after the config changes.
 - `ml.read_parquet()` accepts a local or `s3://` file or folder. It keeps S3 files in the shared cache and downloads only new or changed ones. S3 needs the `aws` extra.
 - `../first/RUN_ID` is a run of the project in that folder, relative to the current project. Keep `isolated=True` so that the model still loads after you update the library.
 - `predict()` finds its features by name, so the table can have other columns.

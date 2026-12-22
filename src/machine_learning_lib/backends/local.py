@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 
 from ..artifacts import build_wheel, verify_archive
 from ..config import ConfigError, Project
+from ..data.parquet import cached_file
 from ..registry import Registry
 from ..results import ResultStore
 from ..results._experiments import bind
@@ -61,6 +62,28 @@ def _worker(python, work):
                     process.wait()
 
 
+def _download(project, model, replay, cache):
+    """Fetch S3 sources here, because the worker environment has no AWS client."""
+    if replay is not None:
+        uris = [replay["plan"].get("dataset_uri")]
+    else:
+        uris = [project.s3_source(model)]
+        reference = project.reference(model)
+        if reference and (project.templates / f"{reference}.yaml").is_file():
+            uris.append(project.s3_source(reference))
+    files = {uri: str(cached_file(uri, cache_dir=cache)) for uri in uris if uri}
+    return uris[0], files
+
+
+def _check_dataset(store, trained, plan):
+    """Refuse to score a model on other prepared rows than those of its own run."""
+    if plan["snapshot"] not in {store.get_plan(run_id)["snapshot"] for run_id in trained}:
+        raise ConfigError(
+            f"The config now names another dataset than run {trained[0]}. "
+            f"Evaluate it with --source-run-id {trained[0]}"
+        )
+
+
 def dispatch(
     project: Project,
     action: str,
@@ -71,8 +94,8 @@ def dispatch(
     request_id=None,
     retry_failed=False,
     kind=None,
-    dataset_id=None,
     source=None,
+    trained=(),
     replay=None,
     frame=None,
     cache_dir=None,
@@ -94,11 +117,17 @@ def dispatch(
     if action != "components" and (task == "evaluate") != (source is not None):
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
+    dataset_uri, files = None, {}
+    if action != "components":
+        dataset_uri, files = _download(project, model, replay, cache)
     if replay is not None:
+        if dataset_uri:
+            data = {**replay["plan"]["dataset"], "uri": files[dataset_uri]}
+            replay = {**replay, "plan": {**replay["plan"], "dataset": data}}
         wheel = _consumer(source)
         lock = source.read_bytes("environment.lock")
     else:
-        extras = project.model_extras(model, dataset_id) if action != "components" else ()
+        extras = project.model_extras(model, files) if action != "components" else ()
         if action != "components":
             for entry in Registry().components("task"):
                 if entry.name == task and entry.options.get("dependency"):
@@ -129,7 +158,8 @@ def dispatch(
             "task": task,
             "profile": profile,
             "request_id": request_id,
-            "dataset_id": dataset_id,
+            "dataset_uri": dataset_uri,
+            "files": files,
             "cache_dir": str(cache),
             "frame": frame is not None,
             "wheel": wheel.filename if wheel else None,
@@ -154,6 +184,8 @@ def dispatch(
                         raise RuntimeError("Local worker exited before planning")
             payload = (work / "plan.json").read_text()
             plan = json.loads(payload)
+            if trained and project.is_prepared(model):
+                _check_dataset(store, trained, plan)
             request = TypeAdapter(ResolvedRequest).validate_json(payload, strict=True)
             bind(store, request, plan, options)
             if state in {"preview", "cloud"}:

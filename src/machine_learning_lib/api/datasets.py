@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from types import ModuleType
 
 from ..config import ConfigError, Project
-from ..data.saved import DATABASE, count_rows, save_rows
+from ..data.saved import PARTITIONS, check_rows, save_rows
 
 
 @contextmanager
@@ -36,16 +36,33 @@ def load_prepare(project: Project) -> tuple[Callable, str]:
     return prepare, script
 
 
+def _bucket(project: Project):
+    """Open the folder that the project's SageMaker jobs also use, if it has one."""
+    from ..backends.cloud import aws
+
+    profiles = [p for p in project.marker.profiles.values() if p.backend == "sagemaker"]
+    if not profiles:
+        return None
+    if len({(p.region, p.s3_prefix) for p in profiles}) > 1:
+        raise ConfigError("Expected the same s3_prefix in every SageMaker profile")
+    profile = profiles[0]
+    clients = aws.session(profile.region)
+    return aws.storage(clients, profile, aws.account_id(clients, profile))
+
+
 def prepare_dataset(
     project: Project, prepare: Callable, script: str, parameters: Mapping
 ) -> dict:
-    """Run prepare() with these parameters and return the ID of the saved rows."""
+    """Run prepare(), save its rows and return the source to put in a config."""
+    store = _bucket(project)  # Without access, fail before a long preparation.
     with selected_project(project):
-        rows = prepare(**parameters)
-    path = project.root / DATABASE
-    dataset_id = save_rows(path, rows, parameters=parameters, script=script)
+        rows = check_rows(prepare(**parameters))
+    source = save_rows(
+        rows, parameters=parameters, script=script, root=project.root, store=store
+    )
+    counts = rows["partition"].value_counts()
     return {
-        "dataset_id": dataset_id,
-        "rows": count_rows(path, dataset_id),
+        "source": source,
+        "rows": {name: int(counts[name]) for name in PARTITIONS if name in counts},
         "parameters": dict(parameters),
     }

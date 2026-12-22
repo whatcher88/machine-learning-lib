@@ -68,8 +68,6 @@ def _parser():
                 action=argparse.BooleanOptionalAction,
                 default=None,
             )
-        if command in ("validate", "run"):
-            sub.add_argument("--dataset-id", help="Train on rows saved by ml task prepare")
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
         if command in ("run", "submit"):

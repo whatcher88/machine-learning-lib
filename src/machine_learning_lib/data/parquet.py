@@ -30,6 +30,14 @@ def read_parquet(
         return db.execute(f"SELECT * FROM {relation}", parameters).df()
 
 
+def cached_file(uri: str, *, client=None, cache_dir: str | Path | None = None) -> Path:
+    """Return the local copy of one Parquet file in S3, after downloading it if needed."""
+    path = _cached_objects(uri, client, cache_dir)
+    if not isinstance(path, Path):
+        raise ValueError(f"Expected one Parquet file at {uri}, found a folder of {len(path)}")
+    return path
+
+
 def _cached_objects(uri: str, client, cache_dir) -> Path | list[Path]:
     from ..backends.cloud.s3._keys import location, relative
     from ..backends.cloud.s3.store import _error_code

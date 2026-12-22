@@ -30,6 +30,23 @@ def prepare(uri: str, units_min: int = 2, price_max: float = 9.5,
     return rows.sample(frac=1) if shuffle else rows
 '''
 
+def table(result):
+    """Return the name of the saved table that the command printed."""
+    return result["source"]["parameters"]["relation"]
+
+
+def config_for(relation, **dataset):
+    """A config that names a saved table and its features, and nothing else."""
+    source = {"parameters": {"database": "dataset.duckdb", "relation": relation}}
+    return {**CONFIG, "dataset": {**CONFIG["dataset"], "source": source, **dataset}}
+
+
+def resolve(project, relation, config=None):
+    path = project / "templates/mae.yaml"
+    path.write_text(yaml.safe_dump(config or config_for(relation)))
+    return open_project(project).plan("mae").request.dataset
+
+
 CONFIG = {
     "model_name": "mae",
     "profile": "local",
@@ -106,7 +123,7 @@ def query(project, sql, *parameters):
 
 def test_saves_rows_with_parameters_script_and_date(project, prepare):
     result = prepare("--units-min", "3")
-    dataset_id = result["dataset_id"]
+    dataset_id = table(result)
     assert result["rows"] == {"train": 8, "validation": 4, "test": 4}
     rows = query(project, f"SELECT row_id, partition, label, store FROM {dataset_id}")
     assert len(rows) == 16
@@ -132,22 +149,22 @@ def test_saves_rows_with_parameters_script_and_date(project, prepare):
 def test_same_rows_give_the_same_id(project, prepare):
     first = prepare()
     again = prepare("--shuffle", "--price-max", "100")
-    assert again["dataset_id"] == first["dataset_id"]
+    assert table(again) == table(first)
     # Both preparations stay on record, because their parameters differ.
     saved = query(project, "SELECT dataset_id, parameters->>'price_max' FROM saved_datasets")
-    assert saved == [(first["dataset_id"], "9.5"), (first["dataset_id"], "100.0")]
-    assert query(project, f"SELECT count(*) FROM {first['dataset_id']}") == [(20,)]
+    assert saved == [(table(first), "9.5"), (table(first), "100.0")]
+    assert query(project, f"SELECT count(*) FROM {table(first)}") == [(20,)]
 
 
 def test_another_cutoff_makes_another_dataset(project, prepare):
     small, large = prepare("--units-min", "5"), prepare("--store", "2", "--no-shuffle")
-    assert small["dataset_id"] != large["dataset_id"]
-    assert query(project, f"SELECT min(label) FROM {small['dataset_id']}") == [(5.0,)]
-    assert query(project, f"SELECT DISTINCT store FROM {large['dataset_id']}") == [("2",)]
+    assert table(small) != table(large)
+    assert query(project, f"SELECT min(label) FROM {table(small)}") == [(5.0,)]
+    assert query(project, f"SELECT DISTINCT store FROM {table(large)}") == [("2",)]
 
 
 def test_column_types_survive(project, prepare):
-    dataset_id = prepare()["dataset_id"]
+    dataset_id = table(prepare())
     types = dict(
         query(
             project,
@@ -255,9 +272,8 @@ def test_script_belongs_to_the_selected_project(project, tmp_path, monkeypatch, 
 
 
 def test_config_with_only_features_reads_the_saved_partitions(project, prepare):
-    dataset_id = prepare()["dataset_id"]
-    resolution = open_project(project).plan("mae", dataset_id=dataset_id)
-    data = ml.load_dataset(resolution.request.dataset)
+    dataset_id = table(prepare())
+    data = ml.load_dataset(resolve(project, dataset_id))
     saved = query(project, f"SELECT partition, row_id, label FROM {dataset_id}")
     for name, batch in data.batches.items():
         expected = [(row_id, label) for partition, row_id, label in saved if partition == name]
@@ -267,12 +283,12 @@ def test_config_with_only_features_reads_the_saved_partitions(project, prepare):
 
 
 def test_another_saved_dataset_does_not_change_the_first(project, prepare):
-    dataset_id = prepare()["dataset_id"]
-    spec = open_project(project).plan("mae", dataset_id=dataset_id).request.dataset
+    dataset_id = table(prepare())
+    spec = resolve(project, dataset_id)
     before = ml.load_dataset(spec).snapshot_digest
-    other = prepare("--units-min", "5")["dataset_id"]
+    other = table(prepare("--units-min", "5"))
     assert ml.load_dataset(spec).snapshot_digest == before
-    spec = open_project(project).plan("mae", dataset_id=other).request.dataset
+    spec = resolve(project, other)
     assert ml.load_dataset(spec).snapshot_digest != before
 
 
@@ -294,37 +310,54 @@ def prepare():
 """
     )
     assert main(["task", "prepare", "--project", str(project)]) == 0
-    dataset_id = json.loads(capsys.readouterr().out)["dataset_id"]
+    dataset_id = table(json.loads(capsys.readouterr().out))
     metric = {"binary": "roc_auc", "multiclass": "log_loss"}[problem]
     config = {
-        **CONFIG,
+        **config_for(dataset_id),
         "problem": problem,
         "pipeline": {"estimator": {"name": estimator}},
         "trainer": {"seed": 1, "strategy": {"optimize": metric}},
         "evaluation": {"metrics": [{"name": metric}]},
     }
-    (project / "templates/mae.yaml").write_text(yaml.safe_dump(config))
-    spec = open_project(project).plan("mae", dataset_id=dataset_id).request.dataset
+    spec = resolve(project, dataset_id, config)
     data = ml.load_dataset(spec)
     # Only the partitions that the dataset has are defined.
     assert list(data.batches) == ["train"]
     assert data.train.y.tolist() == labels * 3
 
 
-def test_dataset_id_errors(project, prepare):
-    dataset_id = prepare()["dataset_id"]
-    handle = open_project(project)
-    with pytest.raises(ValueError, match="Unknown dataset ID 'dataset_0'"):
-        handle.plan("mae", dataset_id="dataset_0")
-    with pytest.raises(ConfigError, match="mae.yaml.*dataset.source.*--dataset-id"):
-        handle.plan("mae")
-    own = {"source": {"uri": "rows.parquet"}, "split": {"method": "random"}}
-    for name, value in own.items():
-        config = {**CONFIG, "dataset": {**CONFIG["dataset"], name: value}}
-        (project / "templates/mae.yaml").write_text(yaml.safe_dump(config))
-        with pytest.raises(ConfigError, match=f"mae.yaml.*dataset.{name}.*--dataset-id"):
-            handle.plan("mae", dataset_id=dataset_id)
-    (project / "templates/mae.yaml").write_text(yaml.safe_dump(CONFIG))
-    (project / "dataset.duckdb").unlink()
-    with pytest.raises(ValueError, match="Unknown dataset ID"):
-        handle.plan("mae", dataset_id=dataset_id)
+def test_a_config_can_choose_its_training_rows(project, prepare):
+    dataset_id = table(prepare())
+    config = config_for(dataset_id)
+    config["dataset"]["source"]["train"] = (
+        "(partition == 'train' and store == '2') or partition == 'validation'"
+    )
+    data = ml.load_dataset(resolve(project, dataset_id, config))
+    saved = query(project, f"SELECT partition, store, row_id FROM {dataset_id}")
+    assert list(data.train.X.index) == [r for p, s, r in saved if p == "train" and s == "2"]
+    assert list(data.validation.X.index) == [r for p, _, r in saved if p == "validation"]
+    assert list(data.test.X.index) == [r for p, _, r in saved if p == "test"]
+
+
+def test_the_same_rows_as_a_parquet_file(project, prepare):
+    dataset_id = table(prepare())
+    path = project / "rows.parquet"
+    with duckdb.connect(str(project / "dataset.duckdb"), read_only=True) as db:
+        db.execute(f"COPY {dataset_id} TO '{path}' (FORMAT parquet)")
+    config = config_for(dataset_id, source={"uri": "rows.parquet"})
+    from_file = ml.load_dataset(resolve(project, dataset_id, config))
+    from_table = ml.load_dataset(resolve(project, dataset_id))
+    assert from_file.manifest.partitions == from_table.manifest.partitions
+
+
+def test_source_errors(project, prepare):
+    prepare()
+    with pytest.raises(ConfigError, match="mae.yaml.*dataset.source"):
+        resolve(project, None, CONFIG)
+    with pytest.raises(ValueError, match="dataset_0"):
+        resolve(project, "dataset_0")
+    # A table that ml task prepare did not write needs a key and a label.
+    with duckdb.connect(str(project / "dataset.duckdb")) as db:
+        db.execute("CREATE TABLE observations AS SELECT 7 AS units")
+    with pytest.raises(ConfigError, match="mae.yaml.*dataset.key.*ml task prepare"):
+        resolve(project, "observations")
