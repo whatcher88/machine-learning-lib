@@ -59,7 +59,8 @@ def export(run_id, name="model", *, project=None, path=None, format=None) -> Pat
 def load(uri, *, project=None, isolated=False, cache_dir=None, read_object=None):
     """Load a trusted model in this environment or in a private worker.
 
-    Use ../folder/<run ID> for a run that belongs to the project in that folder.
+    Use ../folder/<run ID> for a run that belongs to the project in that folder, or
+    s3://.../runs/<run ID>/model.tar.gz for a SageMaker run in the project's own bucket.
     """
     archive = uri
     if not isinstance(uri, _VerifiedArchive):

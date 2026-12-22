@@ -32,11 +32,8 @@ def catalog(registry):
     )
 
 
-def bind_image(project, plan: dict) -> None:
-    """Validate locally. ECR and S3 access checks belong to the submitting backend."""
-    if plan["task"] == "evaluate":
-        raise ValueError("SageMaker evaluation requires staging a frozen model")
-    profile = project.marker.profiles[plan["profile"]]
+def image_receipt(project, profile) -> ImageReceipt:
+    """Read the receipt of the profile's image and compare it with the project settings."""
     image = project.marker.images.get(profile.image)
     if image is None or not image.receipt:
         raise ValueError(f"Expected an image receipt for {profile.image!r}")
@@ -51,6 +48,15 @@ def bind_image(project, plan: dict) -> None:
         raise ValueError("base_digest differs from the pinned base image")
     if receipt.device != profile.device:
         raise ValueError("Image device differs from the selected profile")
+    return receipt
+
+
+def bind_image(project, plan: dict) -> None:
+    """Validate locally. ECR and S3 access checks belong to the submitting backend."""
+    if plan["task"] == "evaluate":
+        raise ValueError("SageMaker evaluation requires staging a frozen model")
+    profile = project.marker.profiles[plan["profile"]]
+    receipt = image_receipt(project, profile)
     if receipt.package_digest != plan["package_digest"]:
         raise ValueError("Image package_digest differs from the consumer wheel")
     if sorted((e.kind, e.name, e.path) for e in receipt.catalog) != catalog(project.registry):

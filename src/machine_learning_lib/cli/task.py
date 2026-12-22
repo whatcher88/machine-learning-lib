@@ -9,6 +9,7 @@ from typing import Union, get_args, get_origin
 
 from ..api.datasets import load_prepare, prepare_dataset
 from ..api.projects import project as open_project
+from ..backends.cloud.prepare import prepare_remote
 from ..config import ConfigError
 
 TYPES = (str, int, float, bool)
@@ -27,11 +28,11 @@ def _type(parameter):
     if (
         kind not in TYPES
         or parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
-        or parameter.name in ("project", "json", "help")
+        or parameter.name in ("project", "profile", "json", "help")
     ):
         raise ConfigError(
             f"Unsupported parameter in prepare(): {parameter}. Annotate it as str, int, float "
-            "or bool and do not name it project, json or help"
+            "or bool and do not name it project, profile, json or help"
         )
     return kind
 
@@ -42,6 +43,7 @@ def _parser(prepare):
         prog="ml task prepare", description=about, allow_abbrev=False
     )
     parser.add_argument("--project", help="Folder with mlproject.yaml and dataset.py")
+    parser.add_argument("--profile", help="Where to run. A SageMaker profile starts a billable job")
     for parameter in inspect.signature(prepare, eval_str=True).parameters.values():
         kind = _type(parameter)
         required = parameter.default is parameter.empty
@@ -61,5 +63,11 @@ def execute(kwargs, options):
         prepare, script = load_prepare(project)
     parameters = vars(_parser(prepare).parse_args(options))
     del parameters["project"]
+    name = parameters.pop("profile")
+    profiles = project.marker.profiles
+    if name is not None and name not in profiles:
+        raise ConfigError(f"Unknown profile {name!r}. Expected one of {sorted(profiles)}")
+    if name is not None and profiles[name].backend == "sagemaker":
+        return prepare_remote(project, name, script, parameters)
     with redirect_stdout(sys.stderr):
         return prepare_dataset(project, prepare, script, parameters)

@@ -212,13 +212,12 @@ def test_options_come_from_the_function(project, capsys):
         main([*command, "--help"])
     usage = capsys.readouterr().out
     assert "Rows that sold enough units." in usage
-    for option in ("--uri", "--units-min", "--price-max", "--no-shuffle", "--store"):
+    for option in ("--uri", "--units-min", "--price-max", "--no-shuffle", "--store", "--profile"):
         assert option in usage
     for bad, message in (
         ([], "required: --uri"),
         (["--uri", "x", "--units", "3"], "unrecognized arguments: --units"),
         (["--uri", "x", "--units-min", "many"], "invalid int value"),
-        (["--uri", "x", "--profile", "sagemaker"], "unrecognized arguments: --profile"),
     ):
         with pytest.raises(SystemExit):
             main([*command, *bad])
@@ -245,6 +244,7 @@ def test_other_commands_still_refuse_unknown_options(project, capsys):
         ("days", "days"),
         ("**days: int", "days"),
         ("project: str", "project"),
+        ("profile: str", "profile"),
     ],
 )
 def test_unsupported_parameters(project, capsys, signature, message):

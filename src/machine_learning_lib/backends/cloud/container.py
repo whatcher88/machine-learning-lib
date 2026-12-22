@@ -1,4 +1,4 @@
-"""SageMaker train entry point for a preinstalled, digest-pinned consumer image."""
+"""SageMaker entry point for training and preparing in a preinstalled, digest-pinned consumer image."""
 
 import argparse
 import json
@@ -14,6 +14,7 @@ from . import aws
 from .build import training_inputs
 from .objects import read_inputs
 from .outputs import publish_outputs
+from .prepare import run_request
 from .s3 import S3ArtifactStore, S3Source
 from .sagemaker import launcher_inputs
 from .worker import execute
@@ -86,10 +87,11 @@ def train(environment) -> dict:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Run the verified SageMaker training payload")
-    parser.add_argument("action", choices=["train"])
-    parser.parse_args(argv)
-    print(json.dumps(train(os.environ)), flush=True)
+    parser = argparse.ArgumentParser(description="Run a verified SageMaker payload")
+    parser.add_argument("action", choices=["train", "prepare"])
+    action = parser.parse_args(argv).action
+    result = train(os.environ) if action == "train" else run_request(os.environ)
+    print(json.dumps(result), flush=True)
     return 0
 
 

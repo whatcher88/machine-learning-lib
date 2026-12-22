@@ -1,5 +1,6 @@
 """Resolve opaque model archives against an independent project or release record."""
 
+import re
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -44,6 +45,25 @@ def model_location(uri, project: Project):
     return f"duckdb://results/{path.name}/model", open_project(path.parent)
 
 
+def _recorded_digest(uri, project: Project, read_object) -> str | None:
+    """Return the digest in the record that a SageMaker run saved next to its model.
+
+    Loading a model runs its code, so trust only the bucket of the project's own jobs.
+    """
+    from ..backends.cloud.outputs import Completion
+
+    run = r"s3://([^/]+)/(?:.+/)?projects/([^/]+)/runs/([^/]+)/model\.tar\.gz"
+    match = re.fullmatch(run, str(uri))
+    profiles = [p for p in project.marker.profiles.values() if p.backend == "sagemaker"]
+    if not match or match[1] not in {urlsplit(p.s3_prefix).netloc for p in profiles}:
+        return None
+    path = uri.removesuffix("model.tar.gz") + "manifest.json"
+    data = read_location(path, root=project.root, read_object=read_object)
+    record = Completion.model_validate_json(data)
+    record.check(match[2], match[3])
+    return record.model.sha256 if record.model else None
+
+
 def resolve_archive(uri, project: Project, *, read_object=None):
     store = result_store(project)
     if isinstance(uri, str) and uri.startswith("duckdb:"):
@@ -63,6 +83,7 @@ def resolve_archive(uri, project: Project, *, read_object=None):
     else:
         data = read_location(uri, root=project.root, read_object=read_object)
         trusted = sha256(data).hexdigest()
-        if not project.results_path.exists() or not store.is_trusted(trusted):
+        imported = project.results_path.exists() and store.is_trusted(trusted)
+        if not imported and trusted != _recorded_digest(uri, project, read_object):
             raise ValueError("Archive has no trusted model digest in this project")
     return verify_archive(data, trusted_sha256=trusted)
