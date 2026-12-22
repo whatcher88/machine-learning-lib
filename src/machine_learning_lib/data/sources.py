@@ -83,19 +83,40 @@ def _project_frame(spec: DatasetSpec, registry: Registry) -> pd.DataFrame:
     return _frame(read(spec), spec.source)
 
 
-def _parquet(db: "DuckDBPyConnection", path: Path) -> Snapshot:
+def parquet_files(path: Path) -> Path | list[Path]:
+    """Return a single file as it is, or every file of a folder in a stable order."""
     if path.is_file():
-        return Snapshot(
-            db, "read_parquet(?, hive_partitioning=false)", (str(path),), _file_digest(path)
-        )
+        return path
     parts = sorted(path.rglob("*.parquet"))
     if not parts:
         raise FileNotFoundError(f"No Parquet files in {path}")
-    names = [str(file) for file in parts]
+    return parts
+
+
+def parquet_relation(files: Path | list[Path]) -> tuple[str, tuple]:
+    """Only a folder takes extra columns from names such as month=202512."""
+    if isinstance(files, Path):
+        return "read_parquet(?, hive_partitioning=false)", (str(files),)
+    return "read_parquet(?, union_by_name=true)", ([str(file) for file in files],)
+
+
+def _parquet(db: "DuckDBPyConnection", path: Path) -> Snapshot:
+    files = parquet_files(path)
+    if files == path:
+        return Snapshot(db, *parquet_relation(files), _file_digest(path))
     # Relative paths matter for hive partition values, but not the storage root.
-    members = [(str(file.relative_to(path)), _file_digest(file)) for file in parts]
+    members = [(str(file.relative_to(path)), _file_digest(file)) for file in files]
     identity = sha256(json.dumps(members).encode()).hexdigest()
-    return Snapshot(db, "read_parquet(?, union_by_name=true)", (names,), identity)
+    return Snapshot(db, *parquet_relation(files), identity)
+
+
+def saved_digest(db: "DuckDBPyConnection", relation: str) -> str | None:
+    """Return the content digest that ml task prepare recorded for this table."""
+    known = "SELECT 1 FROM duckdb_tables() WHERE table_name = 'saved_datasets'"
+    if db.execute(known).fetchone() is None:
+        return None
+    query = "SELECT sha256 FROM saved_datasets WHERE dataset_id = ? LIMIT 1"
+    return (db.execute(query, [relation]).fetchone() or (None,))[0]
 
 
 def _duckdb(db: "DuckDBPyConnection", spec: DatasetSpec) -> Snapshot:
@@ -105,7 +126,10 @@ def _duckdb(db: "DuckDBPyConnection", spec: DatasetSpec) -> Snapshot:
     parts = relation.split(".") if isinstance(relation, str) else []
     if len(parts) not in (1, 2) or not all(part.isidentifier() for part in parts):
         raise ValueError("Expected a DuckDB relation name or schema.relation")
-    identity = sha256(json.dumps([_file_digest(spec.uri), relation]).encode()).hexdigest()
+    # Preparing another dataset changes the file, but not the rows saved before.
+    identity = saved_digest(db, relation)
+    if identity is None:
+        identity = sha256(json.dumps([_file_digest(spec.uri), relation]).encode()).hexdigest()
     return Snapshot(db, ".".join(map(quote, parts)), (), identity)
 
 

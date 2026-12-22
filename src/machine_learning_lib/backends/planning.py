@@ -58,7 +58,9 @@ def bind_board(project, resolution, plan, frame, override):
     if plan["task"] == "train" and plan["model_name"] == spec.reference:
         baseline = plan
     else:
-        reference = project.plan(spec.reference, task="train")
+        reference = project.plan(
+            spec.reference, task="train", dataset_id=plan.get("dataset_id")
+        )
         data = task_dataset(project, reference.request, frame)
         baseline = reference.execution_plan(data, package_digest=plan["package_digest"])
     plan["ranking_reference"] = freeze(spec, baseline).model_dump(mode="json")

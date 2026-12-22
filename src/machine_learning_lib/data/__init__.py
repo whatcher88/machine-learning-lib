@@ -3,6 +3,7 @@
 from ..config._schema import DatasetConfig, Label, Source, Split
 from .dataset import Dataset, FoldDataset, load_dataset
 from .folds import FoldManifest
+from .parquet import read_parquet
 from .partitions import PartitionManifest
 
 __all__ = [
@@ -15,4 +16,5 @@ __all__ = [
     "Source",
     "Split",
     "load_dataset",
+    "read_parquet",
 ]

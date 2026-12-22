@@ -73,6 +73,7 @@ def _execute(work: Path, control) -> None:
             task=inputs["task"],
             profile=inputs["profile"],
             request_id=inputs["request_id"],
+            dataset_id=inputs["dataset_id"],
         )
     request = resolution.request
     source = None
@@ -93,6 +94,8 @@ def _execute(work: Path, control) -> None:
         plan["source_run_id"] = replay["run_id"]
         plan["frozen_scoring"] = replay["scoring"]
     plan.update(inputs["metadata"])
+    if inputs["dataset_id"] is not None:
+        plan["dataset_id"] = inputs["dataset_id"]
     bind_board(project, resolution, plan, frame, inputs["log_to_leaderboard"])
     plan["runtime_digest"] = sha256(lock).hexdigest()
     plan["package_versions"] = {k: v["version"] for k, v in json.loads(lock)["packages"].items()}

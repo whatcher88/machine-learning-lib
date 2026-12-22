@@ -71,6 +71,7 @@ def dispatch(
     request_id=None,
     retry_failed=False,
     kind=None,
+    dataset_id=None,
     source=None,
     replay=None,
     frame=None,
@@ -97,7 +98,7 @@ def dispatch(
         wheel = _consumer(source)
         lock = source.read_bytes("environment.lock")
     else:
-        extras = project.model_extras(model) if action != "components" else ()
+        extras = project.model_extras(model, dataset_id) if action != "components" else ()
         if action != "components":
             for entry in Registry().components("task"):
                 if entry.name == task and entry.options.get("dependency"):
@@ -128,6 +129,7 @@ def dispatch(
             "task": task,
             "profile": profile,
             "request_id": request_id,
+            "dataset_id": dataset_id,
             "cache_dir": str(cache),
             "frame": frame is not None,
             "wheel": wheel.filename if wheel else None,

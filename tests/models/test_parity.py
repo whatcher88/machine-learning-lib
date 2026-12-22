@@ -189,8 +189,10 @@ def test_cpu_round_trip(name, problem):
         pd.testing.assert_frame_equal(
             prediction.probabilities, replay.probabilities, check_exact=True
         )
-    with pytest.raises(ValueError, match="order"):
-        restored.predict(X[X.columns[::-1]])
+    reordered = restored.predict(X[X.columns[::-1]])
+    pd.testing.assert_frame_equal(reordered.fields, replay.fields, check_exact=True)
+    with pytest.raises(ValueError, match="Missing features"):
+        restored.predict(X.iloc[:, 1:])
 
 
 @pytest.mark.parametrize("name", MODELS)

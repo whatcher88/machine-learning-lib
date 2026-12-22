@@ -72,9 +72,13 @@ def test_fold_only_mixed_features_and_reload(
     assert restored.input_schema == model.input_schema
     pd.testing.assert_frame_equal(restored.transform(test), transformed, check_exact=True)
     pd.testing.assert_frame_equal(restored.predict(test).fields, expected.fields, check_exact=True)
-    for bad in (test.iloc[:, ::-1], test.drop(columns="count"), test.assign(price=["a", "b"])):
-        with pytest.raises(ValueError, match="features|type"):
-            restored.predict(bad)
+    # The model picks its own columns by name, whatever else the table holds.
+    wider = test.assign(units=[3, 4], store="1").iloc[:, ::-1]
+    pd.testing.assert_frame_equal(restored.predict(wider).fields, expected.fields, check_exact=True)
+    with pytest.raises(ValueError, match="Missing features.*count"):
+        restored.predict(wider.drop(columns="count"))
+    with pytest.raises(ValueError, match="types"):
+        restored.predict(wider.assign(price=["a", "b"]))
     with pytest.raises(ValueError, match="context"):
         restored.predict(test, context=pd.DataFrame({"units": [1, 2]}, index=test.index))
 

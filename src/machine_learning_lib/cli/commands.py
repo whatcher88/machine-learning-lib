@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .. import api
-from . import charts, cloud, experiments
+from . import charts, cloud, experiments, task
 
 
 def _parser():
@@ -25,14 +25,19 @@ def _parser():
         "export",
         "table",
         "chart",
+        "task",
         *experiments.COMMANDS,
     ):
-        sub = commands.add_parser(command)
+        # The options after "ml task prepare", --help included, belong to dataset.py.
+        own = {"add_help": False, "allow_abbrev": False} if command == "task" else {}
+        sub = commands.add_parser(command, **own)
         sub.add_argument("--project", type=Path)
         sub.add_argument("--json", action="store_true", help="Write machine-readable output")
         cloud.arguments(command, sub)
         if command == "chart":
             charts.arguments(sub)
+        if command == "task":
+            task.arguments(sub)
         if command in experiments.COMMANDS:
             experiments.arguments(command, sub)
         if command == "components":
@@ -63,6 +68,8 @@ def _parser():
                 action=argparse.BooleanOptionalAction,
                 default=None,
             )
+        if command in ("validate", "run"):
+            sub.add_argument("--dataset-id", help="Train on rows saved by ml task prepare")
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
         if command in ("run", "submit"):
@@ -131,10 +138,14 @@ def _execute(command, kwargs):
 
 
 def main(argv=None):
-    args = vars(_parser().parse_args(argv))
-    compact = args.pop("json")
+    parser = _parser()
+    args, rest = parser.parse_known_args(argv)
+    args = vars(args)
+    command, compact = args.pop("command"), args.pop("json")
+    if rest and command != "task":
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
     try:
-        body = _execute(args.pop("command"), args)
+        body = task.execute(args, rest) if command == "task" else _execute(command, args)
         print(json.dumps(body, indent=None if compact else 2, sort_keys=True, allow_nan=False))
         return 0
     except Exception as exc:  # noqa: BLE001 - present application and component errors at the CLI boundary

@@ -156,7 +156,24 @@ class Project:
 
         return load_pipeline(reader, registry=self.registry)
 
-    def _template(self, model: str) -> tuple[Document, Template]:
+    def _use_dataset(self, doc: Document, dataset_id: str) -> None:
+        """Complete a config that declares only features with its saved dataset."""
+        from ..data.saved import DATABASE, saved_section
+
+        declared = doc.data.get("dataset") or {}
+        if not isinstance(declared, dict):
+            return  # The schema reports the malformed section.
+        for key in ("source", "split", "train_period", "test_period"):
+            if key in declared:
+                raise doc.error(
+                    f"dataset.{key}", declared[key], "Remove it to train with --dataset-id"
+                )
+        path = self.root / DATABASE
+        section = saved_section(path, dataset_id, doc.data.get("problem"))
+        missing = {k: v for k, v in section.items() if k not in declared}
+        doc.merge(doc.data, {"dataset": missing}, path)
+
+    def _template(self, model: str, dataset_id: str | None = None) -> tuple[Document, Template]:
         if not model or Path(model).name != model:
             raise ConfigError(f"expected a template name, got {model!r}")
         path = self.templates / f"{model}.yaml"
@@ -164,11 +181,17 @@ class Project:
             choices = sorted(p.stem for p in self.templates.glob("*.yaml"))
             raise ConfigError(f"{path}: unknown template {model!r}, available: {choices}")
         doc = load_template(path)
+        if dataset_id is not None:
+            self._use_dataset(doc, dataset_id)
+        elif isinstance(section := doc.data.get("dataset"), dict) and not (
+            section.keys() & {"source", "train_period", "test_period"}
+        ):
+            raise doc.error("dataset.source", "<missing>", "Declare it or train with --dataset-id")
         return doc, doc.validate(Template)
 
-    def model_extras(self, model: str) -> tuple[str, ...]:
+    def model_extras(self, model: str, dataset_id: str | None = None) -> tuple[str, ...]:
         """Select optional built-in dependencies before installing the project wheel."""
-        doc, template = self._template(model)
+        doc, template = self._template(model, dataset_id)
         registry = Registry()
         try:
             name = registry.estimator_name(template.pipeline.estimator.name, template.problem)
@@ -187,9 +210,10 @@ class Project:
         request_id: str | None = None,
         task: str = "train",
         profile: str | None = None,
+        dataset_id: str | None = None,
     ) -> Resolution:
         """Resolve a template and retain field origins and selected exports."""
-        doc, template = self._template(model)
+        doc, template = self._template(model, dataset_id)
         chosen = template.profile if profile is None else profile
         if chosen not in self.marker.profiles:
             raise doc.error("profile", chosen, f"expected one of {sorted(self.marker.profiles)}")

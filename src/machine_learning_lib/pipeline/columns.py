@@ -59,8 +59,7 @@ class ColumnTransformer:
     def transform(self, X: DataFrame) -> DataFrame:
         if self.schema is None:
             raise RuntimeError("Pipeline is not fitted")
-        if tuple(X) != self.schema.names:
-            raise ValueError(f"Expected features in order: {self.schema.names}")
+        X = self.schema.select(X)
         if logical_types(X) != self.schema.logical_types:
             raise ValueError(f"Expected feature types: {self.schema.logical_types}")
         return self._apply(X, None)

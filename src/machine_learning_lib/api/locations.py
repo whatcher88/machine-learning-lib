@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from ..artifacts import verify_archive
-from ..config import Project
+from ..config import Project, open_project
 from ..results import ResultStore
 
 
@@ -32,6 +32,16 @@ def read_location(uri, *, root: Path, read_object=None) -> bytes:
         with response["Body"] as stream:
             return stream.read()
     raise ValueError(f"Unsupported or invalid model URI {uri!r}")
+
+
+def model_location(uri, project: Project):
+    """Read ../folder/<run ID> as a run of the project in that folder."""
+    if not isinstance(uri, str) or "/" not in uri or urlsplit(uri).scheme:
+        return uri, project
+    path = project.root / uri
+    if path.suffix or path.exists() or not (path.parent / "mlproject.yaml").is_file():
+        return uri, project
+    return f"duckdb://results/{path.name}/model", open_project(path.parent)
 
 
 def resolve_archive(uri, project: Project, *, read_object=None):
