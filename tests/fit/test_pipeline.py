@@ -177,10 +177,12 @@ def test_reject_schema_changes_and_missing_inputs(example_request, example_batch
     with pytest.raises(ValueError, match="calibration"):
         trainer.fit_in_place(model, train, calibration=example_batches["validation"])
     trainer.fit_in_place(model, train)
-    with pytest.raises(ValueError, match="features"):
-        model.predict(train.X.assign(units=train.context.units))
-    with pytest.raises(ValueError, match="features"):
-        model.predict(train.X.iloc[:, ::-1])
+    expected = model.predict(train.X).fields
+    wider = train.X.assign(units=train.context.units)
+    for X in (wider, wider.iloc[:, ::-1]):
+        pd.testing.assert_frame_equal(model.predict(X).fields, expected, check_exact=True)
+    with pytest.raises(ValueError, match="Missing features"):
+        model.predict(wider.iloc[:, 1:])
 
 
 @pytest.mark.parametrize("positive", [0, "buy"])

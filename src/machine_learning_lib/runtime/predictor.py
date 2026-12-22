@@ -156,7 +156,8 @@ class IsolatedPredictor(Predictor):
         return value
 
     def predict(self, X: DataFrame, *, context: DataFrame | None = None) -> Predictions:
-        return self._exchange((X, context))
+        # The worker may run an older library, so choose the columns here.
+        return self._exchange((self.input_schema.select(X), context))
 
 
 def load_verified(

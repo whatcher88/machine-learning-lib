@@ -122,6 +122,49 @@ ml export RUN_ID model
 
 The project database holds the model and output tables. Export creates standalone files. Default loading checks the current interpreter and installed wheel without modifying the environment. Isolated loading starts a private worker with the retained wheel. File and S3 loads require a matching trusted project record. The [release rehearsal](tests/releases/test_rehearsal.py) uses a separate approved manifest.
 
+## Prepare a dataset once and train several configs
+
+Put a `dataset.py` next to `mlproject.yaml` when the training rows need code, such as filters that use an earlier model. Its `prepare()` function returns a DataFrame with a unique `row_id`, a `partition` (`train`, `validation` or `test`) and a `label`.
+
+```python
+"""Units sold, among the rows that the first model expects to sell."""
+import machine_learning_lib as ml
+
+
+def prepare(uri: str, first_model: str, chance_min: float = 0.5):
+    rows = ml.read_parquet(uri).set_index("row_id", drop=False)
+    chance = ml.load(first_model, isolated=True).predict(rows).probability
+    return rows[chance >= chance_min].assign(label=rows["units"])
+```
+
+The parameters become terminal options. Annotate each one as `str`, `int`, `float` or `bool`.
+
+```sh
+ml task prepare --project second --uri s3://my-bucket/rows --first-model ../first/RUN_ID
+```
+
+The command prints the `source` of the new dataset. Copy it into each config that trains on these rows. The features are the only other thing to declare.
+
+```yaml
+dataset:
+  source: {uri: s3://my-models/units/datasets/dataset_2f2a51738394423a/rows.parquet}
+  features: [price, stock]
+```
+
+```sh
+ml run mae --project second
+ml run rmse --project second
+```
+
+- `ml task prepare` saves the rows once under an ID made from their content, with the parameters, a copy of `dataset.py` and the date. They go to `datasets/` in the `s3_prefix` of the project's SageMaker profile, wherever the command runs.
+- A project without a SageMaker profile keeps the rows in its `dataset.duckdb`. The source is then `{parameters: {database: dataset.duckdb, relation: DATASET_ID}}`.
+- The key, label and partitions come from the saved columns. A config can still choose its own rows, such as `train: "(partition == 'train' and store == '2') or partition == 'validation'"`.
+- Training downloads the file once to the shared cache. It does not run `dataset.py` or load the earlier models.
+- `ml run` refuses to evaluate a model on another prepared dataset than its own. Use `--source-run-id` to score an older run after the config changes.
+- `ml.read_parquet()` accepts a local or `s3://` file or folder. It keeps S3 files in the shared cache and downloads only new or changed ones. S3 needs the `aws` extra.
+- `../first/RUN_ID` is a run of the project in that folder, relative to the current project. Keep `isolated=True` so that the model still loads after you update the library.
+- `predict()` finds its features by name, so the table can have other columns.
+
 ## Cross-validate the same recipe
 
 The [example template](tests/fixtures/example/templates/example.baseline.yaml) declares two forward folds. In the quickstart shell, request a separate run. Use its returned ID for `CV_RUN_ID`.

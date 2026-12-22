@@ -157,8 +157,11 @@ def test_concurrent_isolation_and_cleanup(fixture, cache):
             assert first._process.pid != second._process.pid
             assert first.input_schema == second.input_schema
             assert first.output_schema == second.output_schema
-            with pytest.raises(ValueError, match="features"):
-                first.predict(X.iloc[:, ::-1])
+            # Only the model's own columns are sent to the worker.
+            wider = X.assign(units=object()).iloc[:, ::-1]
+            pd.testing.assert_frame_equal(first.predict(wider).fields, expected, check_exact=True)
+            with pytest.raises(ValueError, match="Missing features.*price"):
+                first.predict(wider.drop(columns="price"))
             pd.testing.assert_frame_equal(first.predict_all(X).fields, expected, check_exact=True)
         assert second.closed and second._process.poll() == 0
         assert not Path(second._work.name).exists()

@@ -396,6 +396,18 @@ class ResultStore:
                 is not None
             )
 
+    def trained_runs(self, sha256: str) -> list[str]:
+        """Return the completed runs that produced exactly this model file."""
+        with self._connection() as db:
+            rows = db.execute(
+                """
+                SELECT run_id FROM artifacts JOIN runs USING (run_id)
+                WHERE output_key='model' AND sha256=? AND status='completed' ORDER BY run_id
+            """,
+                [sha256],
+            ).fetchall()
+        return [run_id for (run_id,) in rows]
+
     def read_archive(self, run_id: str) -> bytes:
         with self._connection() as db:
             return _artifacts.read_archive(db, run_id)

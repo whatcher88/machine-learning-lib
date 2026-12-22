@@ -36,6 +36,9 @@ class S3ArtifactStore:
         self._client = client
         self._bucket, self._root = location(s3_prefix)
 
+    def uri(self, key: str) -> str:
+        return f"s3://{self._bucket}/{self._key(key)}"
+
     def _key(self, key: str) -> str:
         if not relative(key):
             raise ValueError("Expected a relative artifact key")

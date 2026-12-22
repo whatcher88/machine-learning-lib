@@ -37,7 +37,7 @@ def board_spec(project, name):
     return spec
 
 
-def bind_board(project, resolution, plan, frame, override):
+def bind_board(project, resolution, plan, frame, override, files=None):
     """Derive the comparison identity from the named train recipe before reservation."""
     board = resolution.leaderboard
     enabled = resolve_logging(
@@ -58,7 +58,7 @@ def bind_board(project, resolution, plan, frame, override):
     if plan["task"] == "train" and plan["model_name"] == spec.reference:
         baseline = plan
     else:
-        reference = project.plan(spec.reference, task="train")
+        reference = project.plan(spec.reference, task="train", files=files)
         data = task_dataset(project, reference.request, frame)
         baseline = reference.execution_plan(data, package_digest=plan["package_digest"])
     plan["ranking_reference"] = freeze(spec, baseline).model_dump(mode="json")

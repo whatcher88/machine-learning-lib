@@ -7,7 +7,7 @@ from ..artifacts.archive import _VerifiedArchive
 from ..runtime import load_verified
 from ..tracking import lookup_run
 from ..types import RunResult
-from .locations import resolve_archive, result_store
+from .locations import model_location, resolve_archive, result_store
 from .projects import _project
 
 
@@ -57,10 +57,13 @@ def export(run_id, name="model", *, project=None, path=None, format=None) -> Pat
 
 
 def load(uri, *, project=None, isolated=False, cache_dir=None, read_object=None):
-    """Resolve a trusted model and load in this environment or a private worker."""
-    archive = (
-        uri
-        if isinstance(uri, _VerifiedArchive)
-        else resolve_archive(uri, _project(project), read_object=read_object)
-    )
+    """Load a trusted model in this environment or in a private worker.
+
+    Use ../folder/<run ID> for a run that belongs to the project in that folder.
+    """
+    archive = uri
+    if not isinstance(uri, _VerifiedArchive):
+        # The project that owns the run decides whether its digest is trusted.
+        location, owner = model_location(uri, _project(project))
+        archive = resolve_archive(location, owner, read_object=read_object)
     return load_verified(archive, isolated=isolated, cache_dir=cache_dir)

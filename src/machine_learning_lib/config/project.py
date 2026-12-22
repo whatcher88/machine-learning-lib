@@ -1,6 +1,7 @@
 """Project settings, template resolution and frozen plan replay."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
@@ -13,8 +14,14 @@ from ..registry import Registry, RegistryError
 from ..types import ResolvedRequest, TaskOptions
 from ._identity import Resolution
 from ._resolve import Selection
-from ._schema import Marker, Template
-from ._yaml import ConfigError, Document, load_template
+from ._schema import Marker, Source, Template
+from ._yaml import ConfigError, Document, load_template, read_yaml
+
+
+def _mapping(data: dict, key: str) -> dict:
+    """Return a section of an unchecked config. The schema reports malformed ones later."""
+    value = data.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 @dataclass(frozen=True)
@@ -156,19 +163,79 @@ class Project:
 
         return load_pipeline(reader, registry=self.registry)
 
-    def _template(self, model: str) -> tuple[Document, Template]:
+    def _document(self, model: str) -> Document:
         if not model or Path(model).name != model:
             raise ConfigError(f"expected a template name, got {model!r}")
         path = self.templates / f"{model}.yaml"
         if not path.is_file():
             choices = sorted(p.stem for p in self.templates.glob("*.yaml"))
             raise ConfigError(f"{path}: unknown template {model!r}, available: {choices}")
-        doc = load_template(path)
+        return load_template(path)
+
+    def s3_source(self, model: str) -> str | None:
+        """Return the S3 file that a config names as its source."""
+        dataset = _mapping(self._document(model).data, "dataset")
+        uri = _mapping(dataset, "source").get("uri")
+        return uri if isinstance(uri, str) and uri.startswith("s3://") else None
+
+    def reference(self, model: str) -> str | None:
+        """Return the config that the leaderboard of this one compares against."""
+        name = _mapping(self._document(model).data, "leaderboard").get("name")
+        path = self.leaderboards / f"{name}.yaml"
+        return read_yaml(path)[0].get("reference") if name and path.is_file() else None
+
+    def is_prepared(self, model: str) -> bool:
+        """Tell whether a config leaves the key and label to ml task prepare."""
+        return not _mapping(self._document(model).data, "dataset").keys() & {"key", "label"}
+
+    def _template(self, model: str, files: Mapping | None = None) -> tuple[Document, Template]:
+        """Read a config. Files has the local copies of S3 sources that were downloaded."""
+        doc = self._document(model)
+        if not _mapping(_mapping(doc.data, "dataset"), "source"):
+            return doc, doc.validate(Template)
+        if uri := self.s3_source(model):
+            from ..data.parquet import cached_file
+
+            local = (files or {}).get(uri) or str(cached_file(uri))
+            origin = doc.sources["dataset.source.uri"]
+            doc.merge(doc.data, {"dataset": {"source": {"uri": local}}}, origin)
+        if self.is_prepared(model):
+            self._complete(doc)
         return doc, doc.validate(Template)
 
-    def model_extras(self, model: str) -> tuple[str, ...]:
+    def _complete(self, doc: Document) -> None:
+        """Take the key, label and partitions from rows saved by ml task prepare."""
+        from duckdb import Error
+
+        from ..data.saved import prepared_section
+
+        dataset = doc.data["dataset"]
+        source = doc.validate(Source, key="dataset.source")
+        relation = source.parameters.get("relation")
+        location = source.uri if source.name == "parquet" else source.parameters.get("database")
+        if source.name not in ("parquet", "duckdb") or not isinstance(location, str):
+            return  # The schema reports the missing key and label.
+        path = self.root / location
+        if not path.is_file():
+            raise doc.error("dataset.source", location, "File not found")
+        try:
+            section = prepared_section(path, relation, doc.data.get("problem"))
+        except Error as exc:
+            reason = str(exc).splitlines()[0]
+            raise doc.error("dataset.source", relation or location, reason) from exc
+        if section is None:
+            hint = "Declare key and label, or use rows from ml task prepare"
+            raise doc.error("dataset.key", "<missing>", hint)
+        # Whatever the config declares wins over the saved partitions.
+        missing = {k: v for k, v in section.items() if k not in dataset}
+        missing["source"] = {
+            k: v for k, v in section["source"].items() if k not in dataset["source"]
+        }
+        doc.merge(doc.data, {"dataset": missing}, path)
+
+    def model_extras(self, model: str, files: Mapping | None = None) -> tuple[str, ...]:
         """Select optional built-in dependencies before installing the project wheel."""
-        doc, template = self._template(model)
+        doc, template = self._template(model, files)
         registry = Registry()
         try:
             name = registry.estimator_name(template.pipeline.estimator.name, template.problem)
@@ -187,9 +254,10 @@ class Project:
         request_id: str | None = None,
         task: str = "train",
         profile: str | None = None,
+        files: Mapping | None = None,
     ) -> Resolution:
         """Resolve a template and retain field origins and selected exports."""
-        doc, template = self._template(model)
+        doc, template = self._template(model, files)
         chosen = template.profile if profile is None else profile
         if chosen not in self.marker.profiles:
             raise doc.error("profile", chosen, f"expected one of {sorted(self.marker.profiles)}")

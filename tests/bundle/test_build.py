@@ -22,6 +22,7 @@ def test_cache_tracks_package_inputs_not_recipes(example_project, example_reques
     first = build_wheel(example_project, package, cache_dir=cache)
     (example_project / "templates/base.yaml").write_text("problem: changed")
     (example_project / "mlproject.yaml").write_text("profiles: {}")
+    (example_project / "dataset.duckdb").write_bytes(b"prepared rows")
     assert build_wheel(example_project, package, cache_dir=cache) == first
     assert len(builds) == 1
 

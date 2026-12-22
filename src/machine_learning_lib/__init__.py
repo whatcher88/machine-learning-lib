@@ -13,7 +13,7 @@ from .contracts import (
     Task,
     TaskContext,
 )
-from .data import Dataset, DatasetConfig, Label, Source, Split, load_dataset
+from .data import Dataset, DatasetConfig, Label, Source, Split, load_dataset, read_parquet
 from .evaluation import EvaluationReport, Metric, PipelineEvaluator
 from .pipeline import (
     BasePipeline,
@@ -88,6 +88,7 @@ __all__ = [
     "project",
     "publish",
     "push_image",
+    "read_parquet",
     "register",
     "report",
     "resolve",
