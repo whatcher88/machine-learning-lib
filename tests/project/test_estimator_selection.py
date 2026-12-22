@@ -113,3 +113,27 @@ def test_prior_family_plan_only_accepts_exact_old_path(project):
     entry["path"] = "consumer.random_forest.RandomForest"
     with pytest.raises(ValueError, match="Unexpected component"):
         project.restore_request(plan, package_digest="old")
+
+
+def test_catboost_loss_is_specific_to_regression(project, monkeypatch):
+    from machine_learning_lib.registry import catalog
+
+    original = catalog.find_spec
+    monkeypatch.setattr(catalog, "find_spec", lambda name: True if name == "catboost" else original(name))
+    path = project.templates / "example.regression.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["pipeline"]["estimator"] = {"name": "catboost", "parameters": {"loss_function": "mae"}}
+    path.write_text(yaml.safe_dump(doc))
+    request = project.resolve("example.regression")
+    assert request.pipeline.estimator.parameters["loss_function"] == "mae"
+    doc["pipeline"]["estimator"]["parameters"]["loss_function"] = "unknown"
+    path.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ConfigError, match="loss_function"):
+        project.resolve("example.regression")
+
+    path = project.templates / "base.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["pipeline"]["estimator"] = {"name": "catboost", "parameters": {"loss_function": "mae"}}
+    path.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ConfigError, match="loss_function"):
+        project.resolve("example.baseline")

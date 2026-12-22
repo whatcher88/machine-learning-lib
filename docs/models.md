@@ -23,6 +23,15 @@ The prediction index preserves the input keys. `predictions.fields` also exposes
 
 Choose a classifier for `binary` or `multiclass` and a regressor for `regression`. You can also supply the family name, such as `catboost`. Validation resolves it using `problem`. A conflicting choice or an unsupported problem fails before fitting. Run `ml components --kind estimator --json` for the supported problems and `ml validate MODEL --show-resolved --json` for the concrete class path.
 
+For CatBoost regression, `loss_function` sets the training objective. It accepts `rmse` (the default) or `mae`, as well as their uppercase spellings. The optional `eval_metric` independently selects the metric for monitoring and early stopping. For example, fit absolute error and monitor root mean squared error with
+
+```yaml
+pipeline:
+  estimator:
+    name: catboost_regressor
+    parameters: {loss_function: mae, eval_metric: rmse}
+```
+
 For a forest, put `one_hot_encoder` in the categorical column group. For a native booster, leave categorical columns available to the adapter. Each fit learns the vocabulary from its training rows. Numeric columns can have a separate sequence of imputation and scaling steps. See the [mixed input tests](../tests/models/test_parity.py).
 
 The following fragment fits a multiclass model using an existing time-based split. Use integer class IDs in the prepared snapshot. Supply the source, key and time-based split in the enclosing recipe. Reserve test rows in the source for final evaluation.
