@@ -40,6 +40,9 @@ def _capabilities(problems: set[str], fields: set[str]) -> Capabilities:
 
 CLASSIFIER_CAPABILITIES = _capabilities({"binary", "multiclass"}, {"probability", "probabilities"})
 REGRESSOR_CAPABILITIES = _capabilities({"regression"}, {"value"})
+Iterations = Annotated[int, Field(gt=0)]
+Depth = Annotated[int, Field(ge=1, le=16)]
+LearningRate = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 EvalMetric = Literal["log_loss", "auc", "rmse", "mae"]
 
 
@@ -52,9 +55,9 @@ class BoostingEstimator(Estimator):
 
     def __init__(
         self,
-        iterations: Annotated[int, Field(gt=0)] = 100,
-        depth: Annotated[int, Field(ge=1, le=16)] = 6,
-        learning_rate: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 0.1,
+        iterations: Iterations = 100,
+        depth: Depth = 6,
+        learning_rate: LearningRate = 0.1,
         eval_metric: EvalMetric | None = None,
     ):
         if (
@@ -160,20 +163,24 @@ class BoostingEstimator(Estimator):
     def check_schema(self, inputs: FeatureSchema, outputs: PredictionSchema) -> None:
         self._layout.check(inputs, outputs)
 
+    def _saved_parameters(self) -> dict[str, object]:
+        params = {
+            "iterations": self.iterations,
+            "depth": self.depth,
+            "learning_rate": self.learning_rate,
+        }
+        if self.eval_metric is not None:
+            params["eval_metric"] = self.eval_metric
+        return params
+
     def save(self, writer: ModelWriter) -> None:
         self._check_fitted()
         state = {
             "version": self.capabilities.serializer_version,
-            "parameters": {
-                "iterations": self.iterations,
-                "depth": self.depth,
-                "learning_rate": self.learning_rate,
-            },
+            "parameters": self._saved_parameters(),
             "layout": asdict(self._layout),
             "history": self._history,
         }
-        if self.eval_metric is not None:
-            state["parameters"]["eval_metric"] = self.eval_metric
         writer.write_bytes("estimator.json", json.dumps(state, allow_nan=False).encode())
         writer.write_bytes("booster.model", self._serialize())
 

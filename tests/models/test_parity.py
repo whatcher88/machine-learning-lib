@@ -370,3 +370,49 @@ def test_undeclared_stopping_class_and_inconsistent_saved_layout(name, memory_fi
     memory_files.write_bytes("estimator.json", json.dumps(state).encode())
     with pytest.raises(ValueError, match="schema"):
         load_pipeline(memory_files)
+
+
+@pytest.mark.parametrize(
+    ("parameters", "objective", "metric"),
+    [
+        ({"eval_metric": "mae"}, "RMSE", "MAE"),
+        ({"loss_function": "mae", "eval_metric": "rmse"}, "MAE", "RMSE"),
+        ({"loss_function": "MAE"}, "MAE", "MAE"),
+    ],
+)
+def test_catboost_regression_loss_round_trip(parameters, objective, metric):
+    pytest.importorskip("catboost")
+    spec = recipe("catboost", "regression")
+    estimator = replace(spec.estimator, parameters={**spec.estimator.parameters, **parameters})
+    model = build_pipeline(replace(spec, estimator=estimator), problem="regression")
+    Trainer(POLICY, diagnostics=DIAGNOSTICS).fit_in_place(
+        model, sample("regression"), stopping=sample("regression", 200, 36)
+    )
+    restored = restore(model)
+    for adapter in (model.estimator, restored.estimator):
+        assert adapter.loss_function == objective.lower()
+        native = adapter._model.get_all_params()
+        assert native["loss_function"] == objective
+        assert native["eval_metric"] == metric
+    rows = sample("regression", 301, 9).X
+    pd.testing.assert_frame_equal(
+        model.predict(rows).fields, restored.predict(rows).fields, check_exact=True
+    )
+
+
+def test_catboost_regression_rejects_unknown_loss():
+    with pytest.raises(ValueError, match="loss_function"):
+        CatBoostRegressor(loss_function="log_loss")
+
+
+def test_prior_catboost_regressor_state_defaults_to_rmse(memory_files):
+    pytest.importorskip("catboost")
+    model = build_pipeline(recipe("catboost", "regression"), problem="regression")
+    Trainer(POLICY).fit_in_place(model, sample("regression"))
+    model.save(memory_files)
+    state = json.loads(memory_files.read_bytes("estimator.json"))
+    del state["parameters"]["loss_function"]
+    memory_files.write_bytes("estimator.json", json.dumps(state).encode())
+    restored = load_pipeline(memory_files)
+    assert restored.estimator.loss_function == "rmse"
+    assert restored.estimator._model.get_all_params()["loss_function"] == "RMSE"
