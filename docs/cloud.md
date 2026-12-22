@@ -10,6 +10,7 @@ A project can select SageMaker through the same YAML used by local training. Sta
 | `ml submit MODEL --profile remote --request-id ID --dry-run --json` | Reads AWS identity, bucket owner, region and versioning, execution role, pinned ECR image and existing attempt. Checks the configured tracker. No staging, job creation or remote writes. |
 | `ml submit MODEL --profile remote --request-id ID --json` | Stages immutable inputs and submits or recovers one attempt. A new job incurs charges. |
 | `ml run MODEL --profile remote --request-id ID --json` | Submits, waits for completion and imports the result into DuckDB. |
+| `ml task prepare --profile remote ...` | Runs the project's `dataset.py` in one Processing job, waits and prints the dataset's `source`. Incurs charges. See [prepared datasets](../README.md#prepare-a-dataset-once-and-train-several-configs). |
 | `ml sync --profile remote --run-id RUN_ID --json` | Imports one verified result or reports pending. Use `--template MODEL --task train` instead of `--run-id` to scope discovery. |
 
 Use the same request ID and unchanged inputs to reconnect after a lost response. Record the returned run ID. Use `--retry-failed` with the original request ID only to start a new attempt after failure or cancellation. The new run records its parent. For a project with several remote profiles, always supply the intended profile when reconnecting.

@@ -165,6 +165,17 @@ ml run rmse --project second
 - `../first/RUN_ID` is a run of the project in that folder, relative to the current project. Keep `isolated=True` so that the model still loads after you update the library.
 - `predict()` finds its features by name, so the table can have other columns.
 
+Add `--profile` with the name of a SageMaker profile to prepare the rows there. The command starts one billable job, waits for it and prints the same `source`.
+
+```sh
+ml task prepare --project second --profile sagemaker --uri s3://my-bucket/rows \
+  --first-model s3://my-models/units/projects/first/runs/RUN_ID/model.tar.gz
+```
+
+- The job uses the profile's instance, image and time limit. It gets `dataset.py`, `mlproject.yaml` and the parameters, and cannot see other local files.
+- Give earlier models by their S3 address. `ml.load()` compares the model with the record that its SageMaker run saved next to it, and accepts only the bucket in the project's own `s3_prefix`.
+- Train the earlier models with the same image. A model needs the library build that trained it, and an image holds one build.
+
 ## Cross-validate the same recipe
 
 The [example template](tests/fixtures/example/templates/example.baseline.yaml) declares two forward folds. In the quickstart shell, request a separate run. Use its returned ID for `CV_RUN_ID`.
