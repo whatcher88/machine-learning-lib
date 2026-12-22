@@ -292,10 +292,15 @@ Install the `wandb` extra and configure credentials in the publishing environmen
 tracking:
   provider: wandb
   entity: your-team
+  project: your-project  # Optional. Defaults to this project's own name.
   required: true
 ```
 
-A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
+Several projects can share one W&B project. Each run and finding is tagged with its leaderboard, so filter by that tag to get one table per leaderboard.
+
+The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence. The recipe, column names, file addresses, machine settings, error text, tables and models stay local.
+
+A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. W&B can take about a minute to show a finished run, so a first publication usually returns `pending`. Reading `ml leaderboard units --source wandb` later confirms it. With `required: true` that delay is an error, although the run is saved. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
 
 Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. Use `ml sync --run-id RUN_ID --json` to reconcile provider records already known locally. To import from a [trusted cloud profile](cloud.md), run `ml sync --profile remote --run-id RUN_ID --json` or discover runs with `ml sync --profile remote --template example.baseline --task train --json`.
 

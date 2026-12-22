@@ -147,13 +147,9 @@ def restore_objects(client, path):
         }
 
 
-def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, tmp_path):
-    import subprocess
+def install_image(cloud, tmp_path):
+    """Install the consumer as the training image does and point the receipt at it."""
     from hashlib import sha256
-    from shutil import copyfile, copytree
-
-    import pandas as pd
-    import yaml
 
     from machine_learning_lib.artifacts import build_wheel
     from machine_learning_lib.runtime import (
@@ -163,13 +159,11 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     )
 
     root, _, receipt = cloud
-    cache = default_cache_dir()
-    wheel = build_wheel(root, "example_ml", cache_dir=cache / "wheels")
+    wheel = build_wheel(root, "example_ml", cache_dir=default_cache_dir() / "wheels")
     lock = environment_lock(wheel)
     python = prepare_environment(lock, wheel)
     receipt["runtime_digest"] = sha256(lock).hexdigest()
     (root / "cpu.json").write_text(json.dumps(receipt))
-    baseline = ml.run(MODEL, project=root)
     image = tmp_path / "image"
     image.mkdir()
     (tmp_path / "wheelhouse").mkdir()
@@ -190,16 +184,14 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
             }
         )
     )
-    # The SDK doubles are supplied by the test runner, outside the retained model runtime.
-    marker = root / "mlproject.yaml"
-    config = yaml.safe_load(marker.read_text())
-    config["tracking"] = {"provider": "wandb", "entity": "offline", "required": True}
-    marker.write_text(yaml.safe_dump(config))
-    fresh = copytree(root, tmp_path / "fresh", ignore=lambda *args: [".ml"])
-    tracker = Recorder()
-    services.training.drop = True
-    handle = ml.submit(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
-    body = services.training.jobs[handle.job_name]
+    return python, image
+
+
+def launch(services, python, image, body):
+    """Run one staged job in the installed image and return its objects to the store."""
+    import subprocess
+    from shutil import copyfile
+
     copyfile(Path(__file__).with_name("fake_s3.py"), image / "fake_s3.py")
     (image / "versions.json").write_text(
         json.dumps(
@@ -218,6 +210,32 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
         capture_output=True,
         text=True,
     )
+    if check.returncode == 0:
+        restore_objects(services.storage, image / "versions.json")
+        body["TrainingJobStatus"] = "Completed"
+    return check
+
+
+def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, tmp_path):
+    from shutil import copyfile, copytree
+
+    import pandas as pd
+    import yaml
+
+    root, _, _ = cloud
+    python, image = install_image(cloud, tmp_path)
+    baseline = ml.run(MODEL, project=root)
+    # The SDK doubles are supplied by the test runner, outside the retained model runtime.
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_text())
+    config["tracking"] = {"provider": "wandb", "entity": "offline", "required": True}
+    marker.write_text(yaml.safe_dump(config))
+    fresh = copytree(root, tmp_path / "fresh", ignore=lambda *args: [".ml"])
+    tracker = Recorder()
+    services.training.drop = True
+    handle = ml.submit(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
+    body = services.training.jobs[handle.job_name]
+    check = launch(services, python, image, body)
     assert check.returncode == 0, check.stderr
     assert [json.loads(line) for line in check.stdout.splitlines()] == [
         {"run_id": handle.run_id, "tracking": "pending"}
@@ -225,8 +243,6 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     # CI hands only the synthetic versioned objects to a fresh runner, never the database.
     if output := os.environ.get("ML_TEST_CLOUD_EXPORT"):
         copyfile(image / "versions.json", output)
-    restore_objects(services.storage, image / "versions.json")
-    body["TrainingJobStatus"] = "Completed"
     assert handle.completion().template == MODEL
     assert ml.project(root).run_handle(handle.run_id).wait().status == "Completed"
     copied = ml.sync(run_id=handle.run_id, project=root, profile="remote", tracker=tracker)
@@ -253,6 +269,31 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     with ml.load(restored.model_uri, project=fresh, isolated=True) as model:
         features = pd.read_parquet(fresh / "data/rows.parquet").set_index("id")[["visits", "price"]]
         assert model.predict(features).keys.equals(features.index)
+
+
+def test_local_and_cloud_runs_share_a_leaderboard(cloud, services, tmp_path):
+    import yaml
+
+    root, _, _ = cloud
+    python, image = install_image(cloud, tmp_path)
+    template = root / f"templates/{MODEL}.yaml"
+    template.write_text(template.read_text() + "leaderboard: {name: shared}\n")
+    board = {"name": "shared", "version": 1, "reference": MODEL, "budget": {"backend": "any"}}
+    (root / "leaderboards/shared.yaml").write_text(yaml.safe_dump(board))
+    ranks = {}
+    for task, rank in (("train", 1), ("cross_validation", 3)):
+        job = ml.submit(MODEL, task=task, project=root, profile="remote", request_id=task)
+        check = launch(services, python, image, services.training.jobs[job.job_name])
+        assert check.returncode == 0, check.stderr
+        (row,) = ml.sync(run_id=job.run_id, project=root, profile="remote")
+        assert row["status"] == "imported", row
+        ranks[job.run_id] = (True, rank)
+    baseline = next(iter(ranks))
+    # The same recipe gives the same score on both backends, so the runs tie.
+    ranks[ml.run(MODEL, project=root).run_id] = (True, 1)
+    table = ml.leaderboard("shared", project=root)
+    assert {e["run_id"]: (e["eligible"], e["rank"]) for e in table["entries"]} == ranks
+    assert table["baseline_run_id"] == baseline
 
 
 def test_recover_on_clean_runner(example_project, services, capsys, monkeypatch, tmp_path):
@@ -357,6 +398,25 @@ def test_tracking_unavailable_before_dispatch(cloud, services):
     with pytest.raises(ValueError, match="missing wandb"):
         ml.run(MODEL, project=root, profile="remote")
     assert not services.storage.versions and not services.training.creates
+
+
+def test_image_needs_wandb_only_to_publish_from_the_job(cloud, services, monkeypatch):
+    import sys
+
+    import yaml
+
+    monkeypatch.setitem(sys.modules, "wandb", None)
+    root, _, _ = cloud
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_bytes())
+    # Without a secret the job cannot publish. The caller does it after sync.
+    config["tracking"] = {"provider": "wandb", "entity": "offline"}
+    marker.write_text(yaml.safe_dump(config))
+    assert ml.submit(MODEL, project=root, profile="remote").run_id
+    config["tracking"]["secret_arn"] = f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:wandb"
+    marker.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="missing wandb"):
+        ml.submit(MODEL, project=root, profile="remote", request_id="with-secret")
 
 
 def test_temporary_publication_key(monkeypatch):

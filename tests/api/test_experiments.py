@@ -123,7 +123,9 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     assert "runs" in cli(project, "db", "schema")
     synced = cli(other, "sync", "--from-project", str(project.root), "--template", MODEL)
     assert [r["status"] for r in synced] == ["imported", "imported"], synced
-    assert ml.leaderboard("units", project=other)["entries"] == local["entries"]
+    entries = ml.leaderboard("units", project=other)["entries"]
+    assert entries == cli(project, "leaderboard", "units")["entries"]
+    assert [e["findings"] for e in entries] == [[], [finding["conclusion"]]]
     assert ml.findings(key, project=other)[0]["evidence"] == report["evidence"]
     assert ml.sync(project=other, from_project=project, run_id=key)[0]["status"] == "refreshed"
     assert len(ml.list_runs(project=other)) == 2
@@ -259,4 +261,4 @@ def test_two_cli_clients_rank_only_actual_scored_rows(project):
         assert len(plan["partitions"]["partitions"]["test"]) == 4
         assert len(plan["scored_keys"]) == run["diagnostics"]["counts"]["rows"] == 3
         assert ml.publish(key, project=project, tracker=tracker)["status"] == "confirmed"
-        assert "scored_keys" not in tracker.records[key]["config"]
+        assert "scored_keys" not in tracker.records[key]

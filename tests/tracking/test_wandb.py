@@ -10,8 +10,16 @@ import pytest
 from machine_learning_lib.tracking import WandbTracker, publish, reconcile
 
 
+def _stored(value):
+    """W&B drops empty mappings from a run's config."""
+    if not isinstance(value, dict):
+        return value
+    return {k: _stored(v) for k, v in value.items() if v != {}}
+
+
 class FakeClient:
     default_entity = "team"
+    path = "team/example"
 
     def __init__(self):
         self.runs_by_id = {}
@@ -22,7 +30,7 @@ class FakeClient:
         return self
 
     def runs(self, path, *, filters):
-        assert path == "team/example"
+        assert path == self.path
         key = filters["name"]
         return [self.runs_by_id[key]] if key in self.runs_by_id else []
 
@@ -30,6 +38,7 @@ class FakeClient:
         self.starts.append(kwargs)
         key = kwargs["id"]
         assert kwargs["resume"] == ("must" if key in self.runs_by_id else "never")
+        kwargs["config"] = _stored(kwargs["config"])
         run = SimpleNamespace(**kwargs, summary={}, state="running")
 
         def finish(exit_code):
@@ -52,7 +61,7 @@ class FakeClient:
 
         return SimpleNamespace(
             new_file=new_file,
-            wait=lambda: SimpleNamespace(qualified_name=f"team/example/{name}:v0"),
+            wait=lambda: SimpleNamespace(qualified_name=f"{self.path}/{name}:v0"),
         )
 
 
@@ -92,21 +101,23 @@ def test_task_columns_and_full_precision(key, store, persist, provider, examples
     assert run.project == "example" and run.group == "example.baseline"
     assert run.name == f"example.baseline-{row['task']}" and run.job_type == row["task"]
     assert run.tags == ["orders", "units"]
-    assert "private-value" not in json.dumps(run.config) and "row-1" not in json.dumps(
-        run.config
-    )
-    assert "row-2" not in json.dumps(run.config)
+    text = json.dumps(run.config)
+    assert not any(value in text for value in ("private-value", "row-1", "row-2"))
+    # The recipe, machine settings and file addresses stay in the local database.
+    assert not {"config", "resources", "package_versions", "artifacts"} & set(provider.lookup("example", key))
+    assert run.settings["disable_git"] and run.settings["x_disable_machine_info"]
+    assert not run.settings["x_save_requirements"]
     remote = provider.lookup("example", key)
     for field in (
         "actor",
         "git_revision",
-        "package_versions",
         "parent_run_id",
         "hypothesis",
     ):
         assert remote[field] == plan[field]
     assert remote["seed"] == 42 and remote["resource_usage"] == {"cpu": 2}
     assert run.summary["cost"] == 1.2
+    assert run.summary["hypothesis"] == "candidate" and run.summary["backend"] == "local"
     assert run.summary["log_to_leaderboard"] is row["log_to_leaderboard"]
     for metric, value in row["metrics"].items():
         assert run.summary[metric] == value
@@ -150,6 +161,7 @@ def test_failed_run_and_versioned_report(store, provider, example_request):
     key, _ = store.reserve(replace(example_request, task="tune"), {})
     store.fail(key, "failed attempt")
     assert publish(store, provider, key)["status"] == "confirmed"
+    assert "failed attempt" not in json.dumps(provider.client.runs_by_id[key].config)
     assert provider.client.runs_by_id[key].state == "failed"
     report = store.record_finding(
         key, {"finding_id": "review", "author": "me", "conclusion": "retry"}
@@ -165,6 +177,30 @@ def test_failed_run_and_versioned_report(store, provider, example_request):
     )
     assert publish(store, provider, key, finding_id="review")["status"] == "confirmed"
     assert provider.client.artifacts == [report]
+
+
+def test_run_listed_before_its_summary_is_pending(store, persist, provider):
+    persist("cv")
+    publish(store, provider, "cv")
+    run = provider.client.runs_by_id["cv"]
+    summary, run.summary = run.summary, {"_runtime": 1}
+    assert reconcile(store, provider, "cv")["status"] == "pending"
+    run.summary = summary
+    assert reconcile(store, provider, "cv")["status"] == "confirmed"
+
+
+def test_projects_share_one_provider_project(store, persist, provider):
+    provider.project, provider.client.path = "shop", "team/shop"
+    persist("baseline")
+    store.record_finding("baseline", {"finding_id": "review", "author": "me", "conclusion": "keep"})
+    receipts = [publish(store, provider, "baseline", finding_id=f) for f in (None, "review")]
+    assert [r["status"] for r in receipts] == ["confirmed", "confirmed"]
+    runs = provider.client.runs_by_id
+    assert {run.project for run in runs.values()} == {"shop"}
+    # A finding carries its board, so a table can show the findings of one leaderboard.
+    linked = runs[receipts[1]["run_id"]]
+    assert linked.summary["leaderboard"] == "units" and linked.tags == ["units"]
+    assert json.loads(linked.config["record"])["project_name"] == "example"
 
 
 def test_injected_headline_on_diagnostic_is_disputed(store, persist, provider):
@@ -210,12 +246,15 @@ def test_configured_provider_and_local_board_share_decisions(
     local = ml.leaderboard("units", project=project)
     remote = ml.leaderboard("units", project=project, source="wandb")
     assert local["entries"] == remote["entries"]
-    assert len(provider.client.starts) == len(remote["entries"]) == 4
+    ml.report(cv.run_id, {"finding_id": "note", "author": "one", "conclusion": "stable"}, project=project)
+    ranked = ml.leaderboard("units", project=project)["entries"]
+    assert {r["run_id"]: r["findings"] for r in ranked if r["findings"]} == {cv.run_id: ["stable"]}
+    assert len(provider.client.starts) - 1 == len(remote["entries"]) == 4
     entries = {r["run_id"]: r for r in remote["entries"]}
     assert local["baseline_run_id"] == base.run_id
     assert entries[diagnostic.run_id]["rank"] is None
     assert entries[diagnostic.run_id]["headline"] is None
-    assert provider.client.runs_by_id[winner.run_id].config["record"]["seed"] == 73
+    assert provider.client.runs_by_id[winner.run_id].config["record"].count('"seed":73') == 1
     for result in (base, cv, winner):
         entry = entries[result.run_id]
         assert entry["eligible"] and entry["rank"] is not None

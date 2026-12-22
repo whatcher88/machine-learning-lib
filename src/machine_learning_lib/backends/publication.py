@@ -8,7 +8,7 @@ def tracker_for(project, tracker=None):
         return tracker
     config = project.marker.tracking
     if config:
-        return WandbTracker(entity=config.entity)
+        return WandbTracker(entity=config.entity, project=config.project)
     return None
 
 

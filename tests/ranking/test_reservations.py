@@ -79,6 +79,23 @@ print(json.dumps([same, other]))
     assert sum(other is not None for _, other in attempts) == 1
 
 
+def test_board_accepts_its_backend_or_any(config, plan):
+    remote = {**plan, "backend": "sagemaker"}
+    for backend, rejected in [("sagemaker", plan), ("any", None)]:
+        config["budget"] = {"backend": backend, "seconds_per_run": 300}
+        reference = freeze(config, plan)
+        for request in (plan, remote):
+            if request is rejected:
+                with pytest.raises(ValueError, match="Backend"):
+                    check_budget(None, reference, request, agent="a")
+            else:
+                assert check_budget(None, reference, request, agent="a") is None
+        # Workers in SageMaker cannot see each other's attempts, so a run cap would not hold.
+        config["budget"]["runs_per_agent"] = 1
+        with pytest.raises(ValueError, match="shared store"):
+            freeze(config, plan)
+
+
 def test_validation_replay_failed_attempt_and_retry(database, config, plan):
     config["budget"]["runs_per_agent"] = 2
     reference = freeze(config, plan)
