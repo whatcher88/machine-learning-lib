@@ -10,6 +10,7 @@ from typing import Protocol
 
 from ..results import ResultStore
 from ..results._tables import digest
+from .details import run_settings, run_tables
 from .records import publication_record, start_record
 
 _log = logging.getLogger(__name__)
@@ -20,6 +21,9 @@ class Tracker(Protocol):
 
     A tracker can also define start(record) to show an attempt while it runs. A later
     write by the same tracker then completes that provider run.
+
+    With takes_details set, start also receives settings, and write receives settings
+    and tables. They are shown next to the record and are not verified.
     """
 
     def lookup(self, project_name: str, run_id: str) -> dict | None: ...
@@ -77,6 +81,20 @@ def _save(path, record, checksum, status, error=None):
     return receipt
 
 
+def _details(store, tracker, run_id, *, tables):
+    """Extra keyword arguments for a tracker that can show more than the record."""
+    if not getattr(tracker, "takes_details", False):
+        return {}
+    try:
+        details = {"settings": run_settings(store.get_plan(run_id))}
+        if tables:
+            details["tables"] = run_tables(store, run_id)
+        return details
+    except Exception as exc:  # noqa: BLE001 - details never block the scores
+        _log.warning("Run %s is sent without its details (%s)", run_id, type(exc).__name__)
+        return {}
+
+
 def _check(store, tracker, record, *, write):
     run_id = record["run_id"]
     checksum = digest(record)
@@ -93,7 +111,9 @@ def _check(store, tracker, record, *, write):
         try:
             remote = tracker.lookup(store.project_name, run_id)
             if write and remote is None:
-                tracker.write(record)
+                review = "finding_id" in record
+                details = {} if review else _details(store, tracker, run_id, tables=True)
+                tracker.write(record, **details)
                 remote = tracker.lookup(store.project_name, run_id)
             if remote is None:
                 return pending
@@ -122,7 +142,7 @@ def start(store: ResultStore, tracker: Tracker, run_id: str) -> str | None:
     if begin is None:
         return None
     try:
-        begin(start_record(store, run_id))
+        begin(start_record(store, run_id), **_details(store, tracker, run_id, tables=False))
     except Exception as exc:  # noqa: BLE001 - isolate optional provider failures
         # Provider exceptions may contain sensitive connection information.
         error = type(exc).__name__

@@ -1,11 +1,15 @@
 """Optional W&B bridge. Importing tracking does not load the SDK or start a run."""
 
 import json
+import logging
 import os
 import re
 
 from ..results._tables import canonical, digest
+from .details import curves
 from .publication import PublicationConflict, PublicationDelay
+
+_log = logging.getLogger(__name__)
 
 # By default the client also uploads the Git remote, the command, the console output,
 # the installed packages and details of the publishing machine.
@@ -19,6 +23,9 @@ _PRIVATE = {
     "x_disable_stats": True,
     "x_save_requirements": False,
 }
+_CHART_FEATURES = 20
+# Summary keys that W&B fills by itself or from the details, never from the record.
+_UNVERIFIED = ("_", "iteration", "curves/", "feature_importance", "folds")
 
 
 def _summary(record: dict) -> dict:
@@ -85,11 +92,33 @@ def _started(remote, project_name, run_id):
     return remote.config.get("started") == f"{project_name}/{run_id}"
 
 
+def _show(client, run, tables):
+    """Draw the training curves and attach the importance and fold tables."""
+
+    def table(frame):
+        return client.Table(dataframe=frame, allow_mixed_types=True)
+
+    if (history := tables.get("training_history")) is not None:
+        run.define_metric("curves/*", step_metric="iteration")
+        for row in curves(history):
+            run.log(row)
+    if (importance := tables.get("feature_importance")) is not None:
+        # The chart averages the fits. The table keeps each one.
+        mean = importance.groupby("feature", as_index=False)["value"].mean()
+        top = mean.sort_values("value", ascending=False).head(_CHART_FEATURES)
+        chart = client.plot.bar(table(top), "feature", "value", title="Feature importance")
+        run.log({"feature_importance": table(importance), "feature_importance_chart": chart})
+    if (folds := tables.get("folds")) is not None:
+        run.log({"folds": table(folds)})
+
+
 class WandbTracker:
     """Use with publish/reconcile. A supplied client implements the SDK surface.
 
     Set project to keep several library projects in one W&B project.
     """
+
+    takes_details = True
 
     def __init__(self, *, entity: str | None = None, project: str | None = None, client=None):
         self.project = project
@@ -147,7 +176,7 @@ class WandbTracker:
             # A stopped writer may have reached init but never committed the summary.
             return None
         stale = "record_sha256" not in summary and _started(remote, project_name, run_id)
-        if stale or all(key.startswith("_") for key in summary):
+        if stale or all(key.startswith(_UNVERIFIED) for key in summary):
             # W&B can list a finished run shortly before its final summary.
             raise PublicationDelay("W&B has not published the summary yet")
         expected_state = "failed" if record["status"] == "failed" else "finished"
@@ -181,34 +210,45 @@ class WandbTracker:
             raise PublicationConflict(record["run_id"])
         return run
 
-    def start(self, record: dict) -> None:
+    def start(self, record: dict, *, settings: dict | None = None) -> None:
         """Show the attempt as running. A later write completes the same W&B run."""
         run_id = record["run_id"]
         summary = _summary(record)
         # Only a final record has a digest. Its absence marks an unfinished run.
         del summary["record_sha256"]
-        run = self._init(
-            record, resume="never", config={"started": f"{record['project_name']}/{run_id}"}
-        )
+        config = {"started": f"{record['project_name']}/{run_id}"}
+        if settings:
+            config["settings"] = settings
+        run = self._init(record, resume="never", config=config)
         self._open[run_id] = run
         run.summary.update(summary)
 
-    def write(self, record: dict) -> None:
+    def write(
+        self, record: dict, *, settings: dict | None = None, tables: dict | None = None
+    ) -> None:
         run_id = record["run_id"]
         summary = _summary(record)
         # As text, because W&B drops empty mappings and the record must come back intact.
         config = {"record": canonical(record)}
+        if settings:
+            config["settings"] = settings
         run = self._open.pop(run_id, None)
         if run is None:
             run = self._resume(record, config)
         try:
-            run.config.update(config)
+            # A run opened by start already holds the same settings.
+            run.config.update(config, allow_val_change=True)
             if finding := record.get("finding"):
                 artifact = self.client.Artifact(run_id, type="finding")
                 with artifact.new_file("finding.json", encoding="utf-8") as stream:
                     stream.write(canonical(finding))
                 published = run.log_artifact(artifact).wait()
                 summary["finding/artifact"] = published.qualified_name
+            # Before the summary, whose digest marks the run as complete.
+            try:
+                _show(self.client, run, tables or {})
+            except Exception as exc:  # noqa: BLE001 - details never block the scores
+                _log.warning("Run %s is missing some details (%s)", run_id, type(exc).__name__)
             run.summary.update(summary)
         except BaseException:
             run.finish(exit_code=1)

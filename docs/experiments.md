@@ -300,7 +300,18 @@ Every `ml run` then appears in W&B by itself. The run opens as `running` before 
 
 Several projects can share one W&B project. Each run and finding is tagged with its leaderboard, so filter by that tag to get one table per leaderboard.
 
-The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence. The recipe, column names, file addresses, machine settings, error text, tables and models stay local.
+The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence.
+
+Each run also shows four details that explain its score:
+
+| Detail | Where in W&B | When it is there |
+|---|---|---|
+| Settings: estimator, preprocessing, features, trainer, metrics and task options | `settings` in the run's config, from the start | Always |
+| Training curves | Charts named `curves/...`, by iteration | `training_history` is an output |
+| Feature importance | `feature_importance` table and a chart of the top 20 | `feature_importance` is an output |
+| Fold scores | `folds` table | Cross-validation |
+
+Settings and importance include column names. The details are for reading: they are not part of the verified record and never affect a ranking. If one cannot be sent, a warning names the run and its scores are still published. Curves are sent when the fit ends. Values under common credential names, such as `token` and `password`, are removed from the settings. Predictions, models, file addresses, machine settings and error text stay local. W&B itself adds the temporary path of each uploaded table or finding, which can show the computer's username.
 
 A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. W&B can take about a minute to show a finished run, so a first publication usually returns `pending`. Reading `ml leaderboard units --source wandb` later confirms it. With `required: true` that delay is an error, although the run is saved. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
 

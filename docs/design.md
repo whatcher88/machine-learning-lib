@@ -1281,7 +1281,7 @@ Rank completed, verified, in-budget entries at full precision using the referenc
 
 Use **Weights & Biases (W&B)** as the first tracking provider. Preserve Fortify’s naming convention. W&B project = `project_name`, group = `model_name`, job type = task, display name = `{model_name}-{task}`. The run ID identifies a particular attempt. Store dataset and leaderboard tags, actor, agent model/version, hypothesis, parent run, seed, git revision, resolved config, component package versions, backend, time and resource use. Record cost when available.
 
-Keep trial and fold details in the [task outputs](#what-each-task-saves). Use `job_type` as the visible task column. Store the resolved logging flag separately from W&B tracking status so an opted-out run stays outside the leaderboard after sync.
+Keep trial and fold details in the [task outputs](#what-each-task-saves). W&B also shows the settings, training curves, feature importance and fold table [next to the verified record](experiments.md#optional-tracking). Use `job_type` as the visible task column. Store the resolved logging flag separately from W&B tracking status so an opted-out run stays outside the leaderboard after sync.
 
 Store split-specific scalars such as `test/units_mae`, plus `headline/metric`, `headline/value`, `headline/direction`, `headline/best_point`, `headline/aggregation`, `headline/fits`, `headline/std` and `headline/comparability_key`. Mirror those fields in the DuckDB run summary or S3 `summary.json`. Deduplicate local and W&B records by run ID. `ml leaderboard sales14-dev --source local --json` reads the last verified local standings and reports sync freshness.
 
