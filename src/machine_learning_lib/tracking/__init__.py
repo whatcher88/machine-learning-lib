@@ -6,6 +6,7 @@ from .publication import (
     Tracker,
     pending_publications,
     publish,
+    publish_experiment,
     reconcile,
     start,
     tracking_state,
@@ -17,9 +18,10 @@ from .queries import (
     fold_summary,
     list_runs,
     lookup_run,
+    never_sent,
     record_finding,
 )
-from .records import publication_record, run_summary
+from .records import experiment_record, publication_record, run_summary
 from .sync import StagedRun, SyncSource, sync_runs
 from .wandb import WandbTracker
 
@@ -31,14 +33,17 @@ __all__ = [
     "WandbTracker",
     "compare_runs",
     "db_status",
+    "experiment_record",
     "findings",
     "fold_summary",
     "list_runs",
     "local_ids",
     "lookup_run",
+    "never_sent",
     "pending_publications",
     "publication_record",
     "publish",
+    "publish_experiment",
     "reconcile",
     "record_finding",
     "run_summary",

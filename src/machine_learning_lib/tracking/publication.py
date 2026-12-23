@@ -11,9 +11,11 @@ from typing import Protocol
 from ..results import ResultStore
 from ..results._tables import digest
 from .details import run_settings, run_tables
-from .records import publication_record, start_record
+from .records import experiment_record, publication_record, start_record
 
 _log = logging.getLogger(__name__)
+# People and agents write these after the runs. They hold text, never scores.
+WRITTEN = ("report", "experiment")
 
 
 class Tracker(Protocol):
@@ -75,10 +77,21 @@ def _save(path, record, checksum, status, error=None):
         receipt.update(
             finding_id=record["finding_id"], source_run_id=record["source_run_id"]
         )
+    if record["task"] == "experiment":
+        receipt["experiment_id"] = record["experiment_id"]
     with NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
         json.dump(receipt, staged)
     Path(staged.name).replace(path)
     return receipt
+
+
+def _selector(record):
+    """The ml publish arguments that send this record again."""
+    if record["task"] == "experiment":
+        return f"--experiment-id {record['experiment_id']}"
+    if "finding_id" in record:
+        return f"{record['source_run_id']} --finding-id {record['finding_id']}"
+    return record["run_id"]
 
 
 def _details(store, tracker, run_id, *, tables):
@@ -111,8 +124,8 @@ def _check(store, tracker, record, *, write):
         try:
             remote = tracker.lookup(store.project_name, run_id)
             if write and remote is None:
-                review = "finding_id" in record
-                details = {} if review else _details(store, tracker, run_id, tables=True)
+                scored = record["task"] not in WRITTEN
+                details = _details(store, tracker, run_id, tables=True) if scored else {}
                 tracker.write(record, **details)
                 remote = tracker.lookup(store.project_name, run_id)
             if remote is None:
@@ -124,13 +137,10 @@ def _check(store, tracker, record, *, write):
         except Exception as exc:  # noqa: BLE001 - isolate optional provider failures
             # Provider exceptions may contain sensitive connection information.
             if write and not isinstance(exc, PublicationDelay):
-                source = record.get("source_run_id") if "finding_id" in record else run_id
-                option = f" --finding-id {record['finding_id']}" if "finding_id" in record else ""
                 _log.warning(
-                    "Saved locally but not sent to tracking (%s). Retry with: ml publish %s%s",
+                    "Saved locally but not sent to tracking (%s). Retry with: ml publish %s",
                     type(exc).__name__,
-                    source,
-                    option,
+                    _selector(record),
                 )
             return _save(path, record, checksum, "pending", type(exc).__name__)
         return _save(path, record, checksum, "confirmed")
@@ -157,6 +167,11 @@ def publish(
     """Retry a persisted publication by ID. Only matching readback confirms it."""
     record = publication_record(store, run_id, finding_id=finding_id)
     return _check(store, tracker, record, write=True)
+
+
+def publish_experiment(store: ResultStore, tracker: Tracker, experiment_id: str) -> dict:
+    """Send the conclusion of a closed experiment. Repeating it never writes a second copy."""
+    return _check(store, tracker, experiment_record(store, experiment_id), write=True)
 
 
 def reconcile(

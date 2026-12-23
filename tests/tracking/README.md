@@ -8,13 +8,14 @@ Use the existing project discovery and resolution paths for both a YAML invocati
 | After `store.persist` or `store.fail`, or on explicit publication retry | `publish(store, tracker, run_id)` |
 | Verify a provider copy without writing it | `reconcile(store, tracker, run_id)` |
 | Offline observation | `tracking_state(store, run_id)` |
-| Database status | `db_status(store)` |
+| Database status | `db_status(store)`, `never_sent(store)` |
 | Latest successful matches | `list_runs(store, template=template, task=task, status="completed", limit=5)` |
 | Inspect by ID, including freshness | `lookup_run(store, run_id)` |
 | Compare two pinned results | `compare_runs(store, baseline_run_id, run_id)` |
 | Selected test and validation evidence | `fold_summary(store, run_id)` |
 | Record a report and retrieve its history | `record_finding(store, run_id, finding)`, then `findings(store, run_id)` |
 | Publish a recorded review separately | `publish(store, tracker, run_id, finding_id=finding_id)` |
+| Publish the conclusion of a closed experiment | `publish_experiment(store, tracker, experiment_id)` |
 | Sync a verified result | `sync_runs(store, source, run_id=run_id, tracker=tracker)` or `sync_runs(store, source, template=template, task=task)` |
 
 Persist the resolved `log_to_leaderboard` boolean in the plan before reservation. Include `leaderboard.name`, `leaderboard.version`, `agent`, `actor`, `experiment_label`, `parent_run_id`, `hypothesis`, `git_revision` and `dataset_tag` when available. The tracker carries the persisted headline and optional `diagnostics.ranking` unchanged. Runtime cost and usage come from `diagnostics.cost` and `diagnostics.resource_usage`. Ranking can consume the returned confirmation state separately. A publication retry never starts a fit.

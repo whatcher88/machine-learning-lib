@@ -44,6 +44,7 @@ wandb = ["wandb>=0.19.10,<1"]
 include = [
     "/src/machine_learning_lib/**/*.py",
     "/src/machine_learning_lib/py.typed",
+    "/src/machine_learning_lib/dashboard/assets/*",
     "/src/machine_learning_lib/backends/cloud/build/Dockerfile.*",
 ]
 

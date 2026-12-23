@@ -15,7 +15,7 @@ ml validate TEMPLATE --task TASK --experiment-id EXPERIMENT --hypothesis "QUESTI
 ml run TEMPLATE --task TASK --experiment-id EXPERIMENT --hypothesis "QUESTION" --request-id REQUEST --agent AGENT --json
 ```
 
-Validation reserves nothing. Run only within the requested scope, including any configured publication. Use --no-leaderboard for an explicit opt-out on both commands. After an interruption, check the existing attempt first. A failed fit needs --retry-failed and consumes another enabled attempt. A pending publication needs a publication retry by run ID. Inspect ml experiment EXPERIMENT --json after each task. Use validation evidence for selection. Stop at the requested scope, stop condition or budget limit. Return the experiment ID and each run ID, status and measured outcome.
+Validation reserves nothing. Run only within the requested scope, including any configured publication. Use --no-leaderboard for an explicit opt-out on both commands. After an interruption, check the existing attempt first. A failed fit needs --retry-failed and consumes another enabled attempt. A pending publication needs a publication retry by run ID. Inspect ml experiment EXPERIMENT --json after each task. Use validation evidence for selection. Stop at the requested scope, stop condition or budget limit. Return the experiment ID and each run ID, status and measured outcome. If the project uses the W&B leaderboard page, rebuild it with the ml-dashboard skill after the last run.
 
 For SageMaker, pass the YAML --profile PROFILE to validation and submission. Check the caller account, image digest, snapshot, instance and limits against the authorized target. A dry run reads provider state. A submission can incur charges.
 

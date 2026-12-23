@@ -3,10 +3,13 @@ from dataclasses import replace
 
 import pytest
 
-from machine_learning_lib.results import ResultStore
+from machine_learning_lib.results import ResultStore, _experiments
 from machine_learning_lib.tracking import (
+    db_status,
+    never_sent,
     pending_publications,
     publish,
+    publish_experiment,
     reconcile,
     tracking_state,
 )
@@ -123,6 +126,40 @@ def test_failed_attempt_and_late_report(store, tracker, example_request):
         publish(store, tracker, run_id, finding_id="missing")
 
 
+def test_conclusion_is_sent_after_the_runs(store, persist, tracker, monkeypatch, caplog):
+    """The runs are already published. The conclusion comes later and stays separate from them."""
+    plan = {"experiment_id": "study", "hypothesis": "Does it help?"}
+    run_id = persist("baseline", plan=plan).run_id
+    publish(store, tracker, run_id)
+    sent = tracker.lookup("example", run_id)
+    with pytest.raises(ValueError, match="no conclusion yet"):
+        publish_experiment(store, tracker, "study")
+    with pytest.raises(KeyError):
+        publish_experiment(store, tracker, "missing")
+    _experiments.finish(
+        store,
+        "study",
+        status="completed",
+        conclusion="Keep it.",
+        best_run_id=run_id,
+        next_experiment="More rows?",
+    )
+    with monkeypatch.context() as offline:
+        offline.setattr(tracker, "write", lambda record: 1 / 0)
+        assert publish_experiment(store, tracker, "study")["status"] == "pending"
+    assert "ml publish --experiment-id study" in caplog.text
+    assert db_status(store)["pending_publications"][0]["experiment_id"] == "study"
+    receipt = publish_experiment(store, tracker, "study")
+    assert receipt["status"] == "confirmed"
+    assert publish_experiment(store, tracker, "study")["status"] == "confirmed"
+    record = tracker.lookup("example", receipt["run_id"])
+    outcome = record["experiment"]
+    assert (outcome["conclusion"], outcome["best_run_id"]) == ("Keep it.", run_id)
+    assert outcome["next_experiment"] == "More rows?" and outcome["hypothesis"] == "Does it help?"
+    assert record["headline"] is None and not record["log_to_leaderboard"]
+    assert len(tracker.writes) == 2 and tracker.lookup("example", run_id) == sent
+
+
 def test_evaluation_replay_links_without_competing(
     store, example_request, example_result, tracker
 ):
@@ -187,3 +224,25 @@ print(publish(store, Provider(), "cv")["status"])
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(submit, range(2))) == ["confirmed", "confirmed"]
+
+
+def test_never_sent_names_what_to_publish(store, persist, tracker):
+    empty = {"runs": [], "findings": [], "experiments": []}
+    assert never_sent(store) == empty
+    persist("baseline", plan={"experiment_id": "study"})
+    key = "review"
+    store.record_finding("baseline", {"finding_id": key, "author": "me", "conclusion": "Good."})
+    assert never_sent(store) == {
+        "runs": ["baseline"],
+        "findings": [{"run_id": "baseline", "finding_id": key}],
+        "experiments": [],  # It is still open, so there is no conclusion to send.
+    }
+    _experiments.finish(
+        store, "study", status="completed", conclusion="Keep it.",
+        best_run_id=None, next_experiment=None,
+    )
+    assert never_sent(store)["experiments"] == ["study"]
+    publish(store, tracker, "baseline")
+    publish(store, tracker, "baseline", finding_id=key)
+    publish_experiment(store, tracker, "study")
+    assert never_sent(store) == empty

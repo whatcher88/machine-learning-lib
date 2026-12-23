@@ -160,6 +160,23 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     assert disputed["reason"] == "tracking_disputed"
 
 
+def test_closing_an_experiment_sends_its_conclusion(project):
+    tracker = Tracker()
+    run = project.run(MODEL, experiment_id="study", agent="a", tracker=tracker)
+    assert [r["task"] for r in tracker.records.values()] == ["train"]
+    outcome = {"conclusion": "Keep it.", "best_run_id": run.run_id, "project": project}
+    tracker.down = True
+    assert ml.finish_experiment("study", tracker=tracker, **outcome)["status"] == "completed"
+    assert len(tracker.records) == 1
+    tracker.down = False
+    receipt = ml.publish(experiment_id="study", project=project, tracker=tracker)
+    assert receipt["status"] == "confirmed"
+    assert tracker.records[receipt["run_id"]]["experiment"]["conclusion"] == "Keep it."
+    for wrong in ({}, {"run_id": run.run_id, "experiment_id": "study"}):
+        with pytest.raises(ValueError, match="Select one"):
+            ml.publish(project=project, tracker=tracker, **wrong)
+
+
 def test_competition_retry_budget_and_provider_recovery(project, monkeypatch, tmp_path):
     path = project.leaderboards / "units.yaml"
     path.write_text(path.read_text().replace("runs_per_agent: 8", "runs_per_agent: 2"))

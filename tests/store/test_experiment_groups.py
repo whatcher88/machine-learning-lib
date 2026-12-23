@@ -9,7 +9,7 @@ import pytest
 
 import machine_learning_lib as ml
 from machine_learning_lib.api.locations import result_store
-from machine_learning_lib.tracking import list_runs
+from machine_learning_lib.tracking import list_runs, never_sent
 
 
 @pytest.fixture
@@ -184,6 +184,7 @@ def test_old_labels_are_searchable_but_do_not_merge_requests(project):
     assert groups["old"] == groups["retry"] != groups["another"]
     assert ml.get_experiment(groups["old"], project=project)["attempts"] == 2
     assert ml.db_status(project=project)["schema_version"] == 2
+    assert never_sent(store)["runs"] == ["another", "old", "retry"]
     ml.finish_experiment(
         groups["old"], project=project, status="abandoned", conclusion="Input error"
     )

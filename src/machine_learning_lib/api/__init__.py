@@ -2,6 +2,7 @@
 
 from .charts import chart, list_charts
 from .cloud import run_handle, submit
+from .dashboard import dashboard
 from .experiments import (
     compare_runs,
     db_schema,
@@ -27,6 +28,7 @@ __all__ = [
     "chart",
     "compare_runs",
     "components",
+    "dashboard",
     "db_schema",
     "db_status",
     "describe",

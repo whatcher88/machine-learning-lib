@@ -12,7 +12,13 @@ from .projects import _project
 
 
 def db_status(*, project=None):
-    return tracking.db_status(result_store(_project(project)))
+    """Describe the local results. With tracking on, also name what was never sent."""
+    handle = _project(project)
+    store = result_store(handle)
+    status = tracking.db_status(store)
+    if handle.marker.tracking:
+        status["never_sent"] = tracking.never_sent(store)
+    return status
 
 
 def db_schema(*, project=None):
@@ -53,16 +59,22 @@ def finish_experiment(
     best_run_id=None,
     next_experiment=None,
     status="completed",
+    tracker=None,
 ):
+    """Close an experiment and, with tracking on, send its conclusion."""
     handle = _project(project)
+    store = result_store(handle)
+    provider = tracker_for(handle, tracker)
     _experiments.finish(
-        result_store(handle),
+        store,
         experiment_id,
         status=status,
         conclusion=conclusion,
         best_run_id=best_run_id,
         next_experiment=next_experiment,
     )
+    if provider is not None:
+        publish_saved(handle, store, provider, experiment_id=experiment_id)
     return get_experiment(experiment_id, project=handle)
 
 
@@ -177,13 +189,25 @@ def report(run_id, finding, *, project=None, tracker=None):
     return recorded
 
 
-def publish(run_id, *, project=None, tracker=None, finding_id=None):
-    """Repeat a publication by immutable attempt ID without submitting a new fit."""
+def publish(run_id=None, *, project=None, tracker=None, finding_id=None, experiment_id=None):
+    """Repeat a publication by immutable ID without submitting a new fit.
+
+    Select a run, one of its findings, or a closed experiment.
+    """
+    if bool(run_id) == bool(experiment_id) or (experiment_id and finding_id):
+        raise ValueError("Select one run ID, with an optional finding, or one experiment ID")
     handle = _project(project)
     provider = tracker_for(handle, tracker)
     if provider is None:
         raise ValueError("Configure tracking before publishing a run")
-    return publish_saved(handle, result_store(handle), provider, run_id, finding_id=finding_id)
+    return publish_saved(
+        handle,
+        result_store(handle),
+        provider,
+        run_id,
+        finding_id=finding_id,
+        experiment_id=experiment_id,
+    )
 
 
 def sync(

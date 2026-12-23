@@ -207,6 +207,14 @@ def freeze(config: dict | LeaderboardSpec, plan: dict) -> Reference:
     )
 
 
+def decision_scores(metrics, decisions) -> list[float]:
+    """Test scores in decision order. Lower always ranks first, so negate maximized ones."""
+    return [
+        metrics[f"test/{name}"] * (1 if direction == "min" else -1)
+        for name, direction in decisions
+    ]
+
+
 def scoring_fingerprint(plan: dict, batch: Batch) -> str:
     """Observe each selected test batch at scoring time, using the plan's hash format."""
     required = sorted(

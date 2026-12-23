@@ -1336,6 +1336,7 @@ Ship one workflow with discovery files for Claude Code (`.claude/skills/`) and C
 | `ml-experiment` | Validate the allowed diff, reserve an attempt and run or resume the selected task | Run ID, terminal status or job handle |
 | `ml-compare` | Inspect eligibility, deltas, segments and uncertainty | Ranked evidence and exclusion reasons |
 | `ml-report` | Publish a finding, including failure details and a proposed next experiment | Attributed artifact linked to a run |
+| `ml-dashboard` | Rebuild the leaderboard page from W&B and list runs that were never sent and experiments without a conclusion | Local HTML page and a list of gaps |
 
 ```bash
 ml findings sales14-dev --include-failures --json

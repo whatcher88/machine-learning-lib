@@ -56,7 +56,7 @@ Use `ml finish-experiment ID --conclusion "..." --best-run-id RUN_ID --json` to 
 
 **Storage and sync.** The first write upgrades older DuckDB stores to schema 3. Reads use the same IDs before migration. Historical attempts sharing a request stay together. Reused labels alone never merge unrelated history. Stored plans and their hashes stay intact.
 
-SageMaker carries the experiment ID in the staged plan and job handle. Until the first result is synced, supply the same definition on all related submissions. Wait for outstanding jobs and sync them before closing locally. Sync imports the definition and completed runs. Conclusions and closure state belong to the local project database. Budget enforcement requires agents to share a local store, so capped experiments reject remote submission.
+SageMaker carries the experiment ID in the staged plan and job handle. Until the first result is synced, supply the same definition on all related submissions. Wait for outstanding jobs and sync them before closing locally. Sync imports the definition and completed runs. The conclusion is written in the local project database. With tracking on, `ml finish-experiment` also [sends it to W&B](dashboard.md#what-is-saved-and-when), but sync does not import it into another project. Budget enforcement requires agents to share a local store, so capped experiments reject remote submission.
 
 ## Run the example
 
@@ -300,23 +300,28 @@ Every `ml run` then appears in W&B by itself. The run opens as `running` before 
 
 Several projects can share one W&B project. Each run and finding is tagged with its leaderboard, so filter by that tag to get one table per leaderboard.
 
-The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence.
+The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence, and a closed experiment with its conclusion.
 
-Each run also shows four details that explain its score:
+Each run also shows the details that explain its score:
 
 | Detail | Where in W&B | When it is there |
 |---|---|---|
-| Settings: estimator, preprocessing, features, trainer, metrics and task options | `settings` in the run's config, from the start | Always |
+| Settings: estimator, preprocessing, features, trainer, metrics with their direction, and task options | `settings` in the run's config, from the start | Always |
 | Training curves | Charts named `curves/...`, by iteration | `training_history` is an output |
 | Feature importance | `feature_importance` table and a chart of the top 20 | `feature_importance` is an output |
-| Fold scores | `folds` table | Cross-validation |
+| Fold scores | `folds` table | Cross-validation and the search tasks |
+| What the task found: each value tried, trial, training size or feature set | `results/...` tables | Search tasks and adversarial validation |
 
 Settings and importance include column names. The details are for reading: they are not part of the verified record and never affect a ranking. If one cannot be sent, a warning names the run and its scores are still published. Curves are sent when the fit ends. Values under common credential names, such as `token` and `password`, are removed from the settings. Predictions, models, file addresses, machine settings and error text stay local. W&B itself adds the temporary path of each uploaded table or finding, which can show the computer's username.
 
-A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. W&B can take about a minute to show a finished run, so a first publication usually returns `pending`. Reading `ml leaderboard units --source wandb` later confirms it. With `required: true` that delay is an error, although the run is saved. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
+A result commits locally before publication. Required tracking reports an error when confirmation fails and excludes unconfirmed entries from local standings. Check `ml db status --json` for pending receipts. Retry with `ml publish RUN_ID --json` or add `--finding-id FINDING_ID` for a review. Use `ml publish --experiment-id ID --json` for a conclusion. W&B can take about a minute to show a finished run, so a first publication usually returns `pending`. Reading `ml leaderboard units --source wandb` later confirms it. With `required: true` that delay is an error, although the run is saved. A disputed copy needs investigation. Keep the database and its adjacent `.tracking/` directory together.
 
 Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. Use `ml sync --run-id RUN_ID --json` to reconcile provider records already known locally. To import from a [trusted cloud profile](cloud.md), run `ml sync --profile remote --run-id RUN_ID --json` or discover runs with `ml sync --profile remote --template example.baseline --task train --json`.
 
+### See the runs in one page
+
+`ml dashboard --open` reads the runs back from W&B and builds a leaderboard page that opens in the browser. [How the dashboard works](dashboard.md) explains the page, what is saved in W&B and when.
+
 ## Agent workflows
 
-Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion.
+Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion. Use `ml-dashboard` to rebuild the W&B page and check that nothing is missing.

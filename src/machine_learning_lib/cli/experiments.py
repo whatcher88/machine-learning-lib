@@ -50,7 +50,7 @@ def arguments(command, sub):
         sub.add_argument("--experiment-label")
         sub.add_argument("--status", choices=("running", "completed", "failed"))
         sub.add_argument("--limit", type=int, default=50)
-    if command in {"folds", "report", "compare", "publish"}:
+    if command in {"folds", "report", "compare"}:
         sub.add_argument("run_id")
     if command == "compare":
         sub.add_argument("baseline_run_id")
@@ -58,6 +58,8 @@ def arguments(command, sub):
     if command == "report":
         sub.add_argument("--stdin", required=True, action="store_true", help="Read a JSON finding")
     if command == "publish":
+        sub.add_argument("run_id", nargs="?")
+        sub.add_argument("--experiment-id", help="Send the conclusion of a closed experiment")
         sub.add_argument("--finding-id")
     if command == "findings":
         sub.add_argument("name", nargs="?")

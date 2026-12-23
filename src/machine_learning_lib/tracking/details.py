@@ -6,8 +6,11 @@ digest. Predictions, models and file addresses are not part of them.
 
 from ..config._identity import _without_credentials
 from ..results import ResultStore
+from ..results._tables import canonical
 
-TABLES = ("training_history", "feature_importance", "folds")
+# What each search or diagnostic task found: one row per value, size, trial or feature set.
+RESULTS = ("curve", "trials", "selection", "diagnostics", "drift")
+TABLES = ("training_history", "feature_importance", "folds", *RESULTS)
 
 
 def run_settings(plan: dict) -> dict:
@@ -19,6 +22,12 @@ def run_settings(plan: dict) -> dict:
         "features": (plan.get("dataset") or {}).get("features"),
         "trainer": plan.get("trainer"),
         "metrics": plan.get("evaluation"),
+        # Says if lower or higher is better, also for a project's own metrics.
+        "directions": {
+            name: rule["direction"]
+            for name, rule in (plan.get("metric_definitions") or {}).items()
+            if rule.get("direction")
+        },
         "task": (plan.get("options") or {}).get("parameters"),
     }
     used = {k: v for k, v in settings.items() if v not in (None, [], {})}
@@ -28,7 +37,11 @@ def run_settings(plan: dict) -> dict:
 def run_tables(store: ResultStore, run_id: str) -> dict:
     """The saved report tables of a finished attempt, by name."""
     saved = store.table_descriptors(run_id)
-    return {name: store.read_table(run_id, name) for name in TABLES if name in saved}
+    tables = {name: store.read_table(run_id, name) for name in TABLES if name in saved}
+    if "selection" in tables:  # A table cell holds text or a number, not a list.
+        names = tables["selection"]["features"].map(lambda row: canonical(list(row)))
+        tables["selection"] = tables["selection"].assign(features=names)
+    return tables
 
 
 def curves(history) -> list[dict]:
