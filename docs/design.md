@@ -611,7 +611,7 @@ with ml.load(local_train.model_uri, isolated=True) as predictor:
 ```
 
 1. The cloud task writes the required outputs and requested diagnostics to its S3 run prefix. Publish `manifest.json` last with the run ID, task, schema version, output keys, object versions, sizes, row counts and checksums. A failed attempt has a failure record. An unfinished upload stays pending.
-2. `ml sync` checks the manifest, imports all listed outputs and reconciles W&B tracking and agent findings by ID. Preserve the original backend, timestamps and scores. A sync creates no new training attempt or W&B run.
+2. `ml sync` checks the manifest, imports all listed outputs and reconciles W&B tracking and agent findings by ID. Preserve the original backend, timestamps and scores. A sync creates no new training attempt. It sends a run or finding that W&B does not have yet.
 3. Validate schemas, checksums and counts before making the imported result visible. For four-fold validation, require four distinct expected fold IDs per completed point. Keep failed or pruned points labeled separately. Commit one run’s rows, archive chunks and sync receipt together. On failure roll back that import, preserve any previous complete copy and record the error separately.
 4. Repeating a sync skips previously verified payloads. Check for later findings and tracking updates even when the file manifest is unchanged. A different payload for a finalized output under the same run ID is a conflict. Report it and preserve the verified copy. Offline queries show the last sync time and any pending sources.
 
@@ -1281,7 +1281,7 @@ Rank completed, verified, in-budget entries at full precision using the referenc
 
 Use **Weights & Biases (W&B)** as the first tracking provider. Preserve Fortify’s naming convention. W&B project = `project_name`, group = `model_name`, job type = task, display name = `{model_name}-{task}`. The run ID identifies a particular attempt. Store dataset and leaderboard tags, actor, agent model/version, hypothesis, parent run, seed, git revision, resolved config, component package versions, backend, time and resource use. Record cost when available.
 
-Keep trial and fold details in the [task outputs](#what-each-task-saves). Use `job_type` as the visible task column. Store the resolved logging flag separately from W&B tracking status so an opted-out run stays outside the leaderboard after sync.
+Keep trial and fold details in the [task outputs](#what-each-task-saves). W&B also shows the settings, training curves, feature importance and fold table [next to the verified record](experiments.md#optional-tracking). Use `job_type` as the visible task column. Store the resolved logging flag separately from W&B tracking status so an opted-out run stays outside the leaderboard after sync.
 
 Store split-specific scalars such as `test/units_mae`, plus `headline/metric`, `headline/value`, `headline/direction`, `headline/best_point`, `headline/aggregation`, `headline/fits`, `headline/std` and `headline/comparability_key`. Mirror those fields in the DuckDB run summary or S3 `summary.json`. Deduplicate local and W&B records by run ID. `ml leaderboard sales14-dev --source local --json` reads the last verified local standings and reports sync freshness.
 

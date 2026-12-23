@@ -4,6 +4,7 @@ Use the existing project discovery and resolution paths for both a YAML invocati
 
 | CLI or worker operation | Hook in `machine_learning_lib.tracking` |
 | --- | --- |
+| After `store.reserve`, before the fit | `start(store, tracker, run_id)` |
 | After `store.persist` or `store.fail`, or on explicit publication retry | `publish(store, tracker, run_id)` |
 | Verify a provider copy without writing it | `reconcile(store, tracker, run_id)` |
 | Offline observation | `tracking_state(store, run_id)` |
@@ -18,9 +19,9 @@ Use the existing project discovery and resolution paths for both a YAML invocati
 
 Persist the resolved `log_to_leaderboard` boolean in the plan before reservation. Include `leaderboard.name`, `leaderboard.version`, `agent`, `actor`, `experiment_label`, `parent_run_id`, `hypothesis`, `git_revision` and `dataset_tag` when available. The tracker carries the persisted headline and optional `diagnostics.ranking` unchanged. Runtime cost and usage come from `diagnostics.cost` and `diagnostics.resource_usage`. Ranking can consume the returned confirmation state separately. A publication retry never starts a fit.
 
-Use `WandbTracker(entity=...)` only for a configured provider. The optional SDK must be installed in the publishing process. A tracker implements `lookup(project_name, run_id) -> dict | None` and `write(record) -> None`. The offline double in [conftest.py](conftest.py) illustrates these calls. Scope one writer to the project store and attempt ID. Receipts and locks live alongside the database in `<database>.tracking/`. Keep them with the database across restarts. A lost acknowledgement leaves a pending receipt. Repeat the same call to check for the remote record first. A disputed receipt requires investigation. Never rank on a provider response alone.
+Use `WandbTracker(entity=...)` only for a configured provider. The optional SDK must be installed in the publishing process. A tracker implements `lookup(project_name, run_id) -> dict | None` and `write(record) -> None`. It can also implement `start(record) -> None` to show a running attempt. The offline double in [conftest.py](conftest.py) illustrates these calls. Scope one writer to the project store and attempt ID. Receipts and locks live alongside the database in `<database>.tracking/`. Keep them with the database across restarts. A lost acknowledgement leaves a pending receipt. Repeat the same call to check for the remote record first. A disputed receipt requires investigation. Never rank on a provider response alone.
 
-A trusted [SyncSource](../../src/machine_learning_lib/tracking/sync.py) supplies manifests, staged payloads and ordered reports. It can return the original resolved plan to `StagedRun`. Scope discovery to the selected template and optional task. A sync reads the provider only when supplied. It never creates a provider run. Supply referenced baselines before importing reports that cite them.
+A trusted [SyncSource](../../src/machine_learning_lib/tracking/sync.py) supplies manifests, staged payloads and ordered reports. It can return the original resolved plan to `StagedRun`. Scope discovery to the selected template and optional task. A sync uses the provider only when supplied. It publishes the runs and findings that the provider does not have. Supply referenced baselines before importing reports that cite them.
 
 ## JSON examples
 

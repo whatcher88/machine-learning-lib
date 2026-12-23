@@ -7,7 +7,7 @@ from typing import Protocol
 from ..results import ResultStore, _receipts
 from ..results._tables import digest
 from ..types import ResolvedRequest, TaskResult
-from .publication import Tracker, reconcile
+from .publication import Tracker, publish
 from .records import evidence_selectors
 
 
@@ -110,9 +110,10 @@ def sync_runs(
         if status != "pending":
             row["experiment_id"] = store.get_run(key).experiment_id
         if tracker is not None and status != "pending":
-            row["tracking"] = reconcile(store, tracker, key)
+            # A run that its own job already sent is only checked here.
+            row["tracking"] = publish(store, tracker, key)
             row["reports"] = [
-                reconcile(store, tracker, key, finding_id=f["finding_id"])
+                publish(store, tracker, key, finding_id=f["finding_id"])
                 for f in store.findings(key)
             ]
         results.append(row)

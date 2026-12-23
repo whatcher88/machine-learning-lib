@@ -63,6 +63,28 @@ def run_summary(store: ResultStore, run_id: str) -> dict:
     return _summary(store, run_id, store.get_plan(run_id))
 
 
+def _published(row, plan):
+    # Publish results only. The recipe, machine settings, file addresses and error
+    # text stay in the local database, and config_sha256 identifies that recipe.
+    results = {k: v for k, v in row.items() if k not in _LOCAL}
+    return _without_credentials(
+        {
+            **results,
+            "config_sha256": digest(plan),
+            "dataset": plan.get("dataset_tag") or plan.get("snapshot"),
+            "parent_run_id": plan.get("parent_run_id"),
+            "hypothesis": plan.get("hypothesis", plan.get("experiment", {}).get("hypothesis")),
+            "git_revision": plan.get("git_revision"),
+        }
+    )
+
+
+def start_record(store: ResultStore, run_id: str) -> dict:
+    """Describe a reserved attempt before it has any scores."""
+    plan = store.get_plan(run_id)
+    return _published(_summary(store, run_id, plan), plan)
+
+
 def publication_record(
     store: ResultStore, run_id: str, *, finding_id: str | None = None
 ) -> dict:
@@ -94,19 +116,7 @@ def publication_record(
             "selected_point": None,
         }
 
-    # Publish results only. The recipe, machine settings, file addresses and error
-    # text stay in the local database, and config_sha256 identifies that recipe.
-    results = {k: v for k, v in row.items() if k not in _LOCAL}
-    return _without_credentials(
-        {
-            **results,
-            "config_sha256": digest(plan),
-            "dataset": plan.get("dataset_tag") or plan.get("snapshot"),
-            "parent_run_id": plan.get("parent_run_id"),
-            "hypothesis": plan.get("hypothesis", plan.get("experiment", {}).get("hypothesis")),
-            "git_revision": plan.get("git_revision"),
-        }
-    )
+    return _published(row, plan)
 
 
 def evidence_selectors(finding: dict) -> dict:

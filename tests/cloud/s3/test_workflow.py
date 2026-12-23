@@ -187,7 +187,7 @@ def install_image(cloud, tmp_path):
     return python, image
 
 
-def launch(services, python, image, body):
+def launch(services, python, image, body, script=None):
     """Run one staged job in the installed image and return its objects to the store."""
     import subprocess
     from shutil import copyfile
@@ -201,7 +201,7 @@ def launch(services, python, image, body):
             ]
         )
     )
-    (image / "launch.py").write_text(LAUNCH)
+    (image / "launch.py").write_text(script or LAUNCH)
     check = subprocess.run(
         [str(python), "-I", "-B", "-W", "error", "launch.py"],
         env={**os.environ, **body["Environment"]},
@@ -246,7 +246,7 @@ def test_container_matches_local_and_recovers_tracking(cloud, services, capsys, 
     assert handle.completion().template == MODEL
     assert ml.project(root).run_handle(handle.run_id).wait().status == "Completed"
     copied = ml.sync(run_id=handle.run_id, project=root, profile="remote", tracker=tracker)
-    assert copied[0]["tracking"]["status"] == "pending"
+    assert copied[0]["tracking"]["status"] == "confirmed"
     assert ml.publish(handle.run_id, project=root, tracker=tracker)["status"] == "confirmed"
     restored = ml.run(MODEL, project=root, profile="remote", request_id="proof", tracker=tracker)
     assert restored.run_id == handle.run_id
@@ -340,11 +340,13 @@ def test_recover_on_clean_runner(example_project, services, capsys, monkeypatch,
 class Recorder:
     def __init__(self):
         self.records = {}
+        self.writes = 0
 
     def lookup(self, project, run_id):
         return self.records.get(run_id)
 
     def write(self, row):
+        self.writes += 1
         self.records[row["run_id"]] = row
 
 
@@ -442,3 +444,92 @@ def test_temporary_publication_key(monkeypatch):
         assert os.environ["WANDB_API_KEY"] == "temporary"
         raise ConnectionError("offline")
     assert os.environ["WANDB_API_KEY"] == "previous"
+
+
+TRACKED = (
+    LAUNCH.split("container.aws.session =")[0].replace(
+        """        assert name == "s3"
+        return client
+""",
+        """        return client if name == "s3" else self
+    def get_secret_value(self, *, SecretId):
+        return {"SecretString": "temporary"}
+""",
+    )
+    + """
+import os
+class Journal:
+    events, records = [], {}
+    def lookup(self, project, run_id):
+        return self.records.get(run_id)
+    def start(self, record):
+        self.add(record)
+    def write(self, record):
+        self.add(record)
+        self.records[record["run_id"]] = record
+    def add(self, record):
+        assert os.environ["WANDB_API_KEY"] == "temporary"
+        self.events.append(record)
+        Path("events.json").write_text(json.dumps(self.events))
+tracker = Journal()
+container.aws.session = lambda region: Services()
+container.training_inputs = lambda: training_inputs(Path.cwd())
+container.WandbTracker = lambda **kwargs: tracker
+FAILURE
+assert container.main(["train"]) == 0
+Path("versions.json").write_text(json.dumps([
+    [bucket, key, {v:b64encode(data).decode() for v,data in versions.items()}]
+    for (bucket,key),versions in client.versions.items()
+]))
+"""
+)
+BROKEN = """
+from machine_learning_lib.backends.cloud import worker
+def broken(*args, **kwargs):
+    raise RuntimeError("simulated interruption")
+worker.execute_task = broken
+"""
+
+
+@pytest.mark.parametrize("failure", ["", BROKEN])
+def test_job_reports_its_own_start_and_end(cloud, services, tmp_path, monkeypatch, failure):
+    import yaml
+
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    root, _, _ = cloud
+    python, image = install_image(cloud, tmp_path)
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_text())
+    secret = f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:wandb"
+    config["tracking"] = {"provider": "wandb", "entity": "offline", "secret_arn": secret}
+    marker.write_text(yaml.safe_dump(config))
+    tracker = Recorder()
+    job = ml.submit(MODEL, project=root, profile="remote", request_id="live", tracker=tracker)
+    body = services.training.jobs[job.job_name]
+    check = launch(services, python, image, body, TRACKED.replace("FAILURE", failure))
+    events = json.loads((image / "events.json").read_text())
+    end = "failed" if failure else "completed"
+    assert [(e["run_id"], e["status"]) for e in events] == [
+        (job.run_id, "running"),
+        (job.run_id, end),
+    ], check.stderr
+    if failure:
+        assert check.returncode and "simulated interruption" in check.stderr
+        return
+    assert check.returncode == 0, check.stderr
+    # The imported copy matches what the job sent, so the sync writes nothing.
+    tracker.records[job.run_id] = events[-1]
+    (row,) = ml.sync(run_id=job.run_id, project=root, profile="remote", tracker=tracker)
+    assert row["tracking"]["status"] == "confirmed" and tracker.writes == 0
+
+
+def test_submit_warns_when_the_job_cannot_report(cloud, services, caplog):
+    import yaml
+
+    root, _, _ = cloud
+    marker = root / "mlproject.yaml"
+    config = yaml.safe_load(marker.read_bytes())
+    config["tracking"] = {"provider": "wandb", "entity": "offline"}
+    marker.write_text(yaml.safe_dump(config))
+    ml.submit(MODEL, project=root, profile="remote", tracker=Recorder())
+    assert "secret_arn" in caplog.text and "ml sync" in caplog.text
