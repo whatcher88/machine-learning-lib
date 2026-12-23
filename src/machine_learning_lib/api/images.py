@@ -13,7 +13,7 @@ def _paths(project, profile, target):
     image = project.marker.images.get(config.image)
     if not image or not image.receipt:
         raise ValueError("Configure an image with a project-relative receipt path")
-    root = project.root
+    root = project.settings_root
     receipt = (root / image.receipt).resolve()
     if not receipt.is_relative_to(root) or receipt.suffix != ".json":
         raise ValueError("Expected a JSON receipt inside the project")
@@ -37,7 +37,10 @@ def build_image(*, profile, project=None, target=None, wheelhouse=None) -> build
     handle = _project(project)
     _, lock, path, _ = _paths(handle, profile, target)
     result = build.build_image(
-        handle, profile, target=lock, wheelhouse=handle.root / (wheelhouse or ".ml/wheelhouse")
+        handle,
+        profile,
+        target=lock,
+        wheelhouse=handle.settings_root / (wheelhouse or ".ml/wheelhouse"),
     )
     _save(path, result)
     return result

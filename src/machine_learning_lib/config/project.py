@@ -29,6 +29,20 @@ class Project:
     root: Path
     marker: Marker
     registry: Registry
+    # The folder of mlproject.yaml. Models that share that file also share the
+    # leaderboards and image files next to it.
+    shared: Path | None = None
+
+    @property
+    def settings_root(self) -> Path:
+        return self.shared or self.root
+
+    def settings(self) -> str:
+        """Return the settings of this project alone, for a worker with an older library.
+
+        Leave out tracking. The process that saves the run publishes it.
+        """
+        return self.marker.model_dump_json(exclude_unset=True, exclude={"tracking"})
 
     @property
     def templates(self) -> Path:
@@ -36,7 +50,7 @@ class Project:
 
     @property
     def leaderboards(self) -> Path:
-        return (self.root / self.marker.leaderboards).resolve()
+        return (self.settings_root / self.marker.leaderboards).resolve()
 
     @property
     def results_path(self) -> Path:

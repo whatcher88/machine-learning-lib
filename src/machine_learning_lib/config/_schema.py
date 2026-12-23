@@ -99,6 +99,24 @@ class Marker(Schema):
     tracking: Tracking | None = None
 
 
+class Model(Schema):
+    """What one model folder sets for itself when several share mlproject.yaml."""
+
+    project_name: Text
+    s3_folder: Text | None = None
+
+
+class Models(Schema):
+    models: dict[Text, Model] = Field(min_length=1)
+
+    @field_validator("models")
+    @classmethod
+    def separate_projects(cls, models):
+        if len({model.project_name for model in models.values()}) != len(models):
+            raise ValueError("expected distinct project names")
+        return models
+
+
 class Component(Schema):
     name: Text
     parameters: dict[Text, JsonValue] = Field(default_factory=dict)
@@ -199,12 +217,13 @@ class DatasetConfig(Schema):
     def from_yaml(cls, path: str | Path):
         """Read just the dataset, resolving paths from the project or YAML directory."""
         from ._yaml import load_template
+        from .discovery import find_marker
 
         document = load_template(Path(path).expanduser())
         key = "dataset" if "dataset" in document.data else ""
         config = document.validate(cls, key=key)
         root = next(
-            (p for p in document.path.parents if (p / "mlproject.yaml").is_file()),
+            (p for p in document.path.parents if find_marker(p)),
             document.path.parent,
         )
         source = config.source

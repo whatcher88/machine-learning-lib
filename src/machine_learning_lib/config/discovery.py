@@ -5,9 +5,25 @@ from pathlib import Path
 
 from ..registry import Registry
 from ..types import ResolvedRequest
-from ._schema import Marker
+from ._schema import Marker, Models
 from ._yaml import ConfigError, Document, read_yaml
 from .project import Project
+
+
+def _shared(folder: Path) -> tuple[Path, dict]:
+    """Return the settings file above a folder with the models that it lists."""
+    path = folder.parent / "mlproject.yaml"
+    models = read_yaml(path)[0].get("models") if path.is_file() else None
+    return path, models if isinstance(models, dict) else {}
+
+
+def find_marker(folder: Path) -> Path | None:
+    """Return the settings of a project folder: its own file, or the shared one above it."""
+    own = folder / "mlproject.yaml"
+    if own.is_file():
+        return own
+    path, models = _shared(folder)
+    return path if folder.name in models and folder.is_dir() else None
 
 
 def discover_project(project: str | Path | None = None, *, start: Path | None = None) -> Path:
@@ -15,14 +31,17 @@ def discover_project(project: str | Path | None = None, *, start: Path | None = 
     selected = project if project is not None else os.environ.get("ML_PROJECT")
     if selected is not None:
         path = Path(selected).expanduser().resolve()
-        marker = path if path.name == "mlproject.yaml" else path / "mlproject.yaml"
-        if not marker.is_file():
-            raise ConfigError(f"expected project marker at {marker}")
-        return marker.parent
+        if path.name == "mlproject.yaml":
+            path = path.parent
+        if not find_marker(path):
+            shared, models = _shared(path)
+            hint = f", or one of the models {sorted(models)} in {shared}" if models else ""
+            raise ConfigError(f"expected project marker at {path / 'mlproject.yaml'}{hint}")
+        return path
 
     cwd = (start or Path.cwd()).resolve()
     for root in (cwd, *cwd.parents):
-        if (root / "mlproject.yaml").is_file():
+        if find_marker(root):
             return root
     candidates = sorted(str(p.parent) for p in cwd.rglob("mlproject.yaml") if p.is_file())
     raise ConfigError(
@@ -30,13 +49,34 @@ def discover_project(project: str | Path | None = None, *, start: Path | None = 
     )
 
 
+def _model_settings(marker: Path, data: dict, root: Path) -> Marker:
+    """Combine the shared settings with the name and S3 folder of one model."""
+    models = Document(marker, {"models": data.pop("models")}).validate(Models).models
+    if root == marker.parent:
+        raise ConfigError(f"{marker}: select the folder of one model: {sorted(models)}")
+    for key in ("project_name", "components"):
+        if key in data:
+            raise ConfigError(f"{marker}: {key} is not supported next to models")
+    model = models[root.name]
+    data["project_name"] = model.project_name
+    config = Document(marker, data).validate(Marker)
+    if model.s3_folder:
+        for profile in config.profiles.values():
+            if profile.backend == "sagemaker":
+                profile.s3_prefix = f"{profile.s3_prefix.rstrip('/')}/{model.s3_folder}"
+    return config
+
+
 def open_project(project: str | Path | None = None) -> Project:
     root = discover_project(project)
-    marker = root / "mlproject.yaml"
+    marker = find_marker(root)
     data, _ = read_yaml(marker)
-    config = Document(marker, data).validate(Marker)
+    if "models" in data:
+        config = _model_settings(marker, data, root)
+    else:
+        config = Document(marker, data).validate(Marker)
     package = config.components.package if config.components else None
-    return Project(root, config, Registry(package))
+    return Project(root, config, Registry(package), marker.parent)
 
 
 def resolve(

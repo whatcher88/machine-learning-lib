@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from ..artifacts import verify_archive
 from ..config import Project, open_project
+from ..config.discovery import find_marker
 from ..results import ResultStore
 
 
@@ -40,7 +41,7 @@ def model_location(uri, project: Project):
     if not isinstance(uri, str) or "/" not in uri or urlsplit(uri).scheme:
         return uri, project
     path = project.root / uri
-    if path.suffix or path.exists() or not (path.parent / "mlproject.yaml").is_file():
+    if path.suffix or path.exists() or not find_marker(path.parent):
         return uri, project
     return f"duckdb://results/{path.name}/model", open_project(path.parent)
 

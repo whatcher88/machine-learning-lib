@@ -335,6 +335,43 @@ retail/
       .ml/results.duckdb
 ```
 
+#### Several models with the same settings
+
+Models that train with the same profiles and images can share one `mlproject.yaml` in the folder above them. `models` lists their folders.
+
+```text
+retail/
+  mlproject.yaml
+  leaderboards/
+  infrastructure/image.json
+  sales14/
+    dataset.py
+    templates/
+    .ml/results.duckdb
+  returns/
+    dataset.py
+    templates/
+    .ml/results.duckdb
+```
+
+```yaml
+# retail/mlproject.yaml
+images:
+  cpu: {base: machine-learning-lib-cpu:1.0.0, repository: retail-ml-cpu, receipt: infrastructure/image.json}
+profiles:
+  local: {backend: local}
+  # Add SageMaker profiles here. They are the same as in a project with one model.
+models:
+  sales14: {project_name: retail-sales14, s3_folder: sales14}
+  returns: {project_name: retail-returns, s3_folder: returns}
+```
+
+- Select a model by its folder, for example `ml run baseline --project retail/sales14`.
+- `leaderboards` and each image `receipt` are relative to `mlproject.yaml`. `templates`, `results`, `dataset.py` and data paths are relative to the model's folder.
+- `s3_folder` is optional. It is added to the `s3_prefix` of every SageMaker profile.
+- A model can set only these two values. Give it its own `mlproject.yaml` if it needs other settings or custom `components`. Its own file replaces the shared one.
+- Keep the `project_name` and S3 folder when you move existing models to a shared file. Their runs are stored under both.
+
 From a project directory, discovery walks upward. From the repository root, select the project explicitly. The library never chooses the first child directory it finds. A missing selection reports candidate paths. Two projects may both have a template called `baseline`. Give them unique `project_name` values so their S3 prefixes and W&B projects stay distinct.
 
 ```bash
@@ -354,7 +391,7 @@ Project handles bind a root, registry and result store without changing process-
 
 ### How a task is selected
 
-1. Find the project using an explicit `project=` or `--project` path, then `ML_PROJECT`, then the nearest `mlproject.yaml` walking up from the working directory. Resolve paths relative to that root.
+1. Find the project using an explicit `project=` or `--project` path, then `ML_PROJECT`, then the nearest folder walking up from the working directory that has an `mlproject.yaml` or is [listed in the one above it](#several-models-with-the-same-settings). Resolve paths relative to that root.
 2. Choose the task supplied by the caller, defaulting to `train` in both Python and the CLI. Load its registered implementation and read only its settings from `tasks`. Omitted options use that task’s built-in defaults. Report missing required options and unknown task names before dispatch.
 3. Read the template’s required `profile`. Use `profile=` or `--profile` when supplied, then resolve the chosen name in `mlproject.yaml`. Resolve the [logging flag](#leaderboard-rules). Reject unknown profiles, incompatible backends and, for competition entries, leaderboard budget violations.
 4. Show the effective task, profile, backend, resources, leaderboard and outputs with `ml validate sales14.trees --show-resolved`. Validation accepts the same task and profile flags as execution. Record those choices in the task result for reproducibility.
