@@ -436,6 +436,20 @@ def test_finished_run_has_curves_importance_and_folds(store, provider, detailed)
     assert "settings" not in json.loads(run.config["record"])
 
 
+def test_each_task_result_has_its_own_table(store, provider, example_request):
+    tables = {
+        "curve": pd.DataFrame({"value": [1, 2], "validation/mae": [0.5, 0.4]}),
+        "selection": pd.DataFrame({"n_features": [2], "features": [["price", "visits"]]}),
+    }
+    key, _ = store.reserve(replace(example_request, task="validation_curves"), PLAN)
+    result = TaskResult({"test/units_mae": 0.5}, tables=tables)
+    store.persist(key, replace(example_request, task="validation_curves"), result, plan=PLAN)
+    assert publish(store, provider, key)["status"] == "confirmed"
+    logged = {k: v for row in provider.client.runs_by_id[key].logs for k, v in row.items()}
+    assert logged["results/curve"]["validation/mae"].tolist() == [0.5, 0.4]
+    assert logged["results/selection"]["features"].tolist() == ['["price","visits"]']
+
+
 def test_each_fold_has_its_own_curve(store, provider, example_request):
     history = pd.concat([_tables()["training_history"].assign(fold=i) for i in range(2)])
     key, _ = store.reserve(example_request, PLAN)

@@ -1,0 +1,98 @@
+# How the dashboard works
+
+W&B is the database. `ml dashboard` reads it and builds one HTML page that you open in the browser.
+
+```text
+ml run, ml report, ml finish-experiment  ->  local database  ->  W&B  ->  ml dashboard  ->  dashboard.html
+```
+
+```sh
+ml dashboard --open
+ml dashboard --wandb your-team/your-project --output board.html  # Without an mlproject.yaml.
+```
+
+There is no server. The page is a single file that works offline. It is a snapshot, so run the command again to see new runs.
+
+## What is saved and when
+
+Only the scores are automatic. A person or an agent writes the rest after looking at the results.
+
+| What | Example | Command | When it reaches W&B |
+|---|---|---|---|
+| Run: metrics, settings, times | Log loss 0.413 | `ml run` | Automatically, when the run starts and ends |
+| Task output: tables behind the charts | Log loss at depth 4, 6 and 8 | `ml run` | Automatically, with the run |
+| Finding: what one run shows | "Depth 4 was worse on both machines" | `ml report RUN_ID` | When someone writes it |
+| Conclusion: the decision about the whole experiment | "Keep depth 8" | `ml finish-experiment ID` | When someone closes the experiment |
+
+An experiment groups runs that answer one question. It stays open until someone closes it, which can be days after its last run:
+
+```sh
+ml run example.search --experiment-id units-grid --hypothesis "Does more regularization help?"
+ml run example.search --task validation_curves --experiment-id units-grid
+# Review the runs, then decide.
+ml finish-experiment units-grid --conclusion "Keep the default." --best-run-id RUN_ID --next-experiment "Do more rows help?"
+```
+
+A finding can be corrected by a later one. A conclusion is final: to revisit the question, start another experiment.
+
+If W&B was not available, everything is still in the local database. Send it later. Repeating a command never makes a second copy.
+
+```sh
+ml publish RUN_ID
+ml publish RUN_ID --finding-id FINDING_ID
+ml publish --experiment-id EXPERIMENT_ID
+```
+
+Runs, findings and conclusions from before tracking was turned on are sent with the same commands.
+
+## How it is stored in W&B
+
+Everything is a W&B run. Its job type says what it holds:
+
+| Job type | Holds |
+|---|---|
+| The task, such as `train` or `validation_curves` | One of our runs |
+| `report` | One finding, linked to its run by `source_run_id` |
+| `experiment` | One conclusion, linked to its runs by the experiment ID |
+
+Inside a run, the page uses three parts:
+
+- **`record`, in the config:** the metrics, ranking fields, hypothesis and text, with a fingerprint. This is the part that the ranking trusts.
+- **`settings`, in the config:** the model, features and training options.
+- **Tables and history:** `curves/...`, `feature_importance`, `folds` and `results/...`. They are only for reading.
+
+Each task has its own result table:
+
+| Task | Table | One row per |
+|---|---|---|
+| `validation_curves` | `results/curve` | Value of the parameter |
+| `learning_curves`, `time_learning_curves` | `results/curve` | Share of the training rows, or days of data |
+| `tune` | `results/trials` | Trial |
+| `feature_selection` | `results/selection` | Set of features |
+| `adversarial_validation` | `results/diagnostics`, `results/drift` | Fold, and feature |
+
+The search tables hold scores on the validation rows. Scores on the training rows are not saved, so these charts cannot show overfitting.
+
+## How the page is built
+
+1. **Read.** The [reader](../src/machine_learning_lib/dashboard/reader.py) uses the W&B API to list every run in the project, then downloads its tables and training curves.
+2. **Check.** Each record must still match its fingerprint. A record that was changed in W&B is listed with the reason, but gets no rank.
+3. **Group.** [boards.py](../src/machine_learning_lib/dashboard/boards.py) makes one leaderboard per name and rules version, and ranks it like `ml leaderboard`. It joins findings to their run and conclusions to their experiment.
+4. **Write.** [page.py](../src/machine_learning_lib/dashboard/page.py) puts the data, style and code in one file.
+
+Reading W&B needs the `wandb` extra and its usual credentials. They are used only in the first step and are never in the page. The command changes nothing in W&B or in the local results.
+
+By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.html` next to the results database. Several models can share one W&B project and one page.
+
+## What each page shows
+
+- **A leaderboard, one per model:** the leading run, the latest findings, a chart per test metric, the ranking table and the experiments. If its rules changed, the older version has its own page, because its scores are not comparable.
+- **Logbook:** every experiment of every model, newest first: the question, what ran, the conclusion, the findings and what to try next. Filter it by open or concluded.
+- **All runs:** every run of every task, with one table per model. A binary model and a regression model have different metrics, so they never share a table.
+- **An experiment:** its conclusion, findings and the result of each of its runs.
+- **A run:** click any row to open it. It shows the scores, the chart of what the task found, its experiment, findings, folds, training curves, feature importance and settings.
+- **Compare:** select two to six runs of one leaderboard to see what changed in their scores and settings.
+
+A finished run can take about a minute to appear complete in W&B. Until then it shows as running. Runs that were never sent to W&B are not in the page. The number of test rows is known once a leaderboard has a cross-validation run.
+
+The page includes column names and findings. Treat it as project data and keep it out of Git.

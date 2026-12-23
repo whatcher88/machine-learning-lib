@@ -1,6 +1,7 @@
 """Build the page from runs that the real tracker sent to a fake W&B."""
 
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -269,3 +270,43 @@ def test_ranks_match_the_local_leaderboard(example_project, tmp_path, monkeypatc
     (board,) = arrange(rows, references={"units": "example.search"})
     assert ranks(board) == {row["run_id"]: row["rank"] for row in local["entries"]}
     assert board["baseline_run_id"] == local["baseline_run_id"] == base.run_id
+
+
+RESULTS = {
+    "validation_curves": {"curve"},
+    "learning_curves": {"curve"},
+    "time_learning_curves": {"curve"},
+    "tune": {"trials"},
+    "feature_selection": {"selection"},
+    "adversarial_validation": {"diagnostics", "drift"},
+}
+
+
+def test_every_task_sends_what_it_found(example_project, tmp_path, monkeypatch, client):
+    """Run the real tasks, so a renamed table or column cannot go unnoticed."""
+    import os
+    import sys
+
+    import machine_learning_lib as ml
+
+    pytest.importorskip("optuna")
+    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
+    monkeypatch.setitem(sys.modules, "wandb", client)
+    with (example_project / "mlproject.yaml").open("a") as stream:
+        stream.write("\ntracking: {provider: wandb, entity: team, project: shop}\n")
+    project = ml.project(example_project)
+    for task in RESULTS:
+        project.run("example.search", task=task, agent="one", experiment_id="study")
+    ml.finish_experiment("study", project=project, conclusion="Keep the default.")
+    target = Path(os.environ.get("DASHBOARD_TEST_PAGE", tmp_path / "page.html"))
+    assert dashboard(project=example_project, output=target, client=client)["warnings"] == []
+    rows, _ = read_runs(client, "team/shop")
+    runs = {r["record"]["task"]: r for r in rows if r["record"]["task"] != "experiment"}
+    assert {task: set(run["results"]) for task, run in runs.items()} == RESULTS
+    curve = runs["validation_curves"]["results"]["curve"]
+    assert {"parameter", "value", "selected"} <= set(curve[0]) and len(curve) > 1
+    assert "fraction" in runs["learning_curves"]["results"]["curve"][0]
+    assert "window_days" in runs["time_learning_curves"]["results"]["curve"][0]
+    assert "features" in runs["feature_selection"]["results"]["selection"][0]
+    outcomes = [e["outcome"] for board in arrange(rows) for e in board["experiments"]]
+    assert {o["conclusion"] for o in outcomes} == {"Keep the default."}

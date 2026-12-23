@@ -224,7 +224,7 @@ ml run example.search --task validation_curves --agent search --request-id units
 ml leaderboard units --json
 ```
 
-Three candidates each fit two folds. Only the validation winner scores the four shared test rows. The [experiment walkthrough](docs/experiments.md#compare-the-search-with-training) shows how to compare the two run IDs, inspect the winning folds, record a finding and recover a pending publication. [Shared agent skills](docs/experiments.md#agent-workflows) use the same YAML and CLI. Runs sent to W&B can be ranked and compared in [one local HTML page](docs/experiments.md#see-the-runs-in-one-page) with `ml dashboard --open`.
+Three candidates each fit two folds. Only the validation winner scores the four shared test rows. The [experiment walkthrough](docs/experiments.md#compare-the-search-with-training) shows how to compare the two run IDs, inspect the winning folds, record a finding and recover a pending publication. [Shared agent skills](docs/experiments.md#agent-workflows) use the same YAML and CLI. Runs sent to W&B can be ranked and compared in [one local HTML page](docs/dashboard.md) with `ml dashboard --open`.
 
 ## Choose a model
 

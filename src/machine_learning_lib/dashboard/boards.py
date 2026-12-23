@@ -7,6 +7,7 @@ the verified record. This module only puts the eligible scores in order.
 from collections import Counter, defaultdict
 
 from ..ranking import decision_scores
+from ..tracking.publication import WRITTEN
 from .settings import describe, directions
 
 
@@ -74,7 +75,7 @@ def _labels(runs):
     return names
 
 
-def _experiments(runs):
+def _experiments(runs, outcomes):
     groups = defaultdict(list)
     for run in runs:
         groups[run["record"].get("experiment_id")].append(run["record"])
@@ -88,12 +89,14 @@ def _experiments(runs):
                 "hypotheses": list(dict.fromkeys(hypotheses)),
                 "started_at": min(r["started_at"] for r in records),
                 "run_ids": [r["run_id"] for r in records],
+                # Written after the runs. None while the experiment is open.
+                "outcome": outcomes.get((records[0]["project_name"], key)),
             }
         )
     return sorted(rows, key=lambda row: row["started_at"], reverse=True)
 
 
-def _board(identity, runs, reference):
+def _board(identity, runs, reference, outcomes):
     project, name, version = identity
     runs = sorted(runs, key=lambda run: (run["record"]["started_at"], run["record"]["run_id"]))
     ways = {}
@@ -109,7 +112,7 @@ def _board(identity, runs, reference):
         run_id = record["run_id"]
         rows.append(
             {
-                **{k: run[k] for k in ("state", "record", "curves", "importance", "folds", "missing")},
+                **{k: run[k] for k in ("state", "record", "curves", "importance", "folds", "results", "missing")},
                 "id": run_id,
                 "label": labels[run_id],
                 "rank": ranks.get(run_id),
@@ -138,7 +141,7 @@ def _board(identity, runs, reference):
         "test_rows": _test_rows(eligible),
         "baseline_run_id": baselines[0] if baselines else None,
         "runs": rows,
-        "experiments": _experiments(runs),
+        "experiments": _experiments(runs, outcomes),
     }
 
 
@@ -156,7 +159,12 @@ def _attach_findings(runs, reports):
 def arrange(rows: list[dict], *, references: dict[str, str] | None = None) -> list[dict]:
     """Return one ranking per leaderboard version. References name each reference config."""
     reports = [row for row in rows if row["record"]["task"] == "report"]
-    runs = [row for row in rows if row["record"]["task"] != "report"]
+    outcomes = {
+        (row["record"]["project_name"], row["record"]["experiment_id"]): row["record"]["experiment"]
+        for row in rows
+        if row["record"]["task"] == "experiment" and row["state"] == "verified"
+    }
+    runs = [row for row in rows if row["record"]["task"] not in WRITTEN]
     _attach_findings(runs, reports)
     groups = defaultdict(list)
     for run in runs:
@@ -166,4 +174,4 @@ def arrange(rows: list[dict], *, references: dict[str, str] | None = None) -> li
         groups[record["project_name"], name, version].append(run)
     # Newest version of each leaderboard first. Runs without a leaderboard go last.
     order = sorted(groups, key=lambda k: (k[1] is None, k[1] or "", k[0], -(k[2] or 0)))
-    return [_board(key, groups[key], (references or {}).get(key[1])) for key in order]
+    return [_board(key, groups[key], (references or {}).get(key[1]), outcomes) for key in order]

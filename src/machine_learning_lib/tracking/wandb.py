@@ -6,7 +6,7 @@ import os
 import re
 
 from ..results._tables import canonical, digest
-from .details import curves
+from .details import RESULTS, curves
 from .publication import PublicationConflict, PublicationDelay
 
 _log = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ _PRIVATE = {
 }
 _CHART_FEATURES = 20
 # Summary keys that W&B fills by itself or from the details, never from the record.
-_UNVERIFIED = ("_", "iteration", "curves/", "feature_importance", "folds")
+_UNVERIFIED = ("_", "iteration", "curves/", "feature_importance", "folds", "results/")
 
 
 def _summary(record: dict) -> dict:
@@ -55,11 +55,14 @@ def _summary(record: dict) -> dict:
         scalars.update({f"ranking/{k}": v for k, v in record["ranking"].items()})
     if record.get("finding"):
         scalars["finding/summary"] = record["finding"].get("conclusion", "")[:500]
+    if outcome := record.get("experiment"):
+        scalars["experiment/status"] = outcome["status"]
+        scalars["experiment/summary"] = outcome["conclusion"][:500]
     for name, value in (record["headline"] or {}).items():
         scalars[f"headline/{name}"] = value
     scalars["record_sha256"] = digest(record)
     for name, value in record["metrics"].items():
-        if name in scalars or name.startswith(("headline/", "ranking/", "finding/")):
+        if name in scalars or name.startswith(("headline/", "ranking/", "finding/", "experiment/")):
             raise ValueError(f"Reserved summary name {name!r}")
         scalars[name] = value
     return scalars
@@ -130,7 +133,7 @@ def verified_record(remote, project_name: str, run_id: str, provider_project: st
 
 
 def _show(client, run, tables):
-    """Draw the training curves and attach the importance and fold tables."""
+    """Draw the training curves and attach the importance, fold and task result tables."""
 
     def table(frame):
         return client.Table(dataframe=frame, allow_mixed_types=True)
@@ -147,6 +150,9 @@ def _show(client, run, tables):
         run.log({"feature_importance": table(importance), "feature_importance_chart": chart})
     if (folds := tables.get("folds")) is not None:
         run.log({"folds": table(folds)})
+    for name in RESULTS:
+        if (result := tables.get(name)) is not None:
+            run.log({f"results/{name}": table(result)})
 
 
 class WandbTracker:

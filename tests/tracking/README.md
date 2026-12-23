@@ -15,6 +15,7 @@ Use the existing project discovery and resolution paths for both a YAML invocati
 | Selected test and validation evidence | `fold_summary(store, run_id)` |
 | Record a report and retrieve its history | `record_finding(store, run_id, finding)`, then `findings(store, run_id)` |
 | Publish a recorded review separately | `publish(store, tracker, run_id, finding_id=finding_id)` |
+| Publish the conclusion of a closed experiment | `publish_experiment(store, tracker, experiment_id)` |
 | Sync a verified result | `sync_runs(store, source, run_id=run_id, tracker=tracker)` or `sync_runs(store, source, template=template, task=task)` |
 
 Persist the resolved `log_to_leaderboard` boolean in the plan before reservation. Include `leaderboard.name`, `leaderboard.version`, `agent`, `actor`, `experiment_label`, `parent_run_id`, `hypothesis`, `git_revision` and `dataset_tag` when available. The tracker carries the persisted headline and optional `diagnostics.ranking` unchanged. Runtime cost and usage come from `diagnostics.cost` and `diagnostics.resource_usage`. Ranking can consume the returned confirmation state separately. A publication retry never starts a fit.

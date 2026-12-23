@@ -1,6 +1,6 @@
 """Keep optional provider calls outside the local result transaction."""
 
-from ..tracking import WandbTracker, publish
+from ..tracking import WandbTracker, publish, publish_experiment
 
 
 def tracker_for(project, tracker=None):
@@ -12,12 +12,17 @@ def tracker_for(project, tracker=None):
     return None
 
 
-def publish_saved(project, store, tracker, run_id, *, finding_id=None):
-    receipt = publish(store, tracker, run_id, finding_id=finding_id)
+def publish_saved(project, store, tracker, run_id=None, *, finding_id=None, experiment_id=None):
+    if experiment_id is not None:
+        receipt = publish_experiment(store, tracker, experiment_id)
+        name = f"Experiment {experiment_id}"
+    else:
+        receipt = publish(store, tracker, run_id, finding_id=finding_id)
+        name = f"Run {run_id}"
     config = project.marker.tracking
     if config and config.required and receipt["status"] != "confirmed":
         raise RuntimeError(
-            f"Run {run_id} was saved locally. Required tracking is {receipt['status']}. "
-            "Retry publication by run ID."
+            f"{name} was saved locally. Required tracking is {receipt['status']}. "
+            "Retry publication by ID."
         )
     return receipt

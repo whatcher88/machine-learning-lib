@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..tracking.publication import PublicationConflict, PublicationDelay
+from ..tracking.publication import WRITTEN, PublicationConflict, PublicationDelay
 from ..tracking.wandb import verified_record
 
 _WORKERS = 6
@@ -81,7 +81,8 @@ def _table(remote, summary, name, folder) -> list[dict]:
     path = summary[name]["path"]
     remote.file(path).download(root=str(folder), replace=True).close()
     table = json.loads((Path(folder) / path).read_text())
-    return [dict(zip(table["columns"], row, strict=True)) for row in table["data"]]
+    rows = [[None if v != v else v for v in row] for row in table["data"]]  # NaN is not JSON.
+    return [dict(zip(table["columns"], row, strict=True)) for row in rows]
 
 
 def _importance(rows) -> dict:
@@ -101,6 +102,7 @@ def _details(remote) -> dict:
     """Curves and tables explain a score. A missing one is named and never hides the run."""
     summary = dict(remote.summary)
     details, missing = {"curves": [], "importance": None, "folds": []}, []
+    results = {}
 
     def read(name, load):
         try:
@@ -118,7 +120,12 @@ def _details(remote) -> dict:
             )
         if "folds" in summary:
             read("folds", lambda: _table(remote, summary, "folds", folder))
-    return {**details, "missing": missing}
+        for key in sorted(k for k in summary if k.startswith("results/")):
+            try:
+                results[key.removeprefix("results/")] = _table(remote, summary, key, folder)
+            except Exception as exc:  # noqa: BLE001 - as above
+                missing.append(f"{key} ({type(exc).__name__})")
+    return {**details, "results": results, "missing": missing}
 
 
 def _read(remote, provider_project):
@@ -138,7 +145,7 @@ def _read(remote, provider_project):
         "record": record or _unfinished(remote, project_name),
         "settings": json.loads(json.dumps(remote.config.get("settings") or {}, default=dict)),
     }
-    if remote.job_type != "report":
+    if remote.job_type not in WRITTEN:
         row.update(_details(remote))
     return row
 

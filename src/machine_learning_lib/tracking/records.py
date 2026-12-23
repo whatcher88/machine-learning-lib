@@ -119,6 +119,44 @@ def publication_record(
     return _published(row, plan)
 
 
+def experiment_record(store: ResultStore, experiment_id: str) -> dict:
+    """Describe a closed experiment: its question, its conclusion and what comes next."""
+    fields = (
+        "name", "hypothesis", "agent", "baseline_run_id", "status", "conclusion",
+        "best_run_id", "next_experiment",
+    )
+    with store._connection() as db:
+        row = db.execute(
+            f"SELECT {', '.join(fields)}, timezone('UTC', created_at), "
+            "timezone('UTC', finished_at) FROM experiments WHERE experiment_id=?",
+            [experiment_id],
+        ).fetchone()
+    if row is None:
+        raise KeyError(f"Unknown experiment {experiment_id!r}")
+    *values, created, finished = row
+    outcome = dict(zip(fields, values, strict=True))
+    if outcome["status"] == "open":
+        raise ValueError(f"Experiment {experiment_id!r} has no conclusion yet")
+    outcome["created_at"] = created.replace(tzinfo=UTC).isoformat()
+    outcome["finished_at"] = finished.replace(tzinfo=UTC).isoformat() if finished else None
+    return {
+        "project_name": store.project_name,
+        # Its runs can use several configs, so the experiment is its own group.
+        "template": experiment_id,
+        "task": "experiment",
+        "run_id": "experiment-" + digest([store.project_name, experiment_id]),
+        "experiment_id": experiment_id,
+        "hypothesis": outcome["hypothesis"],
+        "agent": outcome["agent"],
+        "experiment": _without_credentials(outcome),
+        "status": "completed",
+        "log_to_leaderboard": False,
+        "headline": None,
+        "metrics": {},
+        "selected_point": None,
+    }
+
+
 def evidence_selectors(finding: dict) -> dict:
     """Discard submitted measurements, including any supplied without a selector."""
     evidence = finding.get("evidence", {})
