@@ -611,7 +611,7 @@ with ml.load(local_train.model_uri, isolated=True) as predictor:
 ```
 
 1. The cloud task writes the required outputs and requested diagnostics to its S3 run prefix. Publish `manifest.json` last with the run ID, task, schema version, output keys, object versions, sizes, row counts and checksums. A failed attempt has a failure record. An unfinished upload stays pending.
-2. `ml sync` checks the manifest, imports all listed outputs and reconciles W&B tracking and agent findings by ID. Preserve the original backend, timestamps and scores. A sync creates no new training attempt or W&B run.
+2. `ml sync` checks the manifest, imports all listed outputs and reconciles W&B tracking and agent findings by ID. Preserve the original backend, timestamps and scores. A sync creates no new training attempt. It sends a run or finding that W&B does not have yet.
 3. Validate schemas, checksums and counts before making the imported result visible. For four-fold validation, require four distinct expected fold IDs per completed point. Keep failed or pruned points labeled separately. Commit one run’s rows, archive chunks and sync receipt together. On failure roll back that import, preserve any previous complete copy and record the error separately.
 4. Repeating a sync skips previously verified payloads. Check for later findings and tracking updates even when the file manifest is unchanged. A different payload for a finalized output under the same run ID is a conflict. Report it and preserve the verified copy. Offline queries show the last sync time and any pending sources.
 

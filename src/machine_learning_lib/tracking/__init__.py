@@ -7,6 +7,7 @@ from .publication import (
     pending_publications,
     publish,
     reconcile,
+    start,
     tracking_state,
 )
 from .queries import (
@@ -41,6 +42,7 @@ __all__ = [
     "reconcile",
     "record_finding",
     "run_summary",
+    "start",
     "sync_runs",
     "tracking_state",
 ]

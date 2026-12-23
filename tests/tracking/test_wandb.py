@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from machine_learning_lib.tracking import WandbTracker, publish, reconcile
+from machine_learning_lib.tracking import WandbTracker, publish, reconcile, start
+from machine_learning_lib.types import TaskResult
 
 
 def _stored(value):
@@ -270,3 +271,74 @@ def test_configured_provider_and_local_board_share_decisions(
         next(e for e in checked["entries"] if e["run_id"] == winner.run_id)["reason"]
         == "tracking_disputed"
     )
+
+
+def test_run_opens_at_the_start_and_completes_in_place(store, provider, example_request):
+    plan = {"agent": "me", "leaderboard": {"name": "units", "version": 1}}
+    key, _ = store.reserve(example_request, plan)
+    assert start(store, provider, key) is None
+    run = provider.client.runs_by_id[key]
+    assert run.state == "running" and run.group == "example.baseline" and run.job_type == "train"
+    assert run.summary["status"] == "running" and run.summary["agent"] == "me"
+    assert "record_sha256" not in run.summary
+    store.persist(key, example_request, TaskResult({"test/units_mae": 0.5}), plan=plan)
+    assert publish(store, provider, key)["status"] == "confirmed"
+    assert run.state == "finished" and run.summary["status"] == "completed"
+    assert run.summary["test/units_mae"] == 0.5
+    assert len(provider.client.starts) == 1
+
+
+def test_failed_run_completes_the_open_run(store, provider, example_request):
+    key, _ = store.reserve(example_request, {})
+    start(store, provider, key)
+    store.fail(key, "private error")
+    assert publish(store, provider, key)["status"] == "confirmed"
+    run = provider.client.runs_by_id[key]
+    assert run.state == "failed" and run.summary["status"] == "failed"
+    assert len(provider.client.starts) == 1
+
+
+def test_another_process_completes_an_abandoned_run(store, provider, example_request):
+    key, _ = store.reserve(example_request, {})
+    start(store, provider, key)
+    store.fail(key, "killed")
+    later = WandbTracker(client=provider.client)
+    # W&B needs some minutes to notice that the first process stopped.
+    assert publish(store, later, key)["status"] == "pending"
+    provider.client.runs_by_id[key].state = "crashed"
+    assert publish(store, later, key)["status"] == "confirmed"
+    assert [s["resume"] for s in provider.client.starts] == ["never", "must"]
+
+
+def test_finished_run_listed_before_its_record_is_pending(store, provider, example_request):
+    key, _ = store.reserve(example_request, {})
+    start(store, provider, key)
+    store.persist(key, example_request, TaskResult({"test/units_mae": 0.5}), plan={})
+    publish(store, provider, key)
+    config = provider.client.runs_by_id[key].config
+    record = config.pop("record")
+    assert reconcile(store, provider, key)["status"] == "pending"
+    config["record"] = record
+    assert reconcile(store, provider, key)["status"] == "confirmed"
+
+
+def test_unavailable_provider_never_blocks_the_start(store, provider, example_request, monkeypatch):
+    def offline(**kwargs):
+        raise ConnectionError("private details")
+
+    key, _ = store.reserve(example_request, {})
+    monkeypatch.setattr(provider.client, "init", offline)
+    assert start(store, provider, key) == "ConnectionError"
+
+
+def test_finished_run_still_showing_its_first_summary_is_pending(store, provider, example_request):
+    key, _ = store.reserve(example_request, {})
+    start(store, provider, key)
+    run = provider.client.runs_by_id[key]
+    first = dict(run.summary)
+    store.persist(key, example_request, TaskResult({"test/units_mae": 0.5}), plan={})
+    publish(store, provider, key)
+    final, run.summary = run.summary, first
+    assert reconcile(store, provider, key)["status"] == "pending"
+    run.summary = final
+    assert reconcile(store, provider, key)["status"] == "confirmed"

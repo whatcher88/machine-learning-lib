@@ -12,6 +12,6 @@ ml sync --from-project SOURCE_DIR --run-id RUN_ID --json
 ml sync --from-project SOURCE_DIR --template TEMPLATE --task TASK --json
 ```
 
-Choose one source and one scope. Use --profile for a trusted SageMaker profile in the destination YAML and check the intended AWS identity. Use --from-project for a local source. With neither option, sync only reconciles locally known records with the configured tracker.
+Choose one source and one scope. Use --profile for a trusted SageMaker profile in the destination YAML and check the intended AWS identity. Use --from-project for a local source. When tracking is configured, an import also sends runs and findings that W&B does not have. With neither option, sync only reconciles locally known records with the configured tracker.
 
-Check each returned status. Inspect imported or refreshed runs with ml inspect RUN_ID --json. Report pending, disputed or unresolved IDs and the updated freshness. Stop on conflict. Sync requires no fit, model load or provider write.
+Check each returned status. Inspect imported or refreshed runs with ml inspect RUN_ID --json. Report pending, disputed or unresolved IDs and the updated freshness. Stop on conflict. Sync requires no fit or model load. If a tracking status is pending with an error, retry with ml publish RUN_ID --json.

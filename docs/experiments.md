@@ -296,6 +296,8 @@ tracking:
   required: true
 ```
 
+Every `ml run` then appears in W&B by itself. The run opens as `running` before the fit, and the same run is completed with its scores or marked as failed. A SageMaker job does this from inside the job when [`tracking.secret_arn`](cloud.md) is set. Without it, `ml sync` sends the run. A W&B problem never stops a fit. The run is saved locally, and a warning names the command that sends it later.
+
 Several projects can share one W&B project. Each run and finding is tagged with its leaderboard, so filter by that tag to get one table per leaderboard.
 
 The local database keeps everything. W&B receives a copy of the results: metrics, headline score, leaderboard and ranking fields, hypothesis, attribution, times and fingerprints. A finding is published with its conclusion and evidence. The recipe, column names, file addresses, machine settings, error text, tables and models stay local.

@@ -94,13 +94,14 @@ def test_missing_stale_and_late_reports(store, source, tracker, sample_archive):
     assert (
         second["status"] == "refreshed" and second["tracking"]["status"] == "disputed"
     )
-    assert [r["status"] for r in second["reports"]] == ["confirmed", "pending"]
+    # The provider never saw the second report, so the sync sends it.
+    assert [r["status"] for r in second["reports"]] == ["confirmed", "confirmed"]
     assert second["sync"]["last_success"] != first["sync"]["last_success"]
     pending = db_status(store)["pending_publications"]
-    assert {p["status"] for p in pending} == {"disputed", "pending"}
-    (review,) = [p for p in pending if p["status"] == "pending"]
-    assert review["source_run_id"] == "remote" and review["finding_id"] == "second"
-    assert tracker.writes == writes and source.fetches == ["remote"]
+    assert [p["status"] for p in pending] == ["disputed"]
+    ((_, review),) = tracker.writes[len(writes) :]
+    assert tracker.records["example", review]["finding_id"] == "second"
+    assert source.fetches == ["remote"]
     assert not lookup_run(store, "remote")["log_to_leaderboard"]
     assert findings(store, "remote")[0]["superseded"]
     assert findings(store, "remote")[0]["evidence"]["candidate"] == 0.75
@@ -181,3 +182,11 @@ def test_concurrent_sync_shares_one_verified_run(store, source):
     assert all(rows[0]["status"] in {"imported", "refreshed"} for rows in results)
     assert [r["run_id"] for r in list_runs(store)] == ["remote"]
     assert store.get_manifest("remote") == source.manifest("remote")
+
+
+def test_sync_sends_a_run_the_provider_never_saw(store, source, tracker):
+    (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert row["tracking"]["status"] == "confirmed"
+    (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert row["tracking"]["status"] == "confirmed"
+    assert tracker.writes == [("example", "remote")]

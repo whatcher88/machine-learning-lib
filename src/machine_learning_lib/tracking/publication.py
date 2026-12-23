@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -9,11 +10,17 @@ from typing import Protocol
 
 from ..results import ResultStore
 from ..results._tables import digest
-from .records import publication_record
+from .records import publication_record, start_record
+
+_log = logging.getLogger(__name__)
 
 
 class Tracker(Protocol):
-    """A missing ID returns None. Unavailable providers must raise instead."""
+    """A missing ID returns None. Unavailable providers must raise instead.
+
+    A tracker can also define start(record) to show an attempt while it runs. A later
+    write by the same tracker then completes that provider run.
+    """
 
     def lookup(self, project_name: str, run_id: str) -> dict | None: ...
 
@@ -22,6 +29,10 @@ class Tracker(Protocol):
 
 class PublicationConflict(ValueError):
     """The provider ID already holds incompatible evidence."""
+
+
+class PublicationDelay(RuntimeError):
+    """The provider has the run and does not show its final evidence yet."""
 
 
 def _path(store: ResultStore, run_id: str) -> Path:
@@ -92,8 +103,32 @@ def _check(store, tracker, record, *, write):
             return _save(path, record, checksum, "disputed", "PublicationConflict")
         except Exception as exc:  # noqa: BLE001 - isolate optional provider failures
             # Provider exceptions may contain sensitive connection information.
+            if write and not isinstance(exc, PublicationDelay):
+                source = record.get("source_run_id") if "finding_id" in record else run_id
+                option = f" --finding-id {record['finding_id']}" if "finding_id" in record else ""
+                _log.warning(
+                    "Saved locally but not sent to tracking (%s). Retry with: ml publish %s%s",
+                    type(exc).__name__,
+                    source,
+                    option,
+                )
             return _save(path, record, checksum, "pending", type(exc).__name__)
         return _save(path, record, checksum, "confirmed")
+
+
+def start(store: ResultStore, tracker: Tracker, run_id: str) -> str | None:
+    """Show a reserved attempt as running. A provider failure never blocks the fit."""
+    begin = getattr(tracker, "start", None)
+    if begin is None:
+        return None
+    try:
+        begin(start_record(store, run_id))
+    except Exception as exc:  # noqa: BLE001 - isolate optional provider failures
+        # Provider exceptions may contain sensitive connection information.
+        error = type(exc).__name__
+        _log.warning("Run %s started without tracking (%s)", run_id, error)
+        return error
+    return None
 
 
 def publish(

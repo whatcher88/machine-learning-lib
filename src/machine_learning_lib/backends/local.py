@@ -19,6 +19,7 @@ from ..results._experiments import bind
 from ..results._ranking import preview
 from ..runtime import default_cache_dir, environment_lock, prepare_environment
 from ..runtime.predictor import _consumer
+from ..tracking import start
 from ..types import ResolvedRequest
 from .exchange import read_result
 from .publication import publish_saved, tracker_for
@@ -211,6 +212,8 @@ def dispatch(
                     publish_saved(project, store, tracker, run_id)
                 return store.get_run(run_id)
             try:
+                if tracker is not None:
+                    start(store, tracker, run_id)
                 process.stdin.write("execute\n")
                 process.stdin.close()
                 _finish(process, work)

@@ -5,7 +5,7 @@ import os
 import re
 
 from ..results._tables import canonical, digest
-from .publication import PublicationConflict
+from .publication import PublicationConflict, PublicationDelay
 
 # By default the client also uploads the Git remote, the command, the console output,
 # the installed packages and details of the publishing machine.
@@ -80,6 +80,11 @@ def _record(remote):
         return None
 
 
+def _started(remote, project_name, run_id):
+    """Check that an unfinished run was opened by start for this attempt."""
+    return remote.config.get("started") == f"{project_name}/{run_id}"
+
+
 class WandbTracker:
     """Use with publish/reconcile. A supplied client implements the SDK surface.
 
@@ -90,6 +95,7 @@ class WandbTracker:
         self.project = project
         self.entity = entity or os.environ.get("WANDB_ENTITY")
         self._client = client
+        self._open = {}  # Runs started by this process, by run ID.
 
     @property
     def client(self):
@@ -116,10 +122,18 @@ class WandbTracker:
         return matches[0]
 
     def lookup(self, project_name: str, run_id: str) -> dict | None:
+        if run_id in self._open:
+            return None  # The final record is still to be written.
         remote = self._remote(project_name, run_id)
         if remote is None:
             return None
         record = _record(remote)
+        if record is None and _started(remote, project_name, run_id):
+            if remote.state in ("crashed", "failed") and "record_sha256" not in dict(
+                remote.summary
+            ):
+                return None
+            raise PublicationDelay("W&B does not show a final record yet")
         if (
             not isinstance(record, dict)
             or record.get("project_name") != project_name
@@ -127,14 +141,15 @@ class WandbTracker:
         ):
             raise PublicationConflict(run_id)
         if remote.state in ("running", "pending"):
-            raise RuntimeError("W&B publication has not finished")
+            raise PublicationDelay("W&B publication has not finished")
         summary = dict(remote.summary)
         if "record_sha256" not in summary and remote.state in ("crashed", "failed"):
             # A stopped writer may have reached init but never committed the summary.
             return None
-        if all(key.startswith("_") for key in summary):
-            # W&B can list a finished run shortly before its summary.
-            raise RuntimeError("W&B has not published the summary yet")
+        stale = "record_sha256" not in summary and _started(remote, project_name, run_id)
+        if stale or all(key.startswith("_") for key in summary):
+            # W&B can list a finished run shortly before its final summary.
+            raise PublicationDelay("W&B has not published the summary yet")
         expected_state = "failed" if record["status"] == "failed" else "finished"
         if (
             summary.get("record_sha256") != digest(record)
@@ -146,35 +161,48 @@ class WandbTracker:
             raise PublicationConflict(run_id)
         return record
 
-    def write(self, record: dict) -> None:
-        project, template = record["project_name"], record["template"]
-        run_id, task = record["run_id"], record["task"]
-        summary = _summary(record)
-        remote = self._remote(project, run_id)
-        if remote is not None and (
-            remote.state not in ("crashed", "failed")
-            or "record_sha256" in dict(remote.summary)
-            or digest(_record(remote)) != digest(record)
-        ):
-            raise PublicationConflict(run_id)
-        tags = [str(record[k]) for k in ("dataset", "leaderboard") if record.get(k)]
+    def _init(self, record: dict, *, resume: str, config: dict):
+        template, task = record["template"], record["task"]
         run = self.client.init(
             entity=self.entity,
-            project=self.project or project,
+            project=self.project or record["project_name"],
             group=template,
             job_type=task,
             name=f"{template}-{task}",
-            id=run_id,
-            resume="must" if remote is not None else "never",
+            id=record["run_id"],
+            resume=resume,
             reinit="create_new",
-            tags=tags,
-            # As text, because W&B drops empty mappings and the record must come back intact.
-            config={"record": canonical(record)},
+            tags=[str(record[k]) for k in ("dataset", "leaderboard") if record.get(k)],
+            config=config,
             settings=_PRIVATE,
         )
+        if run.id != record["run_id"]:
+            run.finish(exit_code=1)
+            raise PublicationConflict(record["run_id"])
+        return run
+
+    def start(self, record: dict) -> None:
+        """Show the attempt as running. A later write completes the same W&B run."""
+        run_id = record["run_id"]
+        summary = _summary(record)
+        # Only a final record has a digest. Its absence marks an unfinished run.
+        del summary["record_sha256"]
+        run = self._init(
+            record, resume="never", config={"started": f"{record['project_name']}/{run_id}"}
+        )
+        self._open[run_id] = run
+        run.summary.update(summary)
+
+    def write(self, record: dict) -> None:
+        run_id = record["run_id"]
+        summary = _summary(record)
+        # As text, because W&B drops empty mappings and the record must come back intact.
+        config = {"record": canonical(record)}
+        run = self._open.pop(run_id, None)
+        if run is None:
+            run = self._resume(record, config)
         try:
-            if run.id != run_id:
-                raise PublicationConflict(run_id)
+            run.config.update(config)
             if finding := record.get("finding"):
                 artifact = self.client.Artifact(run_id, type="finding")
                 with artifact.new_file("finding.json", encoding="utf-8") as stream:
@@ -186,3 +214,22 @@ class WandbTracker:
             run.finish(exit_code=1)
             raise
         run.finish(exit_code=int(record["status"] == "failed"))
+
+    def _resume(self, record, config):
+        """Open a new run, or one that an interrupted writer left without a summary."""
+        project, run_id = record["project_name"], record["run_id"]
+        remote = self._remote(project, run_id)
+        if remote is None:
+            return self._init(record, resume="never", config=config)
+        previous = _record(remote)
+        if previous is None:
+            same = _started(remote, project, run_id)
+        else:
+            same = digest(previous) == digest(record)
+        if (
+            not same
+            or remote.state not in ("crashed", "failed")
+            or "record_sha256" in dict(remote.summary)
+        ):
+            raise PublicationConflict(run_id)
+        return self._init(record, resume="must", config=config)

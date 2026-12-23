@@ -1,6 +1,7 @@
 """Run a staged training request inside its preinstalled consumer environment."""
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
@@ -28,8 +29,12 @@ def execute(
     lock: bytes,
     wheel: ConsumerWheel | None,
     store: ResultStore,
+    on_start: Callable[[], None] | None = None,
 ):
-    """Verify launcher evidence before fitting. The plan supplies all recipe fields."""
+    """Verify launcher evidence before fitting. The plan supplies all recipe fields.
+
+    on_start runs once the attempt is reserved and before any fit.
+    """
     job.verify(plan)
     if image_uri != job.image_uri:
         raise ValueError("Unexpected training image identity")
@@ -72,6 +77,8 @@ def execute(
     if not acquired:
         return store.get_run(run_id)
     try:
+        if on_start is not None:
+            on_start()
         result, evidence = execute_task(project, bound, dataset, plan)
         archive = (
             archive_model(result.model, request, wheel, lock) if result.model is not None else None

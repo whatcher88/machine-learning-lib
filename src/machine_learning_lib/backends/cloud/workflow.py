@@ -1,6 +1,7 @@
 """Bind one validated recipe to a regional store and a recoverable provider job."""
 
 import json
+import logging
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -17,6 +18,8 @@ from .request import TrainingRequest
 from .s3 import S3Source
 from .sagemaker import JobHandle, JobNotFound, SageMakerBackend
 from .sagemaker.dispatch import Dispatch, validate_resources
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,11 @@ def preflight(project, plan, *, retry_failed=False, tracker=None) -> Submission:
             and not plan["tracking"].get("secret_arn")
         ):
             raise ValueError("Required cloud tracking needs a W&B secret_arn")
+        if not settings.get("secret_arn"):
+            _log.warning(
+                "The job cannot reach W&B without tracking.secret_arn. "
+                "Its run will appear there after ml sync."
+            )
         provider = tracker_for(project, tracker)
         try:
             provider.lookup(job.project_name, job.run_id)
