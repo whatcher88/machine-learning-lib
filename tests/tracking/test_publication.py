@@ -6,6 +6,7 @@ import pytest
 from machine_learning_lib.results import ResultStore, _experiments
 from machine_learning_lib.tracking import (
     db_status,
+    never_sent,
     pending_publications,
     publish,
     publish_experiment,
@@ -223,3 +224,25 @@ print(publish(store, Provider(), "cv")["status"])
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(submit, range(2))) == ["confirmed", "confirmed"]
+
+
+def test_never_sent_names_what_to_publish(store, persist, tracker):
+    empty = {"runs": [], "findings": [], "experiments": []}
+    assert never_sent(store) == empty
+    persist("baseline", plan={"experiment_id": "study"})
+    key = "review"
+    store.record_finding("baseline", {"finding_id": key, "author": "me", "conclusion": "Good."})
+    assert never_sent(store) == {
+        "runs": ["baseline"],
+        "findings": [{"run_id": "baseline", "finding_id": key}],
+        "experiments": [],  # It is still open, so there is no conclusion to send.
+    }
+    _experiments.finish(
+        store, "study", status="completed", conclusion="Keep it.",
+        best_run_id=None, next_experiment=None,
+    )
+    assert never_sent(store)["experiments"] == ["study"]
+    publish(store, tracker, "baseline")
+    publish(store, tracker, "baseline", finding_id=key)
+    publish_experiment(store, tracker, "study")
+    assert never_sent(store) == empty

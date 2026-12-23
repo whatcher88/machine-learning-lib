@@ -1861,7 +1861,7 @@ ml leaderboard units --version 1 --source local --json</pre>
   provider: wandb
   entity: your-team
   required: true</pre>
-<p>After saving each attempt locally, the library sends W&amp;B its IDs, agent, configuration, fingerprints, metrics, status and artifact metadata. The baseline and search appear under the <code>storefront</code> group with different task names. Each finding becomes a separate linked <code>report</code> run with a <code>finding.json</code> artifact and no rank. The model bytes, prediction tables and experiment closure stay local in this workflow.</p>
+<p>After saving each attempt locally, the library sends W&amp;B its IDs, agent, configuration, fingerprints, metrics, status and artifact metadata. The baseline and search appear under the <code>storefront</code> group with different task names. Each finding becomes a separate linked <code>report</code> run with a <code>finding.json</code> artifact and no rank. Closing the experiment sends its conclusion as one more run without a rank. The model bytes and prediction tables stay local.</p>
 
 <h3>Distinguish a failed fit from a failed upload</h3>
 <p>A failed fit consumes an attempt. A successful fit with a missing upload already has a result. With <code>required: true</code>, the CLI reports an error and the board withholds that entry until it can verify the external copy. Setting <code>required: false</code> still enables publication but allows local ranking without confirmation.</p>

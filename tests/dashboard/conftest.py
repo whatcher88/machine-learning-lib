@@ -133,6 +133,7 @@ def add(store, client, example_request):
             "optimize": "units_mae",
             "direction": "min",
             "tie_break": [],
+            "definitions": {},
             **changes,
         }
         plan = {
@@ -151,6 +152,7 @@ def add(store, client, example_request):
                 }
             },
             "trainer": {"seed": 1, "learning_rate": 0.001, "tie_break": options["tie_break"]},
+            "metric_definitions": options["definitions"],
             "evaluation": [{"name": "mae", "parameters": {}}, {"name": "r2", "parameters": {}}],
         }
         metric = options["optimize"]

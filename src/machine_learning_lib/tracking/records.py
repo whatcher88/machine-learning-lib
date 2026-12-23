@@ -85,6 +85,14 @@ def start_record(store: ResultStore, run_id: str) -> dict:
     return _published(_summary(store, run_id, plan), plan)
 
 
+def report_id(store: ResultStore, run_id: str, finding_id: str) -> str:
+    return "report-" + digest([store.project_name, run_id, finding_id])
+
+
+def outcome_id(store: ResultStore, experiment_id: str) -> str:
+    return "experiment-" + digest([store.project_name, experiment_id])
+
+
 def publication_record(
     store: ResultStore, run_id: str, *, finding_id: str | None = None
 ) -> dict:
@@ -103,7 +111,7 @@ def publication_record(
             "project_name": store.project_name,
             "template": row["template"],
             "task": "report",
-            "run_id": "report-" + digest([store.project_name, run_id, finding_id]),
+            "run_id": report_id(store, run_id, finding_id),
             "source_run_id": run_id,
             "finding_id": finding_id,
             **({"experiment_id": row["experiment_id"]} if "experiment_id" in row else {}),
@@ -144,7 +152,7 @@ def experiment_record(store: ResultStore, experiment_id: str) -> dict:
         # Its runs can use several configs, so the experiment is its own group.
         "template": experiment_id,
         "task": "experiment",
-        "run_id": "experiment-" + digest([store.project_name, experiment_id]),
+        "run_id": outcome_id(store, experiment_id),
         "experiment_id": experiment_id,
         "hypothesis": outcome["hypothesis"],
         "agent": outcome["agent"],

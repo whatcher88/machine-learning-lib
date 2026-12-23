@@ -57,6 +57,7 @@ def dashboard(*, project=None, wandb=None, output=None, client=None) -> dict:
         "leaderboards": [
             {
                 "name": board["name"],
+                "project": board["project"],
                 "version": board["version"],
                 "runs": len(board["runs"]),
                 "ranked": sum(run["rank"] is not None for run in board["runs"]),

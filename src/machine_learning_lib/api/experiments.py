@@ -12,7 +12,13 @@ from .projects import _project
 
 
 def db_status(*, project=None):
-    return tracking.db_status(result_store(_project(project)))
+    """Describe the local results. With tracking on, also name what was never sent."""
+    handle = _project(project)
+    store = result_store(handle)
+    status = tracking.db_status(store)
+    if handle.marker.tracking:
+        status["never_sent"] = tracking.never_sent(store)
+    return status
 
 
 def db_schema(*, project=None):

@@ -5,7 +5,7 @@ import math
 
 from ..results import ResultStore
 from .publication import pending_publications, tracking_state
-from .records import evidence_selectors, run_summary
+from .records import evidence_selectors, outcome_id, report_id, run_summary
 
 
 def db_status(store: ResultStore) -> dict:
@@ -34,6 +34,37 @@ def db_status(store: ResultStore) -> dict:
             ).fetchall()
         ]
     return status
+
+
+def never_sent(store: ResultStore) -> dict:
+    """Finished runs, findings and conclusions without any receipt, by the IDs to publish.
+
+    A run made before tracking was turned on is one example. Interrupted publications
+    have a receipt, so they are in pending_publications instead.
+    """
+    if not store.path.is_file():
+        return {"runs": [], "findings": [], "experiments": []}
+    with store._connection() as db:
+        runs = db.execute(
+            "SELECT run_id FROM runs WHERE status<>'running' ORDER BY run_id"
+        ).fetchall()
+        reports = db.execute(
+            "SELECT run_id, finding_id FROM findings ORDER BY created_at, finding_id"
+        ).fetchall()
+        closed = db.execute(
+            "SELECT experiment_id FROM experiments WHERE status<>'open' ORDER BY experiment_id"
+        ).fetchall()
+    return {
+        "runs": [key for (key,) in runs if tracking_state(store, key) is None],
+        "findings": [
+            {"run_id": key, "finding_id": finding}
+            for key, finding in reports
+            if tracking_state(store, report_id(store, key, finding)) is None
+        ],
+        "experiments": [
+            key for (key,) in closed if tracking_state(store, outcome_id(store, key)) is None
+        ],
+    }
 
 
 def list_runs(

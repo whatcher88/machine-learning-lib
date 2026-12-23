@@ -187,7 +187,9 @@ def test_page_is_one_private_file_without_requests(client, add, tmp_path, page_d
     target = tmp_path / "out" / "board.html"
     body = dashboard(wandb="team/shop", output=target, client=client)
     assert body["path"] == str(target) and body["other_runs"] == 1 and body["warnings"] == []
-    assert body["leaderboards"] == [{"name": "units", "version": 1, "runs": 1, "ranked": 1}]
+    assert body["leaderboards"] == [
+        {"name": "units", "project": "example", "version": 1, "runs": 1, "ranked": 1}
+    ]
     text = target.read_text()
     assert text.count("<script") == 2 and "alert(1)" in text
     assert not any(part in text for part in ("https://", "src=", "@import", "fetch("))
@@ -346,3 +348,13 @@ def test_runs_without_a_leaderboard_are_kept_apart_by_kind_of_model():
         ("binary", ["b"]),
         ("regression", ["a", "c"]),
     ]
+
+
+def test_a_projects_own_metric_says_which_way_is_better(client, add):
+    """The page has no list of project metrics, so each run brings the direction."""
+    rules = {"ndcg_at_10": {"direction": "max"}, "cost_per_case": {"direction": "min"}}
+    add("a", 0.4, optimize="ndcg_at_10", direction="max", definitions=rules)
+    (board,) = arrange(read_runs(client, "team/shop")[0])
+    assert board["directions"]["cost_per_case"] == "min"
+    assert board["directions"]["ndcg_at_10"] == "max"
+    assert not [row for row in board["runs"][0]["settings"] if "direction" in row["name"]]

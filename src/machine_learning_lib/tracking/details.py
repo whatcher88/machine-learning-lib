@@ -22,6 +22,12 @@ def run_settings(plan: dict) -> dict:
         "features": (plan.get("dataset") or {}).get("features"),
         "trainer": plan.get("trainer"),
         "metrics": plan.get("evaluation"),
+        # Says if lower or higher is better, also for a project's own metrics.
+        "directions": {
+            name: rule["direction"]
+            for name, rule in (plan.get("metric_definitions") or {}).items()
+            if rule.get("direction")
+        },
         "task": (plan.get("options") or {}).get("parameters"),
     }
     used = {k: v for k, v in settings.items() if v not in (None, [], {})}

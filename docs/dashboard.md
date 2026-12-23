@@ -43,7 +43,7 @@ ml publish RUN_ID --finding-id FINDING_ID
 ml publish --experiment-id EXPERIMENT_ID
 ```
 
-Runs, findings and conclusions from before tracking was turned on are sent with the same commands.
+Runs, findings and conclusions from before tracking was turned on are sent with the same commands. To find them, run `ml db status --json`. `never_sent` lists their IDs, and `pending_publications` lists the ones that W&B has not confirmed.
 
 ## How it is stored in W&B
 
@@ -73,6 +73,23 @@ Each task has its own result table:
 
 The search tables hold scores on the validation rows. Scores on the training rows are not saved, so these charts cannot show overfitting.
 
+## Use it in another project
+
+Nothing in the page is written for one project. Names, metrics and models come from the runs, so any project of this library can use it. Turn tracking on in its `mlproject.yaml`, train a model, then run `ml dashboard --open`:
+
+```yaml
+tracking:
+  provider: wandb
+  entity: your-team
+  project: your-project
+```
+
+- **A new leaderboard** gets its own tab, for any kind of model that the library can train.
+- **A metric of your own** gets a column and a chart. Each run says if lower or higher is better.
+- **A big project** stays readable. Tables open with 20 rows and, when there are more than five metrics, with four of them. A button shows the rest.
+
+It reads only runs that this library sent. It counts the other runs in the W&B project and leaves them out. Results without test scores and rankings, such as clusters or generated text, have no charts here.
+
 ## How the page is built
 
 1. **Read.** The [reader](../src/machine_learning_lib/dashboard/reader.py) uses the W&B API to list every run in the project, then downloads its tables and training curves.
@@ -100,6 +117,8 @@ Two more pages open from those:
 
 - **A run:** click any row. It shows the scores, the chart of what the task found, its experiment, findings, folds, training curves, feature importance and settings.
 - **Compare:** select two to six runs of one table to see what changed in their scores and settings.
+
+Agents can use the `ml-dashboard` [skill](experiments.md#agent-workflows) to keep the page complete.
 
 A finished run can take about a minute to appear complete in W&B. Until then it shows as running. Runs that were never sent to W&B are not in the page. The number of test rows is known once a leaderboard has a cross-validation run.
 

@@ -306,7 +306,7 @@ Each run also shows the details that explain its score:
 
 | Detail | Where in W&B | When it is there |
 |---|---|---|
-| Settings: estimator, preprocessing, features, trainer, metrics and task options | `settings` in the run's config, from the start | Always |
+| Settings: estimator, preprocessing, features, trainer, metrics with their direction, and task options | `settings` in the run's config, from the start | Always |
 | Training curves | Charts named `curves/...`, by iteration | `training_history` is an output |
 | Feature importance | `feature_importance` table and a chart of the top 20 | `feature_importance` is an output |
 | Fold scores | `folds` table | Cross-validation and the search tasks |
@@ -324,4 +324,4 @@ Use `ml leaderboard units --source wandb --json` to verify provider copies again
 
 ## Agent workflows
 
-Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion.
+Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion. Use `ml-dashboard` to rebuild the W&B page and check that nothing is missing.

@@ -18,6 +18,7 @@ from .queries import (
     fold_summary,
     list_runs,
     lookup_run,
+    never_sent,
     record_finding,
 )
 from .records import experiment_record, publication_record, run_summary
@@ -38,6 +39,7 @@ __all__ = [
     "list_runs",
     "local_ids",
     "lookup_run",
+    "never_sent",
     "pending_publications",
     "publication_record",
     "publish",

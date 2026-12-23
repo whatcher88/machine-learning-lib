@@ -8,7 +8,7 @@ Use the existing project discovery and resolution paths for both a YAML invocati
 | After `store.persist` or `store.fail`, or on explicit publication retry | `publish(store, tracker, run_id)` |
 | Verify a provider copy without writing it | `reconcile(store, tracker, run_id)` |
 | Offline observation | `tracking_state(store, run_id)` |
-| Database status | `db_status(store)` |
+| Database status | `db_status(store)`, `never_sent(store)` |
 | Latest successful matches | `list_runs(store, template=template, task=task, status="completed", limit=5)` |
 | Inspect by ID, including freshness | `lookup_run(store, run_id)` |
 | Compare two pinned results | `compare_runs(store, baseline_run_id, run_id)` |

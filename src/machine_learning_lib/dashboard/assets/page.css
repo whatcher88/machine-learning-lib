@@ -104,6 +104,10 @@ td.num { white-space: nowrap; }
 .heading h2 { margin: 0; }
 .controls .push { margin-left: auto; }
 .controls:empty { display: none; }
+.rest { display: flex; gap: 24px; }
+.all { margin: 14px 0 0; }
+.all button { border: 0; background: none; padding: 0; color: var(--ink); font-size: 14px; text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 3px; cursor: pointer; }
+.all button:hover { text-decoration-color: currentColor; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
 
 .facts-line { max-width: none; margin-top: 10px; color: var(--muted); }
@@ -111,7 +115,7 @@ td.num { white-space: nowrap; }
 h1 + .sub { margin-top: 10px; }
 
 /* One tab for each model */
-.tabs { display: flex; gap: 32px; margin-bottom: 36px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.tabs { display: flex; flex-wrap: wrap; gap: 20px 32px; margin-bottom: 36px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs a { padding: 0 0 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; white-space: nowrap; }
 .tabs a b, .tabs a span { display: block; }
 .tabs a b { font-size: 16px; font-weight: 500; }
@@ -157,14 +161,15 @@ th, td { padding: 0 24px 0 0; }
 th.right, td.right { padding: 0 0 0 20px; }
 .ranking { min-width: calc(690px + var(--n, 3) * 96px); font-size: 14.5px; }
 .ranking thead tr:last-child th { padding-top: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--axis); vertical-align: bottom; white-space: nowrap; }
+.ranking thead tr:last-child th.metric { white-space: normal; min-width: 84px; }
 .ranking tbody td { height: 62px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .ranking th[aria-sort]::after { content: " ↓"; color: var(--muted); font-weight: 400; }
 .ranking th[aria-sort="ascending"]::after { content: " ↑"; }
 .ranking tbody tr:hover td { background: var(--softer); }
 .ranking tbody tr.on td { background: var(--soft); }
-.ranking .pick { width: 30px; padding-right: 0; }
+.ranking .pick { width: 30px; min-width: 30px; padding-right: 0; }
 .ranking .pick input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); vertical-align: middle; }
-.ranking .place { width: 44px; padding-right: 16px; }
+.ranking .place { width: 44px; min-width: 44px; padding-right: 16px; }
 .ranking tbody .place { font-weight: 600; font-size: 16px; }
 .ranking .name a { font-weight: 600; text-decoration: none; }
 .ranking .name a:hover { text-decoration: underline; }
@@ -262,7 +267,7 @@ th.right, td.right { padding: 0 0 0 20px; }
 .duels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 40px 64px; margin-top: 40px; }
 .duel .who b { font-weight: 600; }
 .bar { margin-top: 24px; font-size: 14px; }
-.bar select { margin-left: 8px; padding: 6px 10px; border: 1px solid var(--axis); border-radius: 8px; background: var(--surface); }
+.bar select { max-width: 100%; margin-left: 8px; padding: 6px 10px; border: 1px solid var(--axis); border-radius: 8px; background: var(--surface); }
 .columns { table-layout: fixed; min-width: calc(180px + var(--n) * 170px); }
 .columns col:first-child { width: 200px; }
 .columns th, .columns td { padding: 13px 24px 13px 0; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -327,7 +332,7 @@ pre { background: var(--softer); padding: 18px; border-radius: 10px; overflow: a
 
 @media (max-width: 820px) {
   main { padding: 24px 18px 140px; }
-  .tabs { gap: 24px; }
+  .tabs { gap: 24px; flex-wrap: nowrap; }
   .controls .push { margin-left: 0; }
   .top > div { padding: 10px 18px; flex-wrap: wrap; }
   .top nav { order: 3; width: 100%; overflow-x: auto; margin: 0 -12px; }

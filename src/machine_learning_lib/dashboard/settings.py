@@ -45,7 +45,7 @@ def describe(settings: dict) -> list[dict]:
     def add(group, name, value, used=True):
         rows.append({"group": group, "name": name, "value": value, "used": used})
 
-    rest = dict(settings)
+    rest = {k: v for k, v in settings.items() if k != "directions"}
     if estimator := rest.pop("estimator", None):
         add("Model", "estimator", estimator["name"])
         for name, value in _flat(estimator.get("parameters") or {}):
@@ -73,7 +73,10 @@ def describe(settings: dict) -> list[dict]:
 
 
 def directions(settings: dict) -> dict[str, str]:
-    """Return min or max for each built-in metric. A project's own metrics are unknown here."""
+    """Return min or max for each metric.
+
+    Runs sent by an older version do not say it, so there only built-in metrics are known.
+    """
     result, registry = {}, Registry()
     for item in settings.get("metrics") or []:
         try:
@@ -82,4 +85,4 @@ def directions(settings: dict) -> dict[str, str]:
         except (ValueError, KeyError, TypeError):
             continue
         result.update({name: rule["direction"] for name, rule in found.items()})
-    return result
+    return {**result, **(settings.get("directions") or {})}

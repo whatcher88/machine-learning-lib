@@ -37,24 +37,31 @@ function s(tag, props) {
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 function fmt(v) {
   if (!finite(v)) return "not saved";
-  if (v !== 0 && (Math.abs(v) >= 1e6 || Math.abs(v) < 1e-4)) return v.toExponential(2);
+  if (v !== 0 && Math.abs(v) < 1e-4) return v.toExponential(2);
+  if (Math.abs(v) >= 1e6) return large(v, 4);
   const digits = v === 0 ? 0 : Math.max(0, 3 - Math.floor(Math.log10(Math.abs(v))));
   return v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
+/* 5,730,000 is 5.73M. Above a thousand trillions only an exponent is short. */
+const large = (v, digits) => (Math.abs(v) >= 1e15 ? v.toExponential(2) : v.toLocaleString("en-US", { notation: "compact", minimumSignificantDigits: digits, maximumSignificantDigits: digits }));
 const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v));
-const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n, word) => `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word.replace(/([^aeiou])y$/, "$1ie")}s`}`;
 function when(text) {
   const date = new Date(text);
-  return isNaN(date) ? "" : date.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  if (isNaN(date)) return "";
+  const day = { day: "numeric", month: "short" }, hour = { hour: "2-digit", minute: "2-digit" };
+  return date.getFullYear() === new Date(DATA.read_at).getFullYear() ? date.toLocaleString("en-GB", { ...day, ...hour }) : date.toLocaleDateString("en-GB", { ...day, year: "numeric" });
 }
-const took = (sec) => !finite(sec) ? null : sec < 90 ? `${sec.toFixed(sec < 10 ? 1 : 0)} s` : `${(sec / 60).toFixed(1)} min`;
+const took = (sec) => !finite(sec) ? null : sec < 90 ? `${sec.toFixed(sec < 10 ? 1 : 0)} s` : sec < 5400 ? `${(sec / 60).toFixed(1)} min` : `${(sec / 3600).toFixed(1)} h`;
 const words = (name) => name.replaceAll("_", " ");
 const first = (text) => text[0].toUpperCase() + text.slice(1);
 const NAMES = {
   mae: "MAE", mse: "MSE", rmse: "RMSE", mape: "MAPE", r2: "R²", roc_auc: "ROC AUC", auc_pr: "PR AUC",
   binary_log_loss: "Log loss", macro_f1: "Macro F1", recall_at_1pct_fpr: "Recall at 1% FPR",
 };
-const metricName = (name) => NAMES[name] || first(words(name));
+/* A project can have metrics of its own, such as ndcg_at_10. Known short forms stay in capitals. */
+const SHORT = /\b(auc|bleu|f1|fpr|iou|ks|mae|map|mape|mase|mrr|mse|ndcg|pr|rmse|rmsle|roc|smape|tpr|wape)\b/g;
+const metricName = (name) => NAMES[name] || first(words(name).replace(SHORT, (part) => part.toUpperCase()));
 /* Inside a sentence, "Log loss" is lowercase and "MAE" is not. */
 const inline = (name) => metricName(name).replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase());
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -188,7 +195,7 @@ function cautions(board, runs) {
   const notes = [];
   if (board.test_rows && board.test_rows < 1000) {
     notes.push(`Scores come from ${plural(board.test_rows, "test row")}. A small gap between two runs can be chance.`);
-  } else if (!board.test_rows && board.metric) {
+  } else if (!board.test_rows && board.metric && runs.length > 1) {
     notes.push("The number of test rows is only saved by cross-validation, and this leaderboard has none yet. Treat small gaps with care.");
   }
   const kinds = new Set(runs.filter((r) => r.record.headline).map((r) => r.record.headline.aggregation));
@@ -205,12 +212,16 @@ function bestOf(board, runs, metric, split) {
   if (!values.length || !wayOf(board, metric)) return null;
   return wayOf(board, metric) === "min" ? Math.min(...values) : Math.max(...values);
 }
+/* Two computers can round the same score differently in its last digits. */
+const near = (a, b) => a === b || Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
 /* The change from one score to another, as a share of the first. */
 function change(board, metric, value, base) {
   if (!finite(value) || !finite(base)) return null;
+  if (near(value, base)) return { word: null, share: 0, delta: 0, text: "same" };
   const word = verdict(board, metric, value - base);
   const share = base === 0 ? null : Math.abs((value - base) / base);
-  return { word, share, delta: value - base, text: value === base ? "same" : share === null ? signed(value - base) : `${percent(share)} ${word || (value > base ? "higher" : "lower")}` };
+  // A share says little when one score is negative, as R² can be.
+  return { word, share, delta: value - base, text: share === null || value * base <= 0 ? signed(value - base) : `${percent(share)} ${word || (value > base ? "higher" : "lower")}` };
 }
 const percent = (share) => share < 0.0005 ? "<0.1%" : `${(share * 100).toFixed(share < 0.0995 ? 1 : 0)}%`;
 /* What a run changed, against the run it is compared with */
@@ -237,7 +248,9 @@ function pills(run, base, most = 3) {
 const others = (board) => BOARDS.filter((b) => b !== board && board.name && b.name === board.name && b.project === board.project);
 const isCurrent = (board) => Boolean(board.name) && !others(board).some((b) => b.version > board.version);
 const loose = BOARDS.filter((board) => !board.name);
-const MODELS = BOARDS.filter(isCurrent).map((board) => ({ name: board.name, kind: board.problem, boards: [board, ...others(board)] }));
+/* Two projects can use the same name for a leaderboard. */
+const shared = (board) => BOARDS.some((b) => b.name === board.name && b.project !== board.project);
+const MODELS = BOARDS.filter(isCurrent).map((board) => ({ name: shared(board) ? `${board.name}, ${board.project}` : board.name, kind: board.problem, boards: [board, ...others(board)] }));
 if (loose.length) MODELS.push({ name: "Not ranked", kind: null, boards: loose });
 const modelOf = (board) => MODELS.find((model) => model.boards.includes(board));
 const old = (board) => (board.name && !isCurrent(board) ? `rules version ${board.version}` : null);
@@ -288,7 +301,7 @@ function boardView(board) {
   const way = board.metric && wayOf(board, board.metric);
   const facts = [problemName(board), board.metric ? `ranked by ${inline(board.metric)}${way ? `, ${way === "min" ? "lower" : "higher"} is better` : ""}` : null].filter(Boolean).join(", ");
   return [
-    tabs(model, ""), h("h1", {}, board.title),
+    tabs(model, ""), h("h1", {}, model.name),
     h("p", { class: "facts-line" }, facts, others(board).length ? [`. Rules version ${board.version}. `, others(board).map((b, i) => [i ? ", " : "", h("a", { href: url(b) }, `See version ${b.version}`), ` (${plural(b.runs.length, "run")})`])] : "."),
     rankingTable(board, ranked),
     cautions(board, ranked),
@@ -297,7 +310,7 @@ function boardView(board) {
 }
 
 /* The first two sentences: the result, and usually the decision. A decimal point does not end one. */
-const opening = (text) => (text || "No conclusion was written.").split(/(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ])/).slice(0, 2).join(" ");
+const opening = (text) => (text || "No conclusion was written.").split(/(?<=[.!?])\s+(?=\p{Lu})/u).slice(0, 2).join(" ");
 
 /* A row of choices where one is on */
 function choices(label, options, current, pick) {
@@ -313,7 +326,7 @@ function metricCharts(board, ranked) {
     holder.replaceChildren(
       h("div", { class: "heading" }, h("h2", {}, "Metrics"), ranked.length > 1 ? choices("Order of the runs", [["rank", "By rank"], ["time", "Over time"]], over ? "time" : "rank", (value) => { charting = value; draw(); }) : null),
       h("div", { class: "charts" }, orderedMetrics(board, ranked).map((metric) => (over ? movement : bars)(board, ranked, metric))),
-      h("p", { class: "sub small under" }, over ? "Runs from oldest to newest. The line is the best score so far." : "The filled bar has the best score.",
+      h("p", { class: "sub small under" }, over ? "Runs from oldest to newest. The line is the best score so far." : ranked.length > 1 ? "The filled bar has the best score." : "",
         ranked.some((run) => chosenFolds(run).length > 1) ? " The thin line on a cross-validation run spans its folds." : "", !over && ranked.length > MOST ? ` The first ${MOST} runs are shown.` : ""));
   };
   draw();
@@ -322,7 +335,7 @@ function metricCharts(board, ranked) {
 const MOST = 6;
 /* Long names often differ only at the end, so the middle is cut. */
 const short = (name) => (name.length > 16 ? `${name.slice(0, 6)}…${name.slice(-9)}` : name);
-const compact = (v) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toLocaleString("en-US", { maximumSignificantDigits: 3, minimumSignificantDigits: 3 }));
+const compact = (v) => (Math.abs(v) >= 1e6 ? large(v, 3) : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toLocaleString("en-US", { maximumSignificantDigits: 3, minimumSignificantDigits: 3 }));
 const subtitle = (board, metric) => {
   const way = wayOf(board, metric);
   return `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Direction not saved"}`;
@@ -342,7 +355,7 @@ function bars(board, ranked, metric) {
     const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "group", "aria-label": `${metricName(metric)} of ${plural(runs.length, "run")}` });
     const text = (x, y, value, cls, turn) => { const t = s("text", { x, y, class: cls || "", "text-anchor": turn ? "end" : "middle" }); if (turn) t.setAttribute("transform", `rotate(-45 ${x} ${y})`); t.textContent = value; svg.append(t); };
     runs.forEach((run, i) => {
-      const v = of(run, metric), parts = folds(run, metric), wins = v === best, group = s("g", { class: wins ? "bar-best" : "bar-other" });
+      const v = of(run, metric), parts = folds(run, metric), wins = finite(best) && near(v, best), group = s("g", { class: wins ? "bar-best" : "bar-other" });
       const top = Math.min(Y(v), Y(0)), tall = Math.max(1, Math.abs(Y(v) - Y(0)));
       group.append(s("rect", { x: X(i) - size / 2, y: top, width: size, height: tall, rx: 3 }));
       let head = top;
@@ -361,6 +374,9 @@ function bars(board, ranked, metric) {
   }));
 }
 
+/* A long list starts short, so that what is below it stays close. */
+const FEW = 20, COLUMNS = 4;
+const more = (count, word, show) => h("p", { class: "all" }, h("button", { type: "button", onclick: show }, `Show all ${plural(count, word)}`));
 let sorting = "rank"; // By rank, by the time a run finished, or by a metric.
 let task = null; // Show one task only, or null for all.
 const stateOf = (run) => {
@@ -369,15 +385,16 @@ const stateOf = (run) => {
 };
 const ended = (run) => run.record.finished_at || "";
 function rankingTable(board, ranked) {
-  const metrics = orderedMetrics(board, board.runs);
+  const all = orderedMetrics(board, board.runs);
+  let metrics = all, long = false, wide = false;
   const base = RUNS.get(board.baseline_run_id), trials = chapters(board);
-  const best = new Map(metrics.map((metric) => [metric, bestOf(board, ranked, metric)]));
+  const best = new Map(all.map((metric) => [metric, bestOf(board, ranked, metric)]));
   const kinds = [...new Set(board.runs.map((run) => run.record.task))].sort();
   const holder = h("div", { class: "board" });
   const cell = (run, metric) => {
     const value = of(run, metric), top = best.get(metric);
     if (!finite(value)) return h("td", { class: "right sub" }, "–");
-    const gap = change(board, metric, value, top), wins = run.rank !== null && value === top && ranked.length > 1;
+    const gap = change(board, metric, value, top), wins = run.rank !== null && finite(top) && near(value, top) && ranked.length > 1;
     return h("td", { class: "right num metric" + (metric === board.metric ? " main" : "") + (wins ? " best" : "") }, h("b", {}, fmt(value)),
       ranked.length > 1 ? h("span", {}, wins ? "Best" : run.rank === null || !gap || gap.text === "same" ? "" : gap.text) : null);
   };
@@ -400,7 +417,7 @@ function rankingTable(board, ranked) {
       h("td", { class: "right num" }, when(ended(run)) || "–"));
   };
   const draw = () => {
-    const rest = metrics.filter((metric) => metric !== board.metric);
+    const rest = all.filter((metric) => metric !== board.metric);
     const by = sorting === "done" || rest.includes(sorting) ? sorting : ranked.length ? "rank" : "done";
     const only = kinds.includes(task) ? task : null;
     const newest = [...board.runs].sort((a, b) => (ended(a) < ended(b) ? 1 : -1));
@@ -408,6 +425,9 @@ function rankingTable(board, ranked) {
       const [x, y] = [of(a, by), of(b, by)];
       return (a.rank === null) - (b.rank === null) || (finite(x) && finite(y) ? (wayOf(board, by) === "max" ? y - x : x - y) : finite(y) - finite(x));
     })).filter((run) => !only || run.record.task === only);
+    // The first columns, and the one that the table is sorted by.
+    metrics = wide || all.length <= COLUMNS + 1 ? all : all.filter((metric, i) => i < COLUMNS || metric === by);
+    const shown = long || order.length <= FEW * 1.25 ? order : order.slice(0, FEW);
     const sorted = (key) => (by === key ? (key === "done" || wayOf(board, key) === "max" ? "descending" : "ascending") : null);
     holder.replaceChildren(
       h("div", { class: "controls" },
@@ -415,9 +435,10 @@ function rankingTable(board, ranked) {
         kinds.length > 1 ? h("span", { class: "push" }, choices("Task", [[null, "All tasks"], ...kinds.map((kind) => [kind, first(words(kind))])], only, (value) => { task = value; draw(); })) : null),
       h("div", { class: "scroll" }, h("table", { class: "ranking", style: { "--n": metrics.length } },
         h("thead", {}, h("tr", {}, h("th", { class: "pick" }, h("span", { class: "hide" }, "Select")), board.name ? h("th", { class: "place", "aria-sort": by === "rank" ? "ascending" : null }, "#") : null, h("th", {}, "Run"), h("th", {}, "Task"),
-          metrics.map((metric) => h("th", { class: "right", "aria-sort": sorted(metric) }, metricName(metric))),
+          metrics.map((metric) => h("th", { class: "right metric", "aria-sort": sorted(metric) }, metricName(metric))),
           h("th", { class: "right" }, "Experiment"), h("th", { class: "right" }, "Ran on"), h("th", { class: "right" }, "Time"), h("th", { class: "right", "aria-sort": sorted("done") }, "Completed"))),
-        h("tbody", {}, order.map(row)))),
+        h("tbody", {}, shown.map(row)))),
+      h("div", { class: "rest" }, shown.length < order.length ? more(order.length, "run", () => { long = true; draw(); }) : null, metrics.length < all.length ? more(all.length, "metric", () => { wide = true; draw(); }) : null),
       ranked.some((run, i) => i && run.rank === ranked[i - 1].rank) ? h("p", { class: "note" }, "Runs with equal scores are listed in the order they finished.") : "");
     tray(board);
   };
@@ -441,6 +462,8 @@ function trialsView(model) {
   const all = studies(model).reverse(), closed = ({ trial }) => Boolean(trial.outcome);
   const views = { all, open: all.filter((study) => !closed(study)), closed: all.filter(closed) };
   const holder = h("div", { class: "board" });
+  let long = false;
+  const list = () => (long || views[kept].length <= FEW * 1.25 ? views[kept] : views[kept].slice(0, FEW));
   const row = ({ board, trial, runs }) => {
     const href = trialUrl(board, trial), kinds = [...new Set(runs.map((run) => run.record.task))];
     const scored = runs.filter((run) => board.metric && finite(of(run, board.metric))), top = bestOf(board, scored, board.metric);
@@ -456,11 +479,18 @@ function trialsView(model) {
     h("div", { class: "controls" }, choices("Experiments", [["all", `All ${all.length}`], ["open", `Open ${views.open.length}`], ["closed", `Concluded ${views.closed.length}`]], kept, (value) => { kept = value; draw(); })),
     views[kept].length ? h("div", { class: "scroll" }, h("table", { class: "ranking trials" },
       h("thead", {}, h("tr", {}, h("th", { class: "place" }, "#"), h("th", {}, "Question"), h("th", {}, "Status"), h("th", {}, "Runs"), model.boards[0].metric ? h("th", { class: "right" }, `Best ${inline(model.boards[0].metric)}`) : null, h("th", { class: "right" }, "Started"))),
-      h("tbody", {}, views[kept].map(row)))) : h("p", { class: "sub" }, "None yet."));
+      h("tbody", {}, list().map(row)))) : h("p", { class: "sub" }, "None yet."),
+    list().length < views[kept].length ? more(views[kept].length, "experiment", () => { long = true; draw(); }) : "");
   draw();
   return [tabs(model, "experiments"), h("h1", {}, model.name), h("p", { class: "facts-line" }, "Each experiment asks one question and can have several runs. Open one to see its runs, charts and findings."), holder];
 }
 
+function log(written, entry) {
+  const holder = h("div", {});
+  const draw = (list) => holder.replaceChildren(h("div", { class: "log" }, list.map(entry)), list.length < written.length ? more(written.length, "entry", () => draw(written)) : "");
+  draw(written.length <= FEW * 1.25 ? written : written.slice(0, FEW));
+  return holder;
+}
 /* The logbook: what was learned and decided, newest first, for one model or for all */
 function logbookView(model) {
   document.title = model ? `${model.name}, logbook` : "Logbook";
@@ -476,7 +506,7 @@ function logbookView(model) {
   const silent = all.length - written.length;
   return [tabs(model, "logbook"), h("h1", {}, model ? model.name : "All models"),
     h("p", { class: "facts-line" }, "What we learned and decided, newest first.", silent ? ` ${plural(silent, "experiment")} ${silent === 1 ? "has" : "have"} nothing written yet.` : ""),
-    written.length ? h("div", { class: "log" }, written.map(entry)) : h("p", { class: "note" }, "Nothing has been written yet.")];
+    written.length ? log(written, entry) : h("p", { class: "note" }, "Nothing has been written yet.")];
 }
 /* The decision about a whole experiment. Someone writes it after reviewing the runs. */
 function conclusion(board, trial) {
@@ -547,13 +577,15 @@ function widest(board) {
   return Math.max(0.1, ...all.filter(Boolean).map((c) => c.share || 0));
 }
 function effects(board, run, base) {
-  const most = widest(board);
+  // One scale for the whole leaderboard. A change of 100% or more fills its side.
+  const own = orderedMetrics(board, [run]).map((metric) => change(board, metric, of(run, metric), of(base, metric))).filter(Boolean);
+  const most = Math.min(1, Math.max(widest(board), ...own.map((gap) => gap.share || 0)));
   return h("div", { class: "effects" },
     h("div", { class: "effect head", "aria-hidden": "true" }, h("span"), h("span"), h("span", { class: "sides" }, h("span", {}, "Worse"), h("span", {}, "Better"))),
     orderedMetrics(board, [run]).map((metric) => {
       const gap = change(board, metric, of(run, metric), of(base, metric));
       if (!gap) return null;
-      const size = `${((gap.share || 0) / most) * 50}%`;
+      const size = `${Math.min(1, (gap.share || 0) / most) * 50}%`;
       return h("div", { class: "effect" }, h("span", {}, metricName(metric)),
         h("span", { class: "num" }, h("span", { class: "sub" }, `${fmt(of(base, metric))} to `), h("b", {}, fmt(of(run, metric)))),
         h("span", { class: "beam" }, gap.word ? h("i", { class: gap.word, style: { width: size } }) : null),
@@ -919,12 +951,12 @@ function compareView(board, runs) {
         if (run !== base && finite(b)) {
           const word = verdict(board, metric, v - b);
           change = split === "test" && !comparable(run, base) ? h("small", { class: "sub" }, "different test rows")
-            : v === b ? h("small", { class: "sub" }, "the same")
+            : near(v, b) ? h("small", { class: "sub" }, "the same")
               : h("small", { class: word === "better" ? "good" : "sub" }, `${signed(v - b)}${word ? ` ${word}` : ""}`);
         }
         const values = runs.map((other) => other.record.metrics[name]).filter(finite), way = wayOf(board, metric);
         const fair = way && split === "test" && values.length > 1 && runs.every((other) => comparable(other, base));
-        const best = fair && v === (way === "min" ? Math.min(...values) : Math.max(...values));
+        const best = fair && near(v, way === "min" ? Math.min(...values) : Math.max(...values));
         return h("td", { class: "value num" + (best ? " best" : "") }, h("b", {}, fmt(v)), change);
       }));
   };
@@ -1014,7 +1046,7 @@ function runView(board, run) {
       best && r.headline ? [" ", h("a", { href: compareUrl(board, [best.id, run.id]) }, `Compare with ${best.label}, the best run`), "."] : null),
     names.length ? h("dl", { class: "marks" }, names.map((name) => {
       const v = r.metrics[`test/${name}`], ranked = board.runs.filter((x) => x.rank !== null), top = bestOf(board, ranked, name);
-      const gap = change(board, name, v, top), held = r.metrics[`validation/${name}`], wins = run.rank !== null && v === top;
+      const gap = change(board, name, v, top), held = r.metrics[`validation/${name}`], wins = run.rank !== null && finite(v) && finite(top) && near(v, top);
       return finite(v) ? h("div", { class: wins ? "best" : null }, h("dt", {}, metricName(name)), h("dd", { class: "num" }, fmt(v)),
         h("dd", { class: "sub small" }, [run.rank === null || !gap ? null : wins ? "Best on this leaderboard" : `${gap.text} than the best`, finite(held) ? `validation ${fmt(held)}` : null].filter(Boolean).map((t, i) => (i ? t : first(t))).join(", "))) : null;
     })) : null,
