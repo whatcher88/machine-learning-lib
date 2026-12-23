@@ -7,10 +7,11 @@ const RUNS = new Map();
 const picked = new Set();
 BOARDS.forEach((board) => {
   const twins = BOARDS.filter((b) => b.name === board.name && b.version === board.version);
-  board.id = [twins.length > 1 || !board.name ? board.project : null, board.name, board.version]
+  board.id = [twins.length > 1 || !board.name ? board.project : null, board.name, board.version, board.name ? null : board.problem]
     .filter((part) => part !== null).join("~");
-  board.title = board.name || `${board.project}, no leaderboard`;
-  board.runs.forEach((run) => RUNS.set(run.id, { ...run, board }));
+  board.title = board.name || board.project;
+  // The place counts 1, 2, 3. Runs with equal scores share a rank but not a place.
+  board.runs.forEach((run, i) => RUNS.set(run.id, { ...run, board, place: run.rank === null ? null : i + 1 }));
   board.runs = board.runs.map((run) => RUNS.get(run.id));
 });
 
@@ -211,7 +212,7 @@ function change(board, metric, value, base) {
   const share = base === 0 ? null : Math.abs((value - base) / base);
   return { word, share, delta: value - base, text: value === base ? "same" : share === null ? signed(value - base) : `${percent(share)} ${word || (value > base ? "higher" : "lower")}` };
 }
-const percent = (share) => share < 0.0005 ? "under 0.1%" : `${(share * 100).toFixed(share < 0.0995 ? 1 : 0)}%`;
+const percent = (share) => share < 0.0005 ? "<0.1%" : `${(share * 100).toFixed(share < 0.0995 ? 1 : 0)}%`;
 /* What a run changed, against the run it is compared with */
 function recipe(run) {
   const model = run.settings.filter((row) => row.group === "Model");
@@ -232,13 +233,19 @@ function pills(run, base, most = 3) {
     list.length > most ? h("span", { class: "chip" }, `and ${list.length - most} more`) : null) : null;
 }
 
-/* Experiments are numbered in the order they started. */
-const chapters = (board) => [...board.experiments].sort((a, b) => (a.started_at < b.started_at ? -1 : 1)).map((trial, i) => ({ ...trial, number: i + 1 }));
-/* The menu has the newest rules of each leaderboard. The others are linked from its page and from All runs. */
+/* A model is one leaderboard with every version of its rules. Runs without a leaderboard are kept together. */
 const others = (board) => BOARDS.filter((b) => b !== board && board.name && b.name === board.name && b.project === board.project);
 const isCurrent = (board) => Boolean(board.name) && !others(board).some((b) => b.version > board.version);
-const versioned = (board) => nameOf(board) + (isCurrent(board) || !board.name ? "" : `, rules version ${board.version}`);
-const nameOf = (board) => (board.name ? board.title : "No leaderboard");
+const loose = BOARDS.filter((board) => !board.name);
+const MODELS = BOARDS.filter(isCurrent).map((board) => ({ name: board.name, kind: board.problem, boards: [board, ...others(board)] }));
+if (loose.length) MODELS.push({ name: "Not ranked", kind: null, boards: loose });
+const modelOf = (board) => MODELS.find((model) => model.boards.includes(board));
+const old = (board) => (board.name && !isCurrent(board) ? `rules version ${board.version}` : null);
+/* Experiments are numbered in the order they started, across the versions of a model. */
+const byStart = (a, b) => (a.trial.started_at < b.trial.started_at ? -1 : 1);
+const studies = (model) => model.boards.flatMap((board) => board.experiments.map((trial) => ({ board, trial }))).sort(byStart)
+  .map(({ board, trial }, i) => ({ board, trial: { ...trial, number: i + 1 }, runs: trial.run_ids.map((id) => RUNS.get(id)) }));
+const chapters = (board) => studies(modelOf(board)).filter((study) => study.board === board).map((study) => study.trial);
 const chapterOf = (board, run) => chapters(board).find((trial) => trial.run_ids.includes(run.id));
 const trialUrl = (board, trial) => url(board, "experiment", String(trial.number));
 const trialLink = (board, trial, text) => h("a", { href: trialUrl(board, trial) }, text);
@@ -255,42 +262,40 @@ function against(board, run) {
   return base && base !== run ? base : null;
 }
 
-/* Leaderboard view */
+/* The three pages share one row of tabs, with a tab for each model */
+function tabs(current, view) {
+  const items = view === "logbook" ? [null, ...MODELS] : MODELS;
+  const about = (model) => {
+    if (!model) return "Together";
+    const runs = model.boards.reduce((sum, board) => sum + board.runs.length, 0);
+    return [model.kind ? first(words(model.kind)) : null, view === "" ? plural(runs, "run") : view === "logbook" ? null : plural(studies(model).length, "experiment")].filter(Boolean).join(", ") || "No leaderboard";
+  };
+  return h("nav", { class: "tabs", "aria-label": "Models" }, items.map((model) =>
+    h("a", { href: model ? url(model.boards[0], ...(view ? [view] : [])) : "#/logbook", "aria-current": model === current ? "page" : null },
+      h("b", {}, model ? model.name : "All models"), h("span", {}, about(model)))));
+}
+
+/* Leaderboard: the table first, then a chart for each metric */
 function boardView(board) {
-  document.title = board.name ? `${board.title} leaderboard` : board.title;
-  const ranked = board.runs.filter((run) => run.rank !== null), trials = chapters(board);
-  const facts = [problemName(board), board.test_rows ? plural(board.test_rows, "test row") : null,
-    board.name && board.version !== null ? `rules version ${board.version}` : null].filter(Boolean);
+  const model = modelOf(board);
+  document.title = `${board.name || model.name}, leaderboard`;
+  if (!board.name) return [
+    tabs(model, ""), h("h1", {}, "Not ranked"),
+    h("p", { class: "facts-line" }, "Runs that belong to no leaderboard, such as pilots and checks of a saved model. Each kind of model has its own table."),
+    model.boards.map((b) => h("section", { class: "model" }, h("h2", {}, [b.project, (problemName(b) || "").toLowerCase()].filter(Boolean).join(", ")), rankingTable(b, []))),
+  ];
+  const ranked = board.runs.filter((run) => run.rank !== null);
+  const way = board.metric && wayOf(board, board.metric);
+  const facts = [problemName(board), board.metric ? `ranked by ${inline(board.metric)}${way ? `, ${way === "min" ? "lower" : "higher"} is better` : ""}` : null].filter(Boolean).join(", ");
   return [
-    h("h1", {}, board.title),
-    h("p", { class: "facts-line" }, facts.join(", "), others(board).map((b) => [". ", h("a", { href: url(b) }, `See rules version ${b.version}`), ` (${plural(b.runs.length, "run")})`])),
-    ranked.length ? summary(board, ranked) : h("p", { class: "lede" }, board.name ? "No run has a ranked score yet." : "These runs are not part of a leaderboard."),
-    ranked.length ? metricCharts(board, ranked) : null,
-    h("h2", {}, board.name ? "Leaderboard" : "Runs"),
+    tabs(model, ""), h("h1", {}, board.title),
+    h("p", { class: "facts-line" }, facts, others(board).length ? [`. Rules version ${board.version}. `, others(board).map((b, i) => [i ? ", " : "", h("a", { href: url(b) }, `See version ${b.version}`), ` (${plural(b.runs.length, "run")})`])] : "."),
     rankingTable(board, ranked),
     cautions(board, ranked),
-    h("h2", {}, "Experiments"),
-    trials.length ? h("div", { class: "story" }, trials.map((trial) => chapter(board, trial))) : h("p", { class: "sub" }, "No experiment has been saved yet."),
+    ranked.length ? metricCharts(board, ranked) : null,
   ];
 }
 
-/* What the board says today, in two or three sentences */
-function summary(board, ranked) {
-  const top = ranked[0], all = orderedMetrics(board, ranked), metrics = all.filter((metric) => wayOf(board, metric));
-  const lost = metrics.filter((metric) => of(top, metric) !== bestOf(board, ranked, metric));
-  const decides = inline(board.metric);
-  const text = ranked.length === 1 ? ` is the only ranked run, with a ${decides} of ${fmt(score(top))}.`
-    : !lost.length ? ` leads ${plural(ranked.length, "ranked run")}${metrics.length < all.length ? ` on ${decides}` : metrics.length > 1 ? ` on ${metrics.length === 2 ? "both metrics" : `all ${metrics.length} metrics`}` : ""}, with a ${decides} of ${fmt(score(top))}.`
-      : ` leads on ${decides} with ${fmt(score(top))}, but not on ${lost.map(inline).join(" or ")}.`;
-  const told = chapters(board).flatMap((trial) => trial.run_ids.flatMap((id) => RUNS.get(id).findings.filter((f) => !f.superseded).map((item) => ({ item, trial })))).reverse().slice(0, 2);
-  const list = (title, rows) => (rows.length ? h("div", {}, h("h4", {}, title), rows) : null);
-  return h("div", { class: "lede" },
-    h("p", {}, h("a", { href: url(board, "run", top.id) }, top.label), text),
-    h("p", { class: "sub" }, recipe(top) + "."),
-    told.length ? h("div", { class: "learned" },
-      list("What we learned", told.map(({ item, trial }) => h("p", {}, opening(item.conclusion), " ", trialLink(board, trial, `Experiment ${trial.number}`)))),
-      list("What to try next", told.filter(({ item }) => item.next_step).map(({ item }) => h("p", {}, item.next_step)))) : null);
-}
 /* The first two sentences: the result, and usually the decision. A decimal point does not end one. */
 const opening = (text) => (text || "No conclusion was written.").split(/(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ])/).slice(0, 2).join(" ");
 
@@ -356,117 +361,122 @@ function bars(board, ranked, metric) {
   }));
 }
 
-let sorting = null; // The metric that orders the table, or null for the ranking.
+let sorting = "rank"; // By rank, by the time a run finished, or by a metric.
+let task = null; // Show one task only, or null for all.
+const stateOf = (run) => {
+  const state = run.state === "verified" ? run.record.status : run.reason;
+  return state === "completed" ? null : h("span", { class: `state ${state === "running" ? "going" : "off"}` }, first(words(state || "unknown")));
+};
+const ended = (run) => run.record.finished_at || "";
 function rankingTable(board, ranked) {
   const metrics = orderedMetrics(board, board.runs);
-  const held = metrics.filter((metric) => board.runs.some((run) => finite(of(run, metric, "validation"))));
   const base = RUNS.get(board.baseline_run_id), trials = chapters(board);
   const best = new Map(metrics.map((metric) => [metric, bestOf(board, ranked, metric)]));
-  const holder = h("div", {});
+  const kinds = [...new Set(board.runs.map((run) => run.record.task))].sort();
+  const holder = h("div", { class: "board" });
   const cell = (run, metric) => {
     const value = of(run, metric), top = best.get(metric);
     if (!finite(value)) return h("td", { class: "right sub" }, "–");
     const gap = change(board, metric, value, top), wins = run.rank !== null && value === top && ranked.length > 1;
     return h("td", { class: "right num metric" + (metric === board.metric ? " main" : "") + (wins ? " best" : "") }, h("b", {}, fmt(value)),
-      h("span", {}, wins ? "Best" : run.rank === null || !gap || gap.text === "same" ? "" : gap.text));
+      ranked.length > 1 ? h("span", {}, wins ? "Best" : run.rank === null || !gap || gap.text === "same" ? "" : gap.text) : null);
+  };
+  const about = (run) => {
+    const same_recipe = run !== base && base && !changes(run, base).length;
+    return run === base ? "Baseline" : found(board, run) || (!base ? recipe(run) : same_recipe ? `Same recipe as the baseline${isFolds(run) ? `, ${run.record.headline.fits} folds` : ""}` : pills(run, base));
   };
   const row = (run) => {
-    const trial = trials.find((t) => t.run_ids.includes(run.id));
-    const same_recipe = run !== base && base && !changes(run, base).length;
-    return h("tr", { "data-row": run.id, class: run.rank === null ? "open out" : "open", onclick: opens(url(board, "run", run.id)) },
+    const trial = trials.find((t) => t.run_ids.includes(run.id)), href = url(board, "run", run.id);
+    return h("tr", { "data-row": run.id, class: board.name && run.rank === null ? "open out" : "open", onclick: opens(href) },
       h("td", { class: "pick" }, h("input", { type: "checkbox", "aria-label": `Select ${run.label} to compare`, checked: picked.has(run.id), "data-id": run.id,
-        onchange: (e) => { e.target.checked ? picked.add(run.id) : picked.delete(run.id); tray(board); } })),
-      h("td", { class: "place num" }, run.rank === null ? h("span", { "aria-label": "Not ranked" }, "–") : String(run.rank)),
-      h("td", { class: "name" }, h("a", { href: url(board, "run", run.id) }, run.label),
-        h("div", {}, run === base ? "Baseline" : found(board, run) || (!base ? recipe(run) : same_recipe ? `Same recipe as the baseline${isFolds(run) ? `, ${run.record.headline.fits} folds` : ""}` : pills(run, base)),
-          run.rank === null ? `. ${reason(run)}` : "")),
-      h("td", {}, trial ? trialLink(board, trial, String(trial.number)) : "–"),
+        onchange: (e) => { e.target.checked ? choose(board, run.id) : picked.delete(run.id); tray(board); } })),
+      board.name ? h("td", { class: "place num" }, run.place === null ? h("span", { "aria-label": "Not ranked" }, "–") : String(run.place)) : null,
+      h("td", { class: "name" }, h("a", { href }, run.label), h("div", {}, about(run), board.name && run.rank === null ? `. ${reason(run)}` : ""), stateOf(run)),
+      h("td", {}, first(words(run.record.task))),
       metrics.map((metric) => cell(run, metric)),
-      held.map((metric, i) => h("td", { class: `right num held${i ? "" : " from"}` }, finite(of(run, metric, "validation")) ? fmt(of(run, metric, "validation")) : "–")),
-      h("td", { class: "right num" }, took(run.record.duration_seconds) || "–"));
+      h("td", { class: "right num" }, trial ? trialLink(board, trial, String(trial.number)) : "–"),
+      h("td", { class: "right" }, run.record.backend ? first(words(run.record.backend)) : "–"),
+      h("td", { class: "right num" }, took(run.record.duration_seconds) || "–"),
+      h("td", { class: "right num" }, when(ended(run)) || "–"));
   };
   const draw = () => {
-    const by = sorting && metrics.includes(sorting) ? sorting : board.metric;
-    const order = by === board.metric ? ranked : [...ranked].sort((a, b) => {
+    const rest = metrics.filter((metric) => metric !== board.metric);
+    const by = sorting === "done" || rest.includes(sorting) ? sorting : ranked.length ? "rank" : "done";
+    const only = kinds.includes(task) ? task : null;
+    const newest = [...board.runs].sort((a, b) => (ended(a) < ended(b) ? 1 : -1));
+    const order = (by === "done" ? newest : by === "rank" ? board.runs : [...board.runs].sort((a, b) => {
       const [x, y] = [of(a, by), of(b, by)];
-      return finite(x) && finite(y) ? (wayOf(board, by) === "max" ? y - x : x - y) : finite(y) - finite(x);
-    });
+      return (a.rank === null) - (b.rank === null) || (finite(x) && finite(y) ? (wayOf(board, by) === "max" ? y - x : x - y) : finite(y) - finite(x));
+    })).filter((run) => !only || run.record.task === only);
+    const sorted = (key) => (by === key ? (key === "done" || wayOf(board, key) === "max" ? "descending" : "ascending") : null);
     holder.replaceChildren(
-      metrics.length > 1 && ranked.length > 1 ? h("div", { class: "controls" }, h("span", { class: "sub small" }, "Sort by"), choices("Sort by", metrics.map((metric) => [metric, metricName(metric)]), by, (value) => { sorting = value === board.metric ? null : value; draw(); }),
-        by !== board.metric ? h("span", { class: "sub small" }, `The rank still follows ${inline(board.metric)}.`) : null) : "",
-      h("div", { class: "scroll" }, h("table", { class: "ranking", style: { "--n": metrics.length, "--v": held.length } },
-        h("thead", {},
-          held.length ? h("tr", { class: "over" }, h("td", { colspan: 4 + metrics.length }), h("th", { class: "held from", colspan: held.length, scope: "colgroup" }, "Validation"), h("td")) : null,
-          h("tr", {}, h("th", { colspan: 2 }, h("span", { class: "hide" }, "Select and rank")), h("th", {}, "Run"), h("th", {}, "Experiment"),
-            metrics.map((metric) => h("th", { class: "right", "aria-sort": by === metric ? (wayOf(board, metric) === "max" ? "descending" : "ascending") : null }, metricName(metric))),
-            held.map((metric, i) => h("th", { class: `right held${i ? "" : " from"}` }, metricName(metric))), h("th", { class: "right" }, "Time"))),
-        h("tbody", {}, order.map(row), board.runs.filter((run) => run.rank === null).map(row)))));
+      h("div", { class: "controls" },
+        ranked.length > 1 ? [h("span", { class: "sub small" }, "Sort by"), choices("Sort by", [["rank", "Rank"], ["done", "Completed"], ...rest.map((metric) => [metric, metricName(metric)])], by, (value) => { sorting = value; draw(); })] : null,
+        kinds.length > 1 ? h("span", { class: "push" }, choices("Task", [[null, "All tasks"], ...kinds.map((kind) => [kind, first(words(kind))])], only, (value) => { task = value; draw(); })) : null),
+      h("div", { class: "scroll" }, h("table", { class: "ranking", style: { "--n": metrics.length } },
+        h("thead", {}, h("tr", {}, h("th", { class: "pick" }, h("span", { class: "hide" }, "Select")), board.name ? h("th", { class: "place", "aria-sort": by === "rank" ? "ascending" : null }, "#") : null, h("th", {}, "Run"), h("th", {}, "Task"),
+          metrics.map((metric) => h("th", { class: "right", "aria-sort": sorted(metric) }, metricName(metric))),
+          h("th", { class: "right" }, "Experiment"), h("th", { class: "right" }, "Ran on"), h("th", { class: "right" }, "Time"), h("th", { class: "right", "aria-sort": sorted("done") }, "Completed"))),
+        h("tbody", {}, order.map(row)))),
+      ranked.some((run, i) => i && run.rank === ranked[i - 1].rank) ? h("p", { class: "note" }, "Runs with equal scores are listed in the order they finished.") : "");
     tray(board);
   };
   draw();
   return holder;
 }
-
-/* Every run of every task, newest first. One table per leaderboard, because each has its own metrics. */
-let task = null;
-const stateOf = (run) => {
-  const state = run.state === "verified" ? run.record.status : run.reason;
-  return h("span", { class: `state ${state === "completed" ? "done" : state === "running" ? "going" : "off"}` }, first(words(state || "unknown")));
-};
-function runsTable(board, runs) {
-  const metrics = orderedMetrics(board, runs);
-  return h("div", { class: "scroll" }, h("table", { class: "ranking every", style: { "--n": metrics.length } },
-    h("thead", {}, h("tr", {}, h("th", {}, "Run"), h("th", {}, "Task"), h("th", {}, "Status"), metrics.map((metric) => h("th", { class: "right" }, metricName(metric))), h("th", { class: "right" }, "Rank"), h("th", {}, "Ran on"), h("th", { class: "right" }, "Time"), h("th", { class: "right" }, "Started"))),
-    h("tbody", {}, runs.map((run) => {
-      const r = run.record, trial = chapterOf(board, run), href = url(board, "run", run.id);
-      return h("tr", { class: "open", onclick: opens(href) }, h("td", { class: "name" }, h("a", { href }, run.label), h("div", {}, found(board, run) || (trial ? question(trial) : ""))),
-        h("td", {}, first(words(r.task))), h("td", {}, stateOf(run)),
-        metrics.map((metric) => h("td", { class: "right num" }, finite(of(run, metric)) ? fmt(of(run, metric)) : "–")),
-        h("td", { class: "right num" }, run.rank === null ? "–" : String(run.rank)),
-        h("td", {}, r.backend ? first(words(r.backend)) : "–"), h("td", { class: "right num" }, took(r.duration_seconds) || "–"), h("td", { class: "right num" }, when(r.started_at)));
-    }))));
-}
-function runsView() {
-  document.title = "All runs";
-  const all = [...RUNS.values()].sort((a, b) => (a.record.started_at < b.record.started_at ? 1 : -1));
-  const kinds = [...new Set(all.map((run) => run.record.task))].sort();
-  const holder = h("div", {});
-  const draw = () => {
-    const shown = all.filter((run) => !task || run.record.task === task);
-    holder.replaceChildren(
-      kinds.length > 1 ? h("div", { class: "controls" }, choices("Task", [[null, `All ${all.length}`], ...kinds.map((kind) => [kind, `${first(words(kind))} ${all.filter((run) => run.record.task === kind).length}`])], task, (value) => { task = value; draw(); })) : "",
-      ...BOARDS.map((board) => [board, shown.filter((run) => run.board === board)]).filter(([, runs]) => runs.length).map(([board, runs]) =>
-        h("section", { class: "model" }, h("h2", {}, h("a", { class: "plain", href: url(board) }, versioned(board))),
-          h("p", { class: "sub" }, [problemName(board), plural(runs.length, "run"), board.metric ? `ranked by ${inline(board.metric)}` : null].filter(Boolean).join(", ")), runsTable(board, runs))));
-  };
-  if (task && !kinds.includes(task)) task = null;
-  draw();
-  return [h("h1", {}, "All runs"), h("p", { class: "facts-line" }, "Every task sent to W&B, newest first. Each model has its own table, because its metrics only make sense among its own runs."), holder];
+/* Only runs of one table can be compared. */
+function choose(board, id) {
+  [...picked].filter((key) => RUNS.get(key).board !== board).forEach((key) => {
+    picked.delete(key);
+    const box = [...document.querySelectorAll("[data-id]")].find((node) => node.dataset.id === key);
+    if (box) box.checked = false;
+  });
+  picked.add(id);
 }
 
-/* The logbook: every experiment of every model, newest first */
+/* A choice of all, open or concluded experiments, for one model */
 let kept = "all";
-function logbookView() {
-  document.title = "Logbook";
-  const all = BOARDS.flatMap((board) => chapters(board).map((trial) => ({ board, trial, runs: trial.run_ids.map((id) => RUNS.get(id)) })))
-    .sort((a, b) => (a.trial.started_at < b.trial.started_at ? 1 : -1));
-  const closed = ({ trial }) => Boolean(trial.outcome);
-  const views = { all: all, open: all.filter((e) => !closed(e)), closed: all.filter(closed) };
-  const holder = h("div", {});
-  const entry = ({ board, trial, runs }) => {
-    const kinds = [...new Set(runs.map((run) => run.record.task))].map((kind) => `${runs.filter((run) => run.record.task === kind).length} ${words(kind)}`);
-    const notes = runs.flatMap((run) => run.findings.filter((item) => !item.superseded).map((item) => ({ run, item })));
-    return h("article", { class: "entry" },
-      h("div", { class: "side" }, h("p", {}, when(trial.started_at)), h("p", {}, h("a", { href: url(board) }, versioned(board))), h("p", {}, kinds.join(", "))),
-      h("div", {}, h("h3", {}, trialLink(board, trial, question(trial))), conclusion(board, trial),
-        notes.length ? h("div", { class: "notes" }, h("h4", {}, notes.length > 1 ? "Findings" : "Finding"), notes.map(({ run, item }) =>
-          h("p", {}, opening(item.conclusion), " ", h("a", { class: "small", href: url(board, "run", run.id) }, run.label)))) : null));
+function trialsView(model) {
+  document.title = `${model.name}, experiments`;
+  const all = studies(model).reverse(), closed = ({ trial }) => Boolean(trial.outcome);
+  const views = { all, open: all.filter((study) => !closed(study)), closed: all.filter(closed) };
+  const holder = h("div", { class: "board" });
+  const row = ({ board, trial, runs }) => {
+    const href = trialUrl(board, trial), kinds = [...new Set(runs.map((run) => run.record.task))];
+    const scored = runs.filter((run) => board.metric && finite(of(run, board.metric))), top = bestOf(board, scored, board.metric);
+    return h("tr", { class: "open", onclick: opens(href) },
+      h("td", { class: "place num" }, String(trial.number)),
+      h("td", { class: "name" }, h("a", { href }, question(trial)), h("div", {}, trial.outcome ? opening(trial.outcome.conclusion) : "No conclusion yet"), old(board) || !board.name ? h("div", {}, first(old(board) || `project ${board.project}`)) : null),
+      h("td", {}, h("span", { class: `state ${!trial.outcome ? "going" : trial.outcome.status === "abandoned" ? "off" : "done"}` }, !trial.outcome ? "Open" : trial.outcome.status === "abandoned" ? "Stopped" : "Concluded")),
+      h("td", {}, plural(runs.length, "run"), h("div", { class: "sub small" }, kinds.map(words).join(", "))),
+      model.boards[0].metric ? h("td", { class: "right num" }, finite(top) ? fmt(top) : "–") : null,
+      h("td", { class: "right num" }, when(trial.started_at)));
   };
   const draw = () => holder.replaceChildren(
     h("div", { class: "controls" }, choices("Experiments", [["all", `All ${all.length}`], ["open", `Open ${views.open.length}`], ["closed", `Concluded ${views.closed.length}`]], kept, (value) => { kept = value; draw(); })),
-    views[kept].length ? h("div", { class: "log" }, views[kept].map(entry)) : h("p", { class: "sub" }, "None yet."));
+    views[kept].length ? h("div", { class: "scroll" }, h("table", { class: "ranking trials" },
+      h("thead", {}, h("tr", {}, h("th", { class: "place" }, "#"), h("th", {}, "Question"), h("th", {}, "Status"), h("th", {}, "Runs"), model.boards[0].metric ? h("th", { class: "right" }, `Best ${inline(model.boards[0].metric)}`) : null, h("th", { class: "right" }, "Started"))),
+      h("tbody", {}, views[kept].map(row)))) : h("p", { class: "sub" }, "None yet."));
   draw();
-  return [h("h1", {}, "Logbook"), h("p", { class: "facts-line" }, "Every question we asked, what ran, what we found and what we decided."), holder];
+  return [tabs(model, "experiments"), h("h1", {}, model.name), h("p", { class: "facts-line" }, "Each experiment asks one question and can have several runs. Open one to see its runs, charts and findings."), holder];
+}
+
+/* The logbook: what was learned and decided, newest first, for one model or for all */
+function logbookView(model) {
+  document.title = model ? `${model.name}, logbook` : "Logbook";
+  const all = (model ? [model] : MODELS).flatMap(studies).map((study) => ({ ...study,
+    notes: study.runs.flatMap((run) => run.findings.filter((item) => !item.superseded).map((item) => ({ run, item }))),
+    date: (study.trial.outcome && study.trial.outcome.finished_at) || study.runs.map(ended).sort().pop() || study.trial.started_at }));
+  const written = all.filter(({ trial, notes }) => trial.outcome || notes.length).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const entry = ({ board, trial, notes, date }) => h("article", { class: "entry" },
+    h("div", { class: "side" }, h("p", {}, when(date)), model && !old(board) ? null : h("p", {}, [model ? null : modelOf(board).name, old(board)].filter(Boolean).join(", ")), h("p", {}, trialLink(board, trial, `Experiment ${trial.number}`))),
+    h("div", {}, h("h3", {}, trialLink(board, trial, question(trial))), conclusion(board, trial),
+      notes.length ? h("div", { class: "notes" }, h("h4", {}, notes.length > 1 ? "Findings" : "Finding"), notes.map(({ run, item }) =>
+        h("p", {}, opening(item.conclusion), " ", h("a", { class: "small", href: url(board, "run", run.id) }, run.label)))) : null));
+  const silent = all.length - written.length;
+  return [tabs(model, "logbook"), h("h1", {}, model ? model.name : "All models"),
+    h("p", { class: "facts-line" }, "What we learned and decided, newest first.", silent ? ` ${plural(silent, "experiment")} ${silent === 1 ? "has" : "have"} nothing written yet.` : ""),
+    written.length ? h("div", { class: "log" }, written.map(entry)) : h("p", { class: "note" }, "Nothing has been written yet.")];
 }
 /* The decision about a whole experiment. Someone writes it after reviewing the runs. */
 function conclusion(board, trial) {
@@ -556,7 +566,7 @@ function spread(board, run, base) {
     return h("div", { class: "row wide plain" }, h("span", {}, metricName(metric)), h("div", {}, strip(run, metric, scale, base ? of(base, metric) : null), axisTicks(scale)));
   }));
 }
-function chapter(board, trial, alone) {
+function chapter(board, trial) {
   const runs = trial.run_ids.map((id) => RUNS.get(id));
   const extra = trial.hypotheses.slice(1);
   const id = trial.label || (/^exp-[0-9a-f]{32}$/.test(trial.id || "") ? null : trial.id);
@@ -576,8 +586,8 @@ function chapter(board, trial, alone) {
         : fair ? ((answer(board, run, base) || {}).tone === "even" ? null : effects(board, run, base)) : h("p", { class: "sub" }, run.state === "verified" ? `Scored on different test rows than ${base.label}, so the two cannot be compared.` : reason(run) + "."));
   });
   const facts = [`Experiment ${trial.number}`, when(trial.started_at), plural(runs.length, "run"), id].filter(Boolean).join(", ");
-  return h("section", { class: "chapter" + (alone ? " alone" : "") },
-    h("header", {}, alone ? [h("h1", {}, question(trial)), h("p", { class: "facts-line" }, facts)] : [h("p", { class: "sub small" }, facts), h("h3", {}, trialLink(board, trial, question(trial)))],
+  return h("section", { class: "chapter" },
+    h("header", {}, h("h1", {}, question(trial)), h("p", { class: "facts-line" }, facts),
       extra.map((text) => h("p", { class: "also" }, text)), conclusion(board, trial)),
     h("div", { class: "result" },
       h("div", {}, tried, runs.length > 1 ? h("p", { class: "more" }, h("a", { class: "button", href: compareUrl(board, runs.slice(0, LIMIT).map((run) => run.id)) }, `Compare these ${runs.length > LIMIT ? `first ${LIMIT} ` : ""}runs`)) : null),
@@ -896,7 +906,7 @@ function compareView(board, runs) {
     h("colgroup", {}, h("col"), runs.map(() => h("col"))), body));
   const head = (actions) => h("thead", {}, h("tr", { class: "head" }, h("th", {}), runs.map((run, i) => h("th", { scope: "col", style: { "--c": colors[i] } },
     h("a", { href: url(board, "run", run.id) }, run.label),
-    actions ? h("span", {}, run.rank !== null ? `Rank ${run.rank}. ${fitted(run)}` : `Not ranked. ${fitted(run)}`) : null,
+    actions ? h("span", {}, run.rank !== null ? `Number ${run.place}. ${fitted(run)}` : `Not ranked. ${fitted(run)}`) : null,
     actions ? [i ? h("button", { type: "button", class: "link", onclick: () => { location.hash = compareUrl(board, [run.id, ...ids.filter((id) => id !== run.id)]); } }, "Use as base") : h("span", {}, "The base for the comparison"),
       runs.length > 2 ? h("button", { type: "button", class: "link", onclick: () => { location.hash = compareUrl(board, ids.filter((id) => id !== run.id)); } }, "Remove") : null] : null))));
   const metricRow = (name) => {
@@ -925,7 +935,7 @@ function compareView(board, runs) {
   const questions = new Set(runs.map((run) => run.record.hypothesis));
   const excluded = runs.filter((run) => run.rank === null);
   return [
-    h("a", { class: "back", href: url(board) }, board.title),
+    h("nav", { class: "path", "aria-label": "Where this comparison belongs" }, h("a", { href: url(board) }, "Leaderboard"), h("a", { href: url(board) }, modelOf(board).name), h("span", {}, "Compare")),
     h("h1", {}, `Compare ${plural(runs.length, "run")}`),
     h("div", { class: "duels" }, runs.slice(1).map((run, i) => {
       const fair = comparable(run, base), alike = Boolean(isFolds(run)) === Boolean(isFolds(base));
@@ -937,7 +947,7 @@ function compareView(board, runs) {
     cautions(board, runs),
     excluded.map((run) => h("p", { class: "note" }, `${run.label} is not ranked. ${reason(run)}.`)),
     others.length && runs.length < LIMIT ? h("div", { class: "bar" }, h("label", {}, "Add a run ", h("select", { onchange: (e) => { if (e.target.value) location.hash = compareUrl(board, [...ids, e.target.value]); } },
-      h("option", { value: "" }, "Choose"), others.map((run) => h("option", { value: run.id }, `${run.label}${run.rank ? `, rank ${run.rank}` : ", not ranked"}`))))) : null,
+      h("option", { value: "" }, "Choose"), others.map((run) => h("option", { value: run.id }, `${run.label}${run.place ? `, number ${run.place}` : ", not ranked"}`))))) : null,
     h("h2", {}, "Scores"),
     columns(head(true), h("tbody", {}, h("tr", { class: "group" }, h("th", { colspan: runs.length + 1 }, "On the test rows")), splitRows("test").map(metricRow),
       validation.length ? [h("tr", { class: "group" }, h("th", { colspan: runs.length + 1 }, "On the validation rows")), validation.map(metricRow)] : null)),
@@ -987,7 +997,7 @@ function settingsSection(runs, columns, head) {
 /* Run view */
 function runView(board, run) {
   document.title = `${run.label}, ${board.title}`;
-  const r = run.record, best = board.runs.find((other) => other.rank === 1 && other !== run);
+  const r = run.record, best = run.place === 1 ? null : board.runs.find((other) => other.place === 1);
   const metrics = Object.keys(r.metrics), splits = ["test", "validation"].filter((x) => metrics.some((k) => k.startsWith(x + "/")));
   const names = [...new Set(metrics.map((k) => k.split("/").slice(1).join("/")))].sort((a, b) => (b === board.metric) - (a === board.metric) || a.localeCompare(b));
   const facts = [
@@ -998,9 +1008,9 @@ function runView(board, run) {
   const source = RUNS.get(r.source_run_id);
   let group = null;
   return [
-    h("nav", { class: "path", "aria-label": "Where this run belongs" }, h("a", { href: url(board) }, nameOf(board)), trial ? h("a", { href: trialUrl(board, trial) }, `Experiment ${trial.number}`) : null, h("span", {}, run.label)),
+    h("nav", { class: "path", "aria-label": "Where this run belongs" }, h("a", { href: url(board) }, "Leaderboard"), h("a", { href: url(board) }, modelOf(board).name), h("span", {}, run.label)),
     h("h1", {}, run.label),
-    h("p", { class: "sub" }, run.rank !== null ? `Rank ${run.rank} of ${board.runs.filter((x) => x.rank !== null).length} on ${board.title}. ${fitted(run)}.` : `Not ranked. ${reason(run)}.`,
+    h("p", { class: "sub" }, run.rank !== null ? `Number ${run.place} of ${board.runs.filter((x) => x.rank !== null).length} on ${board.title}. ${fitted(run)}.` : `Not ranked. ${reason(run)}.`,
       best && r.headline ? [" ", h("a", { href: compareUrl(board, [best.id, run.id]) }, `Compare with ${best.label}, the best run`), "."] : null),
     names.length ? h("dl", { class: "marks" }, names.map((name) => {
       const v = r.metrics[`test/${name}`], ranked = board.runs.filter((x) => x.rank !== null), top = bestOf(board, ranked, name);
@@ -1040,7 +1050,7 @@ function runView(board, run) {
 /* One experiment on its own page */
 function trialView(board, trial) {
   document.title = `${question(trial)} ${board.title}`;
-  return [h("nav", { class: "path", "aria-label": "Where this experiment belongs" }, h("a", { href: url(board) }, nameOf(board)), h("span", {}, `Experiment ${trial.number}`)), chapter(board, trial, true)];
+  return [h("nav", { class: "path", "aria-label": "Where this experiment belongs" }, h("a", { href: url(board, "experiments") }, "Experiments"), h("a", { href: url(board, "experiments") }, modelOf(board).name), h("span", {}, `Experiment ${trial.number}`)), chapter(board, trial)];
 }
 
 /* Light, dark or as the system. The choice is kept in this browser. */
@@ -1052,30 +1062,31 @@ function setTheme(value) {
 setTheme(saved());
 const isDark = () => (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
 
-/* Address: #/logbook, #/runs, #board, #board/experiment/N, #board/run/ID or #board/compare/ID,ID */
-function header(current) {
+/* Address: #board, #board/experiments, #board/logbook, #/logbook, #board/experiment/N, #board/run/ID or #board/compare/ID,ID */
+const PAGES = [["", "Leaderboard"], ["experiments", "Experiments"], ["logbook", "Logbook"]];
+/* Moving between pages keeps the model. */
+function header(current, board) {
   const switcher = h("div", {});
   const draw = () => switcher.replaceChildren(choices("Theme", [["light", "Light"], ["dark", "Dark"]], isDark() ? "dark" : "light", (value) => { setTheme(value); draw(); }));
   draw();
   document.querySelector(".top").replaceChildren(h("div", {},
     h("span", { class: "source" }, DATA.source.split("/").pop()),
-    h("nav", { "aria-label": "Pages" }, (BOARDS.some(isCurrent) ? BOARDS.filter(isCurrent) : BOARDS).map((board) =>
-      h("a", { href: url(board), "aria-current": current && (board === current || others(board).includes(current)) ? "page" : null }, nameOf(board))), BOARDS.length ? [["logbook", "Logbook"], ["runs", "All runs"]].map(([key, name], i) => h("a", { class: i ? null : "apart", href: `#/${key}`, "aria-current": current === key ? "page" : null }, name)) : null),
+    h("nav", { "aria-label": "Pages" }, board ? PAGES.map(([key, name]) => h("a", { href: url(modelOf(board).boards[0], ...(key ? [key] : [])), "aria-current": current === key ? "page" : null }, name)) : null),
     h("span", { class: "read" }, `Updated ${when(DATA.read_at)}`), switcher));
 }
 function route() {
   const [id, view, arg] = location.hash.slice(1).split("/").map(decodeURIComponent);
-  const board = BOARDS.find((b) => b.id === id) || BOARDS[0];
+  const board = BOARDS.find((b) => b.id === id) || (MODELS[0] && MODELS[0].boards[0]);
   const main = document.querySelector("main");
   hideTip();
-  if (id === "" && ["runs", "logbook"].includes(view) && board) {
-    header(view);
-    main.replaceChildren(...(view === "runs" ? runsView() : logbookView()));
+  if (id === "" && view === "logbook" && board) {
+    header("logbook", board);
+    main.replaceChildren(...logbookView(null).flat(3).filter(Boolean));
     tray(null);
     return;
   }
   if (!board) {
-    header(null);
+    header(null, null);
     tray(null);
     main.replaceChildren(h("h1", {}, "No runs yet"), h("p", { class: "sub" }, `${DATA.source} has no runs from this library. Train a model with tracking on, then build this page again.`));
     return;
@@ -1085,10 +1096,11 @@ function route() {
   const single = view === "run" ? own(arg) : null;
   [...picked].filter((key) => !own(key)).forEach((key) => picked.delete(key));
   const trial = view === "experiment" ? chapters(board).find((t) => String(t.number) === arg) : null;
-  const nodes = trial ? trialView(board, trial) : single ? runView(board, single) : chosen.length > 1 ? compareView(board, chosen) : boardView(board);
-  header(board);
+  const model = modelOf(board), page = view === "experiments" ? trialsView(model) : view === "logbook" ? logbookView(model) : null;
+  const nodes = page || (trial ? trialView(board, trial) : single ? runView(board, single) : chosen.length > 1 ? compareView(board, chosen) : boardView(board));
+  header(page ? view : trial ? "experiments" : "", board);
   main.replaceChildren(...nodes.flat(3).filter(Boolean));
-  tray(trial || single || chosen.length > 1 ? null : board);
+  tray(page || trial || single || chosen.length > 1 ? null : board);
 }
 addEventListener("hashchange", () => { route(); scrollTo(0, 0); document.querySelector("main").focus({ preventScroll: true }); });
 route();

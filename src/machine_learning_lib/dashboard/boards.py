@@ -97,7 +97,7 @@ def _experiments(runs, outcomes):
 
 
 def _board(identity, runs, reference, outcomes):
-    project, name, version = identity
+    project, name, version, _ = identity
     runs = sorted(runs, key=lambda run: (run["record"]["started_at"], run["record"]["run_id"]))
     ways = {}
     for run in runs:
@@ -121,7 +121,10 @@ def _board(identity, runs, reference, outcomes):
                 "findings": run["findings"],
             }
         )
-    rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, r["id"]))
+    # Of two equal scores, the run that finished first goes first.
+    rows.sort(
+        key=lambda r: (r["rank"] is None, r["rank"] or 0, r["record"].get("finished_at") or "", r["id"])
+    )
     headline = eligible[0]["record"]["headline"] if eligible else None
     if headline:
         ways[headline["metric"]] = headline["direction"]
@@ -171,7 +174,9 @@ def arrange(rows: list[dict], *, references: dict[str, str] | None = None) -> li
         record = run["record"]
         name = record.get("leaderboard")
         version = record.get("leaderboard_version") if name else None
-        groups[record["project_name"], name, version].append(run)
+        # A leaderboard has one kind of model. Runs without one are kept apart by kind.
+        kind = None if name else run["settings"].get("problem")
+        groups[record["project_name"], name, version, kind].append(run)
     # Newest version of each leaderboard first. Runs without a leaderboard go last.
-    order = sorted(groups, key=lambda k: (k[1] is None, k[1] or "", k[0], -(k[2] or 0)))
+    order = sorted(groups, key=lambda k: (k[1] is None, k[1] or "", k[0], -(k[2] or 0), k[3] or ""))
     return [_board(key, groups[key], (references or {}).get(key[1]), outcomes) for key in order]

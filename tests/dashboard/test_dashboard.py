@@ -310,3 +310,39 @@ def test_every_task_sends_what_it_found(example_project, tmp_path, monkeypatch, 
     assert "features" in runs["feature_selection"]["results"]["selection"][0]
     outcomes = [e["outcome"] for board in arrange(rows) for e in board["experiments"]]
     assert {o["conclusion"] for o in outcomes} == {"Keep the default."}
+
+
+def test_equal_scores_go_in_the_order_they_finished(client, add):
+    """They share a rank, and the page numbers them in this order."""
+    for key in ("z-first", "a-second"):
+        add(key, 0.5)
+    add("best", 0.4)
+    (board,) = arrange(read_runs(client, "team/shop")[0])
+    assert [run["id"] for run in board["runs"]] == ["best", "z-first", "a-second"]
+    assert [run["rank"] for run in board["runs"]] == [1, 2, 2]
+
+
+def test_runs_without_a_leaderboard_are_kept_apart_by_kind_of_model():
+    """Pilots of several models can share one project. Their metrics do not mix."""
+    from machine_learning_lib.dashboard.boards import arrange as group
+
+    def run(key, problem):
+        record = {
+            **dict.fromkeys(("headline", "leaderboard", "experiment_id", "hypothesis")),
+            "run_id": key,
+            "project_name": "shop",
+            "template": key,
+            "task": "train",
+            "status": "completed",
+            "started_at": "2026-01-01",
+            "finished_at": "2026-01-01",
+            "metrics": {},
+        }
+        extra = {"curves": [], "importance": None, "folds": [], "results": {}, "missing": []}
+        return {"state": "verified", "record": record, "settings": {"problem": problem}, **extra}
+
+    boards = group([run("a", "regression"), run("b", "binary"), run("c", "regression")])
+    assert [(b["problem"], [r["id"] for r in b["runs"]]) for b in boards] == [
+        ("binary", ["b"]),
+        ("regression", ["a", "c"]),
+    ]

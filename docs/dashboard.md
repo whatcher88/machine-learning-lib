@@ -86,12 +86,20 @@ By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.ht
 
 ## What each page shows
 
-- **A leaderboard, one per model:** the leading run, the latest findings, a chart per test metric, the ranking table and the experiments. If its rules changed, the older version has its own page, because its scores are not comparable.
-- **Logbook:** every experiment of every model, newest first: the question, what ran, the conclusion, the findings and what to try next. Filter it by open or concluded.
-- **All runs:** every run of every task, with one table per model. A binary model and a regression model have different metrics, so they never share a table.
-- **An experiment:** its conclusion, findings and the result of each of its runs.
-- **A run:** click any row to open it. It shows the scores, the chart of what the task found, its experiment, findings, folds, training curves, feature importance and settings.
-- **Compare:** select two to six runs of one leaderboard to see what changed in their scores and settings.
+The top menu has three pages. Each one has a tab per model, such as `sale` (binary) or `units` (regression), and changing page keeps the model.
+
+- **Leaderboard:** the ranking table first, then a chart per metric. The table has every run of that model and every task. Sort it by rank, by when each run completed or by another metric, and filter it by task. If the rules changed, a link opens the older version, because its scores are not comparable.
+- **Experiments:** one row per question, with its status, runs and best score. Filter it by open or concluded. Open one to see the chart and scores of each run, its findings and its conclusion.
+- **Logbook:** what was learned and decided, newest first, for one model or for all of them. An experiment appears here once it has a finding or a conclusion.
+
+Runs with equal scores share a rank in `ml leaderboard`. The page lists them as 1, 2, 3, with the one that finished first on top.
+
+The **Not ranked** tab has the runs that belong to no leaderboard, such as pilots and checks of a saved model. A binary model and a regression model have different metrics, so they never share a table.
+
+Two more pages open from those:
+
+- **A run:** click any row. It shows the scores, the chart of what the task found, its experiment, findings, folds, training curves, feature importance and settings.
+- **Compare:** select two to six runs of one table to see what changed in their scores and settings.
 
 A finished run can take about a minute to appear complete in W&B. Until then it shows as running. Runs that were never sent to W&B are not in the page. The number of test rows is known once a leaderboard has a cross-validation run.
 
