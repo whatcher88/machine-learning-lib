@@ -37,8 +37,9 @@ def image_receipt(project, profile) -> ImageReceipt:
     image = project.marker.images.get(profile.image)
     if image is None or not image.receipt:
         raise ValueError(f"Expected an image receipt for {profile.image!r}")
-    path = (project.root / image.receipt).resolve()
-    if not path.is_relative_to(project.root) or not path.is_file():
+    root = project.settings_root
+    path = (root / image.receipt).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
         raise ValueError("Expected an image receipt inside the project")
     receipt = ImageReceipt.model_validate_json(path.read_bytes())
     registry, target = receipt.image_uri.split("/", 1)

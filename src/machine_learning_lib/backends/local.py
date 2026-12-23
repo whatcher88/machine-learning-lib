@@ -148,12 +148,18 @@ def dispatch(
             (work / "source.tar.gz").write_bytes(source.data)
         if frame is not None:
             frame.to_parquet(work / "input.parquet", index=True)
+        root = project.root
+        if replay is not None:
+            # The library that trained the model reads these settings. It may be an older one.
+            root = work / "project"
+            root.mkdir()
+            (root / "mlproject.yaml").write_text(project.settings())
         if request_id is None:
             request_id = str(uuid4()) if action == "run" else "preview"
         inputs = {
             "action": action,
             "kind": kind,
-            "project": str(project.root),
+            "project": str(root),
             "model": model,
             "task": task,
             "profile": profile,

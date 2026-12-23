@@ -156,6 +156,7 @@ ml run mae --project second
 ml run rmse --project second
 ```
 
+- Models that use the same settings can [share one `mlproject.yaml`](docs/design.md#several-models-with-the-same-settings) in the folder above them.
 - `ml task prepare` saves the rows once under an ID made from their content, with the parameters, a copy of `dataset.py` and the date. They go to `datasets/` in the `s3_prefix` of the project's SageMaker profile, wherever the command runs.
 - A project without a SageMaker profile keeps the rows in its `dataset.duckdb`. The source is then `{parameters: {database: dataset.duckdb, relation: DATASET_ID}}`.
 - The key, label and partitions come from the saved columns. A config can still choose its own rows, such as `train: "(partition == 'train' and store == '2') or partition == 'validation'"`.
@@ -172,7 +173,7 @@ ml task prepare --project second --profile sagemaker --uri s3://my-bucket/rows \
   --first-model s3://my-models/units/projects/first/runs/RUN_ID/model.tar.gz
 ```
 
-- The job uses the profile's instance, image and time limit. It gets `dataset.py`, `mlproject.yaml` and the parameters, and cannot see other local files.
+- The job uses the profile's instance, image and time limit. It gets `dataset.py`, the project settings and the parameters, and cannot see other local files.
 - Give earlier models by their S3 address. `ml.load()` compares the model with the record that its SageMaker run saved next to it, and accepts only the bucket in the project's own `s3_prefix`.
 - Train the earlier models with the same image. A model needs the library build that trained it, and an image holds one build.
 

@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from test_workflow import Services
 
 from machine_learning_lib.backends.cloud import container
@@ -131,6 +132,24 @@ def test_job_saves_the_same_dataset_as_this_computer(services, run, client):
     assert len(saved) == 3
     records = [json.loads(client._object("example-ml", key, None)[1]) for key in saved]
     assert all(record["script"] == SCRIPT for record in records)
+
+
+def test_a_model_with_shared_settings_uses_its_own_s3_folder(services, run, root, client):
+    """The job gets settings that the library in an earlier image can read."""
+    (root / "mlproject.yaml").unlink()
+    shared = yaml.safe_load(MARKER)
+    del shared["project_name"]
+    shared["profiles"]["cloud"]["s3_prefix"] = "s3://example-ml"
+    shared["models"] = {"units": {"project_name": "shop-units", "s3_folder": "units"}}
+    (root.parent / "mlproject.yaml").write_text(yaml.safe_dump(shared))
+    (root / "image.json").rename(root.parent / "image.json")
+    result = run("--profile", "cloud")
+    assert result["source"]["uri"].startswith("s3://example-ml/units/datasets/dataset_")
+    assert run() == result
+    (key,) = {key for _, key in client.versions if key.endswith("request.json")}
+    assert key.startswith("units/projects/shop-units/prepare/")
+    sent = yaml.safe_load(json.loads(client._object("example-ml", key, None)[1])["marker"])
+    assert "models" not in sent and sent["project_name"] == "shop-units"
 
 
 def test_failure_shows_the_error_of_the_script(services, run, client):

@@ -42,7 +42,7 @@ def _parser(prepare):
     parser = argparse.ArgumentParser(
         prog="ml task prepare", description=about, allow_abbrev=False
     )
-    parser.add_argument("--project", help="Folder with mlproject.yaml and dataset.py")
+    parser.add_argument("--project", help="Folder with dataset.py")
     parser.add_argument("--profile", help="Where to run. A SageMaker profile starts a billable job")
     for parameter in inspect.signature(prepare, eval_str=True).parameters.values():
         kind = _type(parameter)

@@ -47,7 +47,7 @@ def prepare_remote(project, name: str, script: str, parameters: Mapping) -> dict
         schema_version=1,
         project_name=project.marker.project_name,
         image_uri=image.image_uri,
-        marker=(project.root / "mlproject.yaml").read_text(encoding="utf-8"),
+        marker=project.settings(),
         script=script,
         parameters=dict(parameters),
     )
