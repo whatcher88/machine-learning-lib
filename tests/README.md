@@ -65,10 +65,10 @@ Run `python -I -W error -m pytest -q tests/api/test_native.py tests/api/test_nat
 
 ## Experiments, ranking and tracking
 
-The [end-to-end tests](api/test_experiments.py) use the installed CLI and isolated workers. The [W&B checks](tracking/test_wandb.py) use a fake SDK. They need no credentials and make no provider requests. Install the [Optuna pins](../requirements/py311-optuna.lock) to include tuning. Run these checks from the directory that holds the copied tests.
+The [end-to-end tests](api/test_experiments.py) use the installed CLI and isolated workers. The [W&B checks](tracking/test_wandb.py) use a fake SDK. The [dashboard checks](dashboard/test_dashboard.py) build the HTML page from runs that the real tracker sent to a fake W&B. They need no credentials and make no provider requests. Install the [Optuna pins](../requirements/py311-optuna.lock) to include tuning. Run these checks from the directory that holds the copied tests.
 
 ```sh
-python -I -W error -m pytest -q tests/api/test_experiments.py tests/experiments tests/ranking tests/tracking tests/store
+python -I -W error -m pytest -q tests/api/test_experiments.py tests/experiments tests/ranking tests/tracking tests/dashboard tests/store
 ```
 
 ## Optional CPU models

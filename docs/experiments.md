@@ -317,6 +317,32 @@ A result commits locally before publication. Required tracking reports an error 
 
 Use `ml leaderboard units --source wandb --json` to verify provider copies against local evidence. Use `ml sync --run-id RUN_ID --json` to reconcile provider records already known locally. To import from a [trusted cloud profile](cloud.md), run `ml sync --profile remote --run-id RUN_ID --json` or discover runs with `ml sync --profile remote --template example.baseline --task train --json`.
 
+### See the runs in one page
+
+W&B stores the runs. This command reads them back and builds a leaderboard page that opens in the browser.
+
+```sh
+ml dashboard --open
+ml dashboard --wandb your-team/your-project --output board.html  # Without an mlproject.yaml.
+```
+
+By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.html` next to the results database. Models that share that file also share the page, with one tab per leaderboard. Reading W&B needs the `wandb` extra and its usual credentials. The command changes nothing in W&B or in the local results.
+
+The page has four views:
+
+- **Leaderboard:** the leading run, the latest findings and what to try next. Each test metric has its own chart, by rank or over time. The table below has every metric, validation scores, what changed and the time. Sort it by any metric; the rank keeps following the leaderboard's own metric. Each experiment then has its question, its effect on every metric and its findings.
+- **All runs:** every task in the W&B project, on every leaderboard, newest first. Filter it by task.
+- **Compare:** select two to six runs of one leaderboard. It shows the change in each metric, the settings that differ, findings, folds, curves and feature importance.
+- **Run:** everything W&B holds for that run.
+
+Switch between light and dark at the top. The page starts with your system's setting.
+
+The page shows the metrics in the config's `evaluation` list. Add more there to see them in later runs.
+
+The page is a single file that works offline and holds no credentials. It is a snapshot, so run the command again to refresh it. It includes column names and findings, so treat it as project data and keep it out of Git.
+
+The order follows the same rules as `ml leaderboard`. Each run's record says whether the library accepted it, and only accepted, unchanged records get a rank. The other runs are listed with the reason. A run that W&B does not show completely yet appears as running. The number of test rows comes from the folds table, so it is only known once a leaderboard has a cross-validation run. Runs that were never sent to W&B are not in the page.
+
 ## Agent workflows
 
 Codex and Claude Code share the [same skill files](../skills/) through project-local links in `.agents/skills/` and `.claude/skills/`. For a new experiment, start with `ml-orient` and `ml-experiment`. For a question about past work, start with `ml-results` and use `ml-sync` when the requested records need refreshing. Use `ml-compare` and `ml-findings` for evidence, then `ml-report` to record an attributed conclusion.

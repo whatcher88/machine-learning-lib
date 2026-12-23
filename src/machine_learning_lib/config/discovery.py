@@ -1,11 +1,12 @@
 """Locate the project marker and open its component registry."""
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..registry import Registry
 from ..types import ResolvedRequest
-from ._schema import Marker, Models
+from ._schema import Marker, Models, Results, Tracking
 from ._yaml import ConfigError, Document, read_yaml
 from .project import Project
 
@@ -77,6 +78,35 @@ def open_project(project: str | Path | None = None) -> Project:
         config = Document(marker, data).validate(Marker)
     package = config.components.package if config.components else None
     return Project(root, config, Registry(package), marker.parent)
+
+
+@dataclass(frozen=True)
+class Tracked:
+    """The W&B project of a settings file, which several models can share."""
+
+    entity: str | None
+    name: str
+    folder: Path  # Holds the local results and stays out of Git.
+    references: dict[str, str]  # The reference config of each leaderboard.
+
+
+def tracked_project(project: str | Path | None = None) -> Tracked:
+    """Read the tracking section without choosing one of the models that share it."""
+    marker = find_marker(discover_project(project))
+    data, _ = read_yaml(marker)
+    if not data.get("tracking"):
+        raise ConfigError(f"{marker}: add a tracking section or name a W&B project")
+    document = Document(marker, data)
+    tracking = document.validate(Tracking, key="tracking")
+    results = document.validate(Results, key="results")
+    boards = marker.parent / data.get("leaderboards", "leaderboards")
+    rules = [read_yaml(path)[0] for path in sorted(boards.glob("*.yaml"))]
+    return Tracked(
+        tracking.entity,
+        tracking.project or open_project(project).marker.project_name,
+        (marker.parent / results.path).parent,
+        {r["name"]: r["reference"] for r in rules if "name" in r and "reference" in r},
+    )
 
 
 def resolve(

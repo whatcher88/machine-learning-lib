@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 
 from ..results._tables import canonical, digest
 from ..types import TaskResult
-from .policy import Reference
+from .policy import Reference, decision_scores
 from .verification import exclusion, finite
 
 _SCHEMA = """
@@ -256,11 +256,8 @@ def persist(
     headline = result.headline
     scores = None
     if reason is None:
-        # DuckDB orders lists lexicographically. Negate only maximization axes.
-        scores = [
-            result.metrics[f"test/{name}"] * (1 if direction == "min" else -1)
-            for name, direction in reference.decisions
-        ]
+        # DuckDB orders lists lexicographically.
+        scores = decision_scores(result.metrics, reference.decisions)
     if headline:
         headline = replace(headline, comparability_key=key if reason is None else None)
         result = replace(result, headline=headline)

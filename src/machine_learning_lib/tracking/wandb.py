@@ -92,6 +92,43 @@ def _started(remote, project_name, run_id):
     return remote.config.get("started") == f"{project_name}/{run_id}"
 
 
+def verified_record(remote, project_name: str, run_id: str, provider_project: str) -> dict | None:
+    """Return a complete, unchanged record. None means that its writer stopped too early."""
+    record = _record(remote)
+    if record is None and _started(remote, project_name, run_id):
+        if remote.state in ("crashed", "failed") and "record_sha256" not in dict(
+            remote.summary
+        ):
+            return None
+        raise PublicationDelay("W&B does not show a final record yet")
+    if (
+        not isinstance(record, dict)
+        or record.get("project_name") != project_name
+        or record.get("run_id") != run_id
+    ):
+        raise PublicationConflict(run_id)
+    if remote.state in ("running", "pending"):
+        raise PublicationDelay("W&B publication has not finished")
+    summary = dict(remote.summary)
+    if "record_sha256" not in summary and remote.state in ("crashed", "failed"):
+        # A stopped writer may have reached init but never committed the summary.
+        return None
+    stale = "record_sha256" not in summary and _started(remote, project_name, run_id)
+    if stale or all(key.startswith(_UNVERIFIED) for key in summary):
+        # W&B can list a finished run shortly before its final summary.
+        raise PublicationDelay("W&B has not published the summary yet")
+    expected_state = "failed" if record["status"] == "failed" else "finished"
+    if (
+        summary.get("record_sha256") != digest(record)
+        or remote.state != expected_state
+        or remote.job_type != record["task"]
+        or remote.group != record["template"]
+        or not _matches_summary(record, summary, provider_project)
+    ):
+        raise PublicationConflict(run_id)
+    return record
+
+
 def _show(client, run, tables):
     """Draw the training curves and attach the importance and fold tables."""
 
@@ -156,39 +193,7 @@ class WandbTracker:
         remote = self._remote(project_name, run_id)
         if remote is None:
             return None
-        record = _record(remote)
-        if record is None and _started(remote, project_name, run_id):
-            if remote.state in ("crashed", "failed") and "record_sha256" not in dict(
-                remote.summary
-            ):
-                return None
-            raise PublicationDelay("W&B does not show a final record yet")
-        if (
-            not isinstance(record, dict)
-            or record.get("project_name") != project_name
-            or record.get("run_id") != run_id
-        ):
-            raise PublicationConflict(run_id)
-        if remote.state in ("running", "pending"):
-            raise PublicationDelay("W&B publication has not finished")
-        summary = dict(remote.summary)
-        if "record_sha256" not in summary and remote.state in ("crashed", "failed"):
-            # A stopped writer may have reached init but never committed the summary.
-            return None
-        stale = "record_sha256" not in summary and _started(remote, project_name, run_id)
-        if stale or all(key.startswith(_UNVERIFIED) for key in summary):
-            # W&B can list a finished run shortly before its final summary.
-            raise PublicationDelay("W&B has not published the summary yet")
-        expected_state = "failed" if record["status"] == "failed" else "finished"
-        if (
-            summary.get("record_sha256") != digest(record)
-            or remote.state != expected_state
-            or remote.job_type != record["task"]
-            or remote.group != record["template"]
-            or not _matches_summary(record, summary, self.project or project_name)
-        ):
-            raise PublicationConflict(run_id)
-        return record
+        return verified_record(remote, project_name, run_id, self.project or project_name)
 
     def _init(self, record: dict, *, resume: str, config: dict):
         template, task = record["template"], record["task"]
