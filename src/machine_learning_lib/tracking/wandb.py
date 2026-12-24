@@ -22,6 +22,8 @@ _PRIVATE = {
     "x_disable_machine_info": True,
     "x_disable_stats": True,
     "x_save_requirements": False,
+    # In a SageMaker job, the client would replace our run ID with one of its own.
+    "sagemaker_disable": True,
 }
 _CHART_FEATURES = 20
 # Summary keys that W&B fills by itself or from the details, never from the record.
