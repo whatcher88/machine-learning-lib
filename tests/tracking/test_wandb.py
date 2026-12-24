@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
@@ -48,6 +49,11 @@ class FakeClient:
 
     def init(self, **kwargs):
         self.starts.append(kwargs)
+        if (job := os.environ.get("TRAINING_JOB_NAME")) and not kwargs["settings"].get(
+            "sagemaker_disable"
+        ):
+            # Inside a SageMaker job, the real client replaces even an explicit ID.
+            kwargs = {**kwargs, "id": f"{job}-x1y2z3-algo-1"}
         key = kwargs["id"]
         assert kwargs["resume"] == ("must" if key in self.runs_by_id else "never")
         previous = self.runs_by_id.get(key)
@@ -495,3 +501,12 @@ def test_details_shown_before_the_summary_are_a_delay(store, provider, detailed)
     assert reconcile(store, provider, key)["status"] == "pending"
     run.summary = final
     assert reconcile(store, provider, key)["status"] == "confirmed"
+
+
+def test_a_sagemaker_job_keeps_our_run_id(store, provider, detailed, monkeypatch):
+    monkeypatch.setenv("TRAINING_JOB_NAME", "ml-job")
+    key, finish = detailed
+    assert start(store, provider, key) is None
+    finish()
+    assert publish(store, provider, key)["status"] == "confirmed"
+    assert list(provider.client.runs_by_id) == [key]
