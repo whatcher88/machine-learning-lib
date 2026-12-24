@@ -253,6 +253,8 @@ Install `python -m pip install --no-build-isolation '.[optuna]'` from the reposi
 
 The [units policy](../tests/fixtures/example/leaderboards/units.yaml) allows changes to the estimator, seed, model name and segment definitions. Keep the reference fixed. Create a separate template for a variant. Inheritance shares recipe fields. Declare the model name, profile, tasks and leaderboard on the child itself.
 
+By default, everything outside `vary` must match the reference. Set `compare: test_rows` instead to rank models that were trained on different data or with different inputs. Then only the test must match: the project, the problem, the scored rows, their answers and the measures. Leave `vary` out, because everything else may already change. The scored rows match when their keys, order, answers and context columns are equal, including the column types, so prepare every dataset from the same file of test rows.
+
 The first reservation pins the board version. A changed reference requires a new version. Each eligible entry must reproduce the scoring fingerprint, selected folds, metric and direction. Exact ties share rank. Check `reason` on excluded entries. A validation preview checks the budget without reserving an attempt. A failed enabled attempt still counts. The time limit excludes over-budget results at completion.
 
 Use `--agent` or `ML_AGENT` to distinguish competitors. The default is `local`. CLI `--leaderboard` or `--no-leaderboard` overrides task `log_to_leaderboard`, which overrides template `leaderboard.enabled`. A named board is required to opt in. Replays and adversarial diagnostics stay outside the competition. Tracking and leaderboard membership are separate settings.

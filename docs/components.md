@@ -33,7 +33,7 @@ A decorator attaches an immutable declaration to the original class or function 
 | `calibrators` | `@register.calibrator("sale_probability")` | Probability calibrator |
 | `postprocessors` | `@register.postprocessor("unit_bias")` | Fixed or learned output transform |
 | `metrics` | `@register.metric("units_mae", input="value", direction="min")` | Scalar function |
-| `evaluators` | `@register.evaluator("forecast_metrics")` | Evaluator returning a report |
+| `evaluators` | `@register.evaluator("forecast_metrics")` | Evaluator returning a report. A score with the direction `None` is only shown |
 | `trainers` | `@register.trainer("weighted_fit")` | One fit policy |
 | `tasks` | `@register.task("backtest")` | Task with an output contract |
 
@@ -196,6 +196,8 @@ The resolved plan records the selected class and name. For problem-specific para
 The `Evaluator` extension keeps its original signature. Pass instances to [`PipelineEvaluator`](python.md#use-a-local-component) to score a fitted predictor on a batch. A direct trainer fits a private copy of the recipe. A configured trainer receives a fresh pipeline from the task and fits it in place.
 
 To customize fitting, export a `@register.trainer("weighted_fit")` class from the project's `trainers` package. Select it with `trainer.name: weighted_fit` in addition to the usual seed and strategy. It receives the resolved `TrainerSpec` plus `registry` and `diagnostics` keyword arguments. Subclass [Trainer](../src/machine_learning_lib/training/trainer.py) to retain the shared fitting order. Use `fit(self, pipeline, train_data, *, stopping_data=None, calibration_data=None, correction_data=None)`. Registered trainers using the original batch names remain supported. Return the `FitResult` from `super().fit(...)` to use a fresh copy or `super().fit_in_place(...)` to fit the supplied pipeline. The managed task binds the returned predictor for scoring. Older project trainers returning a diagnostics mapping must fit the supplied pipeline in place. Omitting the name selects the built-in trainer. [Task tests](../tests/score/test_train.py) check that frozen evaluation never constructs a trainer.
+
+A plan records every constructor setting with its default, and leaderboards compare plans. When you add a setting to a component that is already in use, also list it in the class attribute `later_parameters`. It then stays out of the plan until someone sets it, and existing leaderboards keep accepting runs.
 
 Custom stateful components follow the same reader/writer contract as the estimator, either directly or through an adapter. Store fitted parameters, class identity, format version and required runtime dependencies. Do not serialize an open connection, tracker, training dataset or temporary path. On reload, resolve project functions and classes from the [bundled consumer wheel](design.md#serving-a-model-with-custom-components) installed in the prepared runtime. Record the Python import path separately from the wheel distribution name, version and SHA-256. Require both the recorded implementation and the matching fitted state. A short name or version alone cannot identify the training code.
 

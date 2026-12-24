@@ -19,6 +19,7 @@ The prediction index preserves the input keys. `predictions.fields` also exposes
 | `catboost_classifier`, `catboost_regressor` | `catboost` | Native categorical columns | History and native importance |
 | `lightgbm_classifier`, `lightgbm_regressor` | `lightgbm` | Mixed numeric and categorical | History and native importance |
 | `xgboost_classifier`, `xgboost_regressor` | `xgboost` | Mixed numeric and categorical | History and native importance |
+| `finished_forecast` | Core | Exactly one numeric column, which it returns as the prediction | None |
 | `tabular_mlp`, `ft_transformer` | `torch` | Finite numeric inputs and categorical embeddings, all three problems | History and retained weights |
 
 Choose a classifier for `binary` or `multiclass` and a regressor for `regression`. You can also supply the family name, such as `catboost`. Validation resolves it using `problem`. A conflicting choice or an unsupported problem fails before fitting. Run `ml components --kind estimator --json` for the supported problems and `ml validate MODEL --show-resolved --json` for the concrete class path.
@@ -31,6 +32,13 @@ pipeline:
     name: catboost_regressor
     parameters: {loss_function: mae, eval_metric: rmse}
 ```
+
+Units sold have many zeros and a few large values. Two settings suit them:
+
+- `loss_function: tweedie` with `variance_power` between 1 and 2 (1.5 by default). A value near 1 expects fewer extremes. It predicts units and cannot be combined with `eval_metric`.
+- `log_target: true` learns the logarithm of one plus the units and still predicts units. It works with `rmse` and `mae`, and the training curve is then in logarithms.
+
+Use `finished_forecast` to score a forecast that already exists, such as one saved by another system or several models joined into one. Fitting learns nothing. An empty or negative forecast is an error, so a missing row never counts as zero.
 
 For a forest, put `one_hot_encoder` in the categorical column group. For a native booster, leave categorical columns available to the adapter. Each fit learns the vocabulary from its training rows. Numeric columns can have a separate sequence of imputation and scaling steps. See the [mixed input tests](../tests/models/test_parity.py).
 
@@ -130,8 +138,32 @@ Both [networks](../src/machine_learning_lib/pipeline/estimators/torch/networks/_
 Reserve disjoint periods for stopping, calibration and correction before validation and test. Set the label horizon and availability fields so every fitted stage sees mature outcomes. Inspect `plan["partitions"]["windows"]` for the first and last date used by each stage.
 
 - [Platt calibration](design.md#calibration-by-dimension) fits a global binary mapping. With `scope: by_dimension`, declare the routing column in `dataset.inference_context`. Groups without enough examples of either class, missing values and unseen groups use the global mapping.
-- [Unit correction](design.md#correcting-pc-factory-forecasts) consumes a frozen upstream forecast. By default `unit_bias` preserves `raw_units` and adds `units`. It learns observed total divided by forecast total. A zero global forecast total uses a factor of one. Sparse groups and groups with zero forecast totals use the global factor.
+- [Unit correction](design.md#correcting-pc-factory-forecasts) consumes a frozen upstream forecast. By default `unit_bias` preserves `raw_units` and adds `units`. It learns observed total divided by forecast total. A zero global forecast total uses a factor of one. Sparse groups and groups with zero forecast totals use the global factor. `prior_units` adds that many units with the global factor to each group, so small groups stay close to it. A group with a zero forecast then gets its own factor too. `min_factor` and `max_factor` limit every factor.
+- `ml.rolling_unit_bias` returns the factor that was known on each date of a table of past forecasts. A date learns only from forecasts whose `days` have ended, and from the last `dates` of them. Without any, the factor is one.
 - Supply the observed outcome only at fit time. Compare uncorrected, global and grouped policies on the same later rows before deciding whether to use correction. The [synthetic composite](../tests/calibration/test_composite.py) checks both total bias and row error.
+
+## Score a finished forecast
+
+`unit_forecast` is a built-in evaluator for units by date, product and place. Name the columns in `dataset.context`.
+
+```yaml
+evaluation:
+  metrics:
+    - name: unit_forecast
+      parameters: {date: day, product: item, main: in_stock, populations: [restocked]}
+```
+
+`main` is a true or false column with the rows that decide the ranking. It returns
+
+| Score | Meaning |
+|---|---|
+| `rmse` | Root mean squared error |
+| `total_vs_sales` | Forecast divided by units sold, minus one. `0.3` is 30% too many. It has no better side, so it cannot decide a ranking |
+| `absolute_error_share` | Sum of the absolute errors divided by the units sold |
+| `company_error_share` | The same, after adding up the places of each date and product |
+| `weekly_miss` | Average over the dates of how far the total is from the units sold |
+
+The first three are repeated for each column in `populations` and for `all_rows`, for example `rmse_restocked`.
 
 ## Change a report
 

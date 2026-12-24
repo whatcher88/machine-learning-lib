@@ -26,6 +26,7 @@ from .pipeline import (
     Regression,
     RegressionPipeline,
 )
+from .pipeline.postprocessors.unit_bias import rolling_unit_bias
 from .pipeline.standalone import load_pipeline, save_pipeline
 from .training import FitResult, Sampler, Trainer
 from .types import Batch, Predictions, Report, RunResult, TaskResult
@@ -92,6 +93,7 @@ __all__ = [
     "register",
     "report",
     "resolve",
+    "rolling_unit_bias",
     "run",
     "run_handle",
     "save_pipeline",

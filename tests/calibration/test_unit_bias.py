@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from machine_learning_lib import Predictions
+from machine_learning_lib import Predictions, rolling_unit_bias
 from machine_learning_lib.pipeline.postprocessors import UnitBias
 
 
@@ -72,3 +72,78 @@ def test_correction_policy_must_match_saved_state(memory_files):
     stage.save(memory_files)
     with pytest.raises(ValueError, match="correction policy"):
         UnitBias(group_by="other", min_rows=2).restore(memory_files)
+
+
+LIMITS = {"prior_units": 10, "min_factor": 0.5, "max_factor": 2}
+
+
+def test_small_groups_stay_close_to_the_company_factor():
+    model = UnitBias(group_by="group", **LIMITS)
+    context = pd.DataFrame({"group": ["big", "small", "new", "over"]})
+    model.fit(forecast([100, 2, 0, 98]), pd.Series([150, 6, 40, 4]), context)
+    assert model.state["global"]["factor"] == 1
+    factors = {g["value"]: g["factor"] for g in model.state["groups"]}
+    assert factors["big"] == pytest.approx(160 / 110)
+    assert factors["small"] == pytest.approx(16 / 12)
+    # It was forecast at zero while it sold: 50 / 10 would multiply by 5.
+    assert factors["new"] == 2
+    assert factors["over"] == 0.5
+
+
+def test_limits_need_a_sensible_range(memory_files):
+    for limits in ({"min_factor": 2, "max_factor": 1}, {"prior_units": -1}, {"min_factor": -0.5}):
+        with pytest.raises(ValueError, match="factor"):
+            UnitBias(**limits)
+    stage = UnitBias(**LIMITS)
+    stage.fit(forecast([1, 2]), pd.Series([4, 5]), None)
+    assert stage.state["global"]["factor"] == 2
+    stage.save(memory_files)
+    with pytest.raises(ValueError, match="correction policy"):
+        UnitBias().restore(memory_files)
+    UnitBias(**LIMITS).restore(memory_files)
+
+
+def test_a_correction_saved_before_the_limits_has_the_same_policy():
+    assert set(UnitBias().policy) == {
+        "group_by", "min_rows", "fallback", "observed_field", "input_field", "output_field"
+    }
+
+
+def weeks(count, **columns):
+    days = pd.date_range("2026-01-05", periods=count, freq="7D")
+    return pd.DataFrame({"day": days, **columns}, index=[f"row{i}" for i in range(count)])
+
+
+def test_each_date_learns_only_from_finished_dates():
+    rows = weeks(5, forecast=[10.0] * 5, sold=[20.0, 5.0, 10.0, 999.0, 999.0])
+    names = {"date": "day", "forecast": "forecast", "sold": "sold"}
+    factors = rolling_unit_bias(rows, **names, days=14, dates=2)
+    assert factors.index.equals(rows.index)
+    # Week 3 knows week 1, week 4 knows weeks 1 and 2, and week 5 only the last two finished.
+    assert factors.tolist() == [1, 1, 2, 1.25, 0.75]
+
+
+def test_rolling_factors_by_group_learn_from_chosen_rows():
+    one = weeks(3, forecast=[10.0, None, 10.0], sold=[20.0, 1.0, 1.0], group="a", stocked=True)
+    two = weeks(3, forecast=10.0, sold=[5.0, 1.0, 1.0], group="b", stocked=True)
+    empty = weeks(3, forecast=10.0, sold=0.0, group="a", stocked=False)
+    rows = pd.concat([one, two, empty], ignore_index=True).assign(late="c")
+    names = {"date": "day", "forecast": "forecast", "sold": "sold", "learn_from": "stocked"}
+    assert rolling_unit_bias(rows, **names)[[2, 5, 8]].tolist() == [1.25, 1.25, 1.25]
+    by_group = rolling_unit_bias(rows, **names, group_by="group")
+    assert by_group[[2, 5, 8]].tolist() == [2, 0.5, 2]
+    rows.loc[5, "group"] = "unseen"
+    assert rolling_unit_bias(rows, **names, group_by="group")[5] == 1.25
+
+
+def test_rolling_factors_need_real_dates_and_complete_flags():
+    names = {"date": "day", "forecast": "forecast", "sold": "sold"}
+    rows = weeks(3, forecast=10.0, sold=20.0)
+    with pytest.raises(ValueError, match="dates"):
+        rolling_unit_bias(rows.assign(day=[20260831, 20260907, 20260914]), **names)
+    with pytest.raises(ValueError, match="true or false"):
+        rolling_unit_bias(rows.assign(ok=[True, None, True]), **names, learn_from="ok")
+    # The clocks change between these two dates in Chile.
+    days = pd.to_datetime(["2026-08-31", "2026-09-07", "2026-09-14"])
+    local = rows.assign(day=days.tz_localize("America/Santiago", nonexistent="shift_forward"))
+    assert rolling_unit_bias(local, **names).tolist() == [1, 1, 2]

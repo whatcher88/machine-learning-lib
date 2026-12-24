@@ -46,7 +46,7 @@ class Metric:
 class _Business:
     name: str
     requires: set[str]
-    produces: dict[str, Direction]
+    produces: dict[str, Direction | None]
     create: Callable[[], Evaluator]
 
 
@@ -59,10 +59,11 @@ def bind(item: ComponentSpec | MetricObject, registry: Registry) -> Metric | _Bu
         entry = registry.lookup("evaluation", item.name)
         if entry.kind == "metric":
             return Metric.from_function(entry.create(**item.parameters))
+        contract = entry.contract(item.parameters)
         return _Business(
             entry.name,
-            entry.symbol.requires,
-            entry.symbol.produces,
+            contract.requires,
+            contract.produces,
             lambda: entry.create(**item.parameters),
         )
     if isinstance(item, Evaluator):

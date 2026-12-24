@@ -145,9 +145,11 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
         elif (
             not isinstance(outputs, dict)
             or not outputs
-            or not all(isinstance(k, str) and k and v in ("min", "max") for k, v in outputs.items())
+            or not all(
+                isinstance(k, str) and k and v in ("min", "max", None) for k, v in outputs.items()
+            )
         ):
-            raise RegistryError(f"{path}: produces must map score names to directions (min or max)")
+            raise RegistryError(f"{path}: produces must map score names to min, max or None")
 
 
 def parameters(constructor: Callable | None, values: Mapping[str, object]) -> dict:

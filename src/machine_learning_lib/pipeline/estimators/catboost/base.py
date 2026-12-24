@@ -27,10 +27,13 @@ class CatBoostEstimator(BoostingEstimator):
         return Pool(
             self._layout.encode(X),
             cat_features=list(self._layout.categorical),
-            label=None if batch is None else self._layout.target(batch),
+            label=None if batch is None else self._target(batch),
             weight=weights,
             thread_count=1,
         )
+
+    def _target(self, batch):
+        return self._layout.target(batch)
 
     @abstractmethod
     def _new_model(self, **params):
