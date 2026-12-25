@@ -18,28 +18,48 @@ def _flag(context: pd.DataFrame, name: str) -> np.ndarray:
     return values.to_numpy(dtype=bool)
 
 
+def _count(context: pd.DataFrame, name: str) -> np.ndarray:
+    values = pd.to_numeric(context[name]).to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(values).all():
+        raise ValueError(f"Expected a number of units on every row of {name}")
+    return values
+
+
 @register.evaluator("unit_forecast")
 class UnitForecast(Evaluator):
     """Score a forecast by row, by product across stores, and by the total of each date.
 
     main names a true or false column with the rows that count in the ranking. Each name in
-    populations adds the same scores for its own rows, and all_rows is always added.
+    populations adds the same scores for its own rows, and all_rows is always added. Each name
+    in other_units is another count of the same sales, for example without the largest orders.
+    It adds the scores of the main rows against that count.
     """
 
     requires = frozenset({"value"})
     produces = {**_SHARED, "company_error_share": "min", "weekly_miss": "min"}
+    later_parameters = ("other_units",)
 
-    def __init__(self, date: str, product: str, main: str, populations: list[str] | None = None):
-        populations = list(populations or ())
-        if "all_rows" in populations or len({main, *populations}) != 1 + len(populations):
-            raise ValueError("populations must be different columns, without main or all_rows")
+    def __init__(
+        self,
+        date: str,
+        product: str,
+        main: str,
+        populations: list[str] | None = None,
+        other_units: list[str] | None = None,
+    ):
+        populations, other_units = list(populations or ()), list(other_units or ())
+        names = [main, *populations, *other_units]
+        if "all_rows" in names or len(set(names)) != len(names):
+            raise ValueError(
+                "main, populations and other_units must be different columns, without all_rows"
+            )
         self.date, self.product, self.main = date, product, main
-        self.populations = populations
-        columns = {date, product, main, *populations}
+        self.populations, self.other_units = populations, other_units
+        columns = {date, product, *names}
         self.requires = frozenset({"value", *(f"context.{name}" for name in columns)})
         self.produces = dict(type(self).produces) | {
             f"{score}_{name}": direction
-            for name in (*populations, "all_rows")
+            for name in (*populations, *other_units, "all_rows")
             for score, direction in _SHARED.items()
         }
 
@@ -54,7 +74,7 @@ class UnitForecast(Evaluator):
             else:
                 scores[name] = float(value)
 
-        def shared(rows, suffix=""):
+        def shared(rows, suffix="", units=units):
             y, p = units[rows], forecast[rows]
             empty = None if len(y) else "no rows"
             unsold = empty or (None if y.sum() > 0 else "no units sold")
@@ -81,5 +101,7 @@ class UnitForecast(Evaluator):
         add("weekly_miss", miss, quiet)
         for name in self.populations:
             shared(_flag(batch.context, name), f"_{name}")
+        for name in self.other_units:
+            shared(main, f"_{name}", _count(batch.context, name))
         shared(np.ones(len(units), dtype=bool), "_all_rows")
         return Report(scores, counts={"rows": len(units)}, undefined=undefined)

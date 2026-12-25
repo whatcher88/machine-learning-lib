@@ -10,6 +10,7 @@ from .policy import (
     resolve_logging,
     scoring_fingerprint,
 )
+from .rules import judge
 from .standings import Standings, load_reference, standings
 from .verification import exclusion
 
@@ -23,6 +24,7 @@ __all__ = [
     "exclusion",
     "fail",
     "freeze",
+    "judge",
     "load_reference",
     "persist",
     "reserve",

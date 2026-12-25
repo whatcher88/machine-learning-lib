@@ -87,7 +87,7 @@ class Tracked:
     entity: str | None
     name: str
     folder: Path  # Holds the local results and stays out of Git.
-    references: dict[str, str]  # The reference config of each leaderboard.
+    rules: dict[str, dict]  # The file of each leaderboard, by name.
 
 
 def tracked_project(project: str | Path | None = None) -> Tracked:
@@ -105,7 +105,7 @@ def tracked_project(project: str | Path | None = None) -> Tracked:
         tracking.entity,
         tracking.project or open_project(project).marker.project_name,
         (marker.parent / results.path).parent,
-        {r["name"]: r["reference"] for r in rules if "name" in r and "reference" in r},
+        {r["name"]: r for r in rules if "name" in r},
     )
 
 

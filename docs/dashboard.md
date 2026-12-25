@@ -105,7 +105,7 @@ By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.ht
 
 The top menu has three pages. Each one has a tab per model, such as `sale` (binary) or `units` (regression), and changing page keeps the model.
 
-- **Leaderboard:** the ranking table first, then a chart per metric. The table has every run of that model and every task. Sort it by rank, by when each run completed or by another metric, and filter it by task. If the rules changed, a link opens the older version, because its scores are not comparable.
+- **Leaderboard:** the ranking table first, then a chart per metric. The table has every run of that model and every task. Sort it by rank, by when each run completed or by another metric, and filter it by task. If the [rules file](experiments.md#competition-rules) has checks, a tie or notes, the table shows them. The runs of an abandoned experiment are hidden behind a button. If the rules changed, a link opens the older version, because its scores are not comparable.
 - **Experiments:** one row per question, with its status, runs and best score. Filter it by open or concluded. Open one to see the chart and scores of each run, its findings and its conclusion.
 - **Logbook:** what was learned and decided, newest first, for one model or for all of them. An experiment appears here once it has a finding or a conclusion.
 

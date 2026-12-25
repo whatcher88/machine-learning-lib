@@ -70,7 +70,9 @@ def test_vary_has_no_meaning_when_only_the_test_is_fixed(config, plan):
         freeze({**config, "compare": "test_rows"}, plan)
 
 
-def test_boards_from_before_this_option_keep_their_key(reference):
+def test_boards_from_before_the_later_options_keep_their_key(reference):
     saved = reference.model_dump()
     assert saved["spec"].pop("compare") == "recipe"
+    for name in ("checks", "tie_within", "notes"):
+        del saved["spec"][name]
     assert reference.comparability_key == digest(saved)

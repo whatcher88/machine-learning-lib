@@ -67,9 +67,19 @@ def standings(
     reference, baseline = _board(db, name, version)
     key = reference.comparability_key
     # Run IDs stabilize display order only. Equal decision vectors share a rank.
+    # A run of an abandoned experiment keeps its record and its cost, and loses its place.
     candidates = """
-        SELECT * FROM ranking_attempts WHERE comparability_key=?
-            AND (? IS NULL OR task=?) AND (? IS NULL OR fold_plan=?)
+        SELECT * EXCLUDE (reason, scores),
+            coalesce(reason, CASE WHEN abandoned THEN 'abandoned' END) AS reason,
+            CASE WHEN NOT abandoned THEN scores END AS scores
+        FROM (
+            SELECT *, run_id IN (
+                SELECT run_id FROM runs JOIN experiments USING (experiment_id)
+                WHERE experiments.status='abandoned'
+            ) AS abandoned
+            FROM ranking_attempts WHERE comparability_key=?
+                AND (? IS NULL OR task=?) AND (? IS NULL OR fold_plan=?)
+        )
     """
     params = [key, task, task, fold_plan, fold_plan]
     if confirmations is not None:

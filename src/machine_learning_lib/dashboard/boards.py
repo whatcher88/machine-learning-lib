@@ -6,14 +6,15 @@ the verified record. This module only puts the eligible scores in order.
 
 from collections import Counter, defaultdict
 
-from ..ranking import decision_scores
+from ..ranking import LeaderboardSpec, decision_scores, judge
 from ..tracking.publication import WRITTEN
 from .settings import describe, directions
 
 
-def _exclusion(run, key):
+def _exclusion(run, key, outcomes):
     """Return why a run has no rank, with the reasons that the library already uses."""
     record = run["record"]
+    outcome = outcomes.get((record["project_name"], record.get("experiment_id"))) or {}
     if run["state"] != "verified":
         return record["status"] if run["state"] in ("pending", "stopped") else "disputed"
     if record["status"] != "completed":
@@ -21,6 +22,8 @@ def _exclusion(run, key):
     ranking = record.get("ranking") or {}
     if not ranking.get("eligible"):
         return ranking.get("reason") or "opted_out"
+    if outcome.get("status") == "abandoned":
+        return "abandoned"
     return None if record["headline"]["comparability_key"] == key else "incompatible"
 
 
@@ -96,14 +99,14 @@ def _experiments(runs, outcomes):
     return sorted(rows, key=lambda row: row["started_at"], reverse=True)
 
 
-def _board(identity, runs, reference, outcomes):
+def _board(identity, runs, rules, outcomes):
     project, name, version, _ = identity
     runs = sorted(runs, key=lambda run: (run["record"]["started_at"], run["record"]["run_id"]))
     ways = {}
     for run in runs:
         ways.update(directions(run["settings"]))
     key = _board_key(runs)
-    reasons = {run["record"]["run_id"]: _exclusion(run, key) for run in runs}
+    reasons = {run["record"]["run_id"]: _exclusion(run, key, outcomes) for run in runs}
     eligible = [run for run in runs if reasons[run["record"]["run_id"]] is None]
     ranks, labels = _rank(eligible, ways), _labels(runs)
     rows = []
@@ -128,10 +131,18 @@ def _board(identity, runs, reference, outcomes):
     headline = eligible[0]["record"]["headline"] if eligible else None
     if headline:
         ways[headline["metric"]] = headline["direction"]
+    # The file has the rules of one version. They say nothing about the runs of another.
+    current = bool(rules) and rules.get("version") == version
+    spec = LeaderboardSpec.model_validate(rules) if current else None
+    if spec and headline:
+        ranked = [row for row in rows if row["rank"] is not None]
+        found = judge(spec, headline["metric"], [row["record"]["metrics"] for row in ranked])
+        for row, answer in zip(ranked, found, strict=True):
+            row.update(answer)
     baselines = [
         run["record"]["run_id"]
         for run in eligible
-        if run["record"]["template"] == reference and run["record"]["task"] == "train"
+        if run["record"]["template"] == rules.get("reference") and run["record"]["task"] == "train"
     ]
     return {
         "name": name,
@@ -142,6 +153,7 @@ def _board(identity, runs, reference, outcomes):
         "direction": headline["direction"] if headline else None,
         "directions": ways,
         "test_rows": _test_rows(eligible),
+        "rules": spec.reading if spec else None,
         "baseline_run_id": baselines[0] if baselines else None,
         "runs": rows,
         "experiments": _experiments(runs, outcomes),
@@ -159,8 +171,8 @@ def _attach_findings(runs, reports):
         run["findings"] = [{**f, "superseded": f["finding_id"] in replaced} for f in own]
 
 
-def arrange(rows: list[dict], *, references: dict[str, str] | None = None) -> list[dict]:
-    """Return one ranking per leaderboard version. References name each reference config."""
+def arrange(rows: list[dict], *, rules: dict[str, dict] | None = None) -> list[dict]:
+    """Return one ranking per leaderboard version. Rules has the file of each leaderboard."""
     reports = [row for row in rows if row["record"]["task"] == "report"]
     outcomes = {
         (row["record"]["project_name"], row["record"]["experiment_id"]): row["record"]["experiment"]
@@ -179,4 +191,4 @@ def arrange(rows: list[dict], *, references: dict[str, str] | None = None) -> li
         groups[record["project_name"], name, version, kind].append(run)
     # Newest version of each leaderboard first. Runs without a leaderboard go last.
     order = sorted(groups, key=lambda k: (k[1] is None, k[1] or "", k[0], -(k[2] or 0), k[3] or ""))
-    return [_board(key, groups[key], (references or {}).get(key[1]), outcomes) for key in order]
+    return [_board(key, groups[key], (rules or {}).get(key[1], {}), outcomes) for key in order]

@@ -58,7 +58,7 @@ def test_leaderboards_and_versions_are_never_mixed(client, add):
     add("units-old", 1.0, version=1)
     add("units-new", 2.0, version=2)
     add("sale", 0.4, leaderboard="sale")
-    found = boards(client, references={"units": "base"})
+    found = boards(client, rules={"units": {"reference": "base"}})
     assert [(b["name"], b["version"], ranks(b)) for b in found] == [
         ("sale", 1, {"sale": 1}),
         ("units", 2, {"units-new": 1}),
@@ -269,7 +269,7 @@ def test_ranks_match_the_local_leaderboard(example_project, tmp_path, monkeypatc
     body = dashboard(project=example_project, client=client)
     assert body["warnings"] == []
     rows, _ = read_runs(client, "team/shop")
-    (board,) = arrange(rows, references={"units": "example.search"})
+    (board,) = arrange(rows, rules={"units": {"reference": "example.search"}})
     assert ranks(board) == {row["run_id"]: row["rank"] for row in local["entries"]}
     assert board["baseline_run_id"] == local["baseline_run_id"] == base.run_id
 
@@ -358,3 +358,68 @@ def test_a_projects_own_metric_says_which_way_is_better(client, add):
     assert board["directions"]["cost_per_case"] == "min"
     assert board["directions"]["ndcg_at_10"] == "max"
     assert not [row for row in board["runs"][0]["settings"] if "direction" in row["name"]]
+
+
+RULES = {
+    "name": "units",
+    "reference": "base",
+    "version": 1,
+    "checks": {"r2": {"min": 0.5}},
+    "tie_within": 0.01,
+    "notes": "The simplest model wins a tie.",
+}
+
+
+def test_the_page_shows_failed_checks_and_ties(client, add):
+    for run_id, value, r2 in (("fails", 1.0, 0.1), ("a", 2.0, 0.6), ("b", 2.01, 0.6), ("c", 3.0, 0.6)):
+        add(run_id, value, metrics={"test/r2": r2})
+    add("check", 0.1, eligible=False, reason="opted_out")
+    (board,) = boards(client, rules={"units": RULES})
+    assert ranks(board) == {"fails": 1, "a": 2, "b": 3, "c": 4, "check": None}
+    found = {run["id"]: (run.get("failed_checks"), run.get("tied_for_first")) for run in board["runs"]}
+    assert found == {
+        "fails": (["r2"], False), "a": ([], True), "b": ([], True), "c": ([], False),
+        "check": (None, None),
+    }
+    assert board["rules"] == {name: RULES[name] for name in ("checks", "tie_within", "notes")}
+
+
+def test_rules_only_apply_to_their_version(client, add):
+    add("old", 1.0, version=1, metrics={"test/r2": 0.1})
+    (board,) = boards(client, rules={"units": {**RULES, "version": 2}})
+    assert board["rules"] is None and "failed_checks" not in board["runs"][0]
+
+
+def test_a_discarded_experiment_loses_its_place(example_project, tmp_path, monkeypatch, client):
+    """Its runs stay in the database and in W&B, but nobody should build on them."""
+    import os
+    import sys
+
+    import machine_learning_lib as ml
+
+    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
+    monkeypatch.setitem(sys.modules, "wandb", client)
+    with (example_project / "mlproject.yaml").open("a") as stream:
+        stream.write("\ntracking: {provider: wandb, entity: team, project: shop}\n")
+    with (example_project / "leaderboards/units.yaml").open("a") as stream:
+        stream.write("\nchecks: {units_mae: {max: 1000}}\nnotes: Read me first.\n")
+    project = ml.project(example_project)
+    base = project.run("example.search", agent="one", experiment_id="keep")
+    wrong = project.run("example.search", task="cross_validation", agent="one", experiment_id="wrong")
+    ml.finish_experiment("keep", project=project, conclusion="The model to beat.")
+    ml.finish_experiment("wrong", project=project, conclusion="Do not use it.", status="abandoned")
+    local = ml.leaderboard("units", project=project)
+    kept, discarded = local["entries"]
+    assert (kept["run_id"], kept["rank"], kept["failed_checks"]) == (base.run_id, 1, [])
+    assert (kept["experiment_status"], kept["conclusion"]) == ("completed", "The model to beat.")
+    assert (discarded["run_id"], discarded["rank"]) == (wrong.run_id, None)
+    assert (discarded["eligible"], discarded["reason"]) == (False, "abandoned")
+    assert discarded["conclusion"] == "Do not use it."
+    assert local["rules"]["notes"] == "Read me first."
+    assert local["agents"][0]["run_id"] == base.run_id and local["agents"][0]["attempts"] == 2
+    target = tmp_path / "page.html"
+    dashboard(project=example_project, output=target, client=client)
+    (board,) = json.loads(target.read_text().split('id="data">', 1)[1].split("</script>", 1)[0])["boards"]
+    assert ranks(board) == {base.run_id: 1, wrong.run_id: None}
+    assert {run["id"]: run["reason"] for run in board["runs"]}[wrong.run_id] == "abandoned"
+    assert board["rules"]["notes"] == "Read me first."
