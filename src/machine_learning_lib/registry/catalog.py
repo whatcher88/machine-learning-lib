@@ -48,6 +48,7 @@ _MODULES = {
     "postprocessor": ("pipeline.postprocessors",),
     "preprocessor": ("pipeline.preprocessors",),
     "metric": ("evaluation.metrics",),
+    "evaluator": ("evaluation.evaluators",),
     "sampler": ("training.samplers",),
 }
 

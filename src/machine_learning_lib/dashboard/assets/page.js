@@ -338,7 +338,7 @@ const short = (name) => (name.length > 16 ? `${name.slice(0, 6)}…${name.slice(
 const compact = (v) => (Math.abs(v) >= 1e6 ? large(v, 3) : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toLocaleString("en-US", { maximumSignificantDigits: 3, minimumSignificantDigits: 3 }));
 const subtitle = (board, metric) => {
   const way = wayOf(board, metric);
-  return `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Direction not saved"}`;
+  return `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`;
 };
 /* Bars start at zero, so their lengths compare honestly. */
 function bars(board, ranked, metric) {
@@ -853,7 +853,7 @@ function searchChart(board, run, it, metric) {
   const xs = rows.map((row) => row[it.key]), numeric = xs.every(finite), low = Math.min(...xs), high = Math.max(...xs);
   const scaled = numeric && joined && it.key !== "value" && high > low;
   const way = wayOf(board, metric);
-  return h("figure", {}, h("h3", {}, metricName(metric)), h("p", { class: "sub small" }, `Validation rows. ${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Direction not saved"}`), responsive((width) => {
+  return h("figure", {}, h("h3", {}, metricName(metric)), h("p", { class: "sub small" }, `Validation rows. ${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`), responsive((width) => {
     const left = 54, right = 18, up = 14, floor = 210, height = 262;
     const mean = (row) => row[`validation/${metric}`], std = (row) => row[`std/${metric}`] || 0;
     const values = rows.flatMap((row) => [mean(row) - std(row), mean(row) + std(row)]);

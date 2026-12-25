@@ -364,7 +364,13 @@ class Selection:
                 required = {entry.options["input"]}
                 produced = {entry.name: entry.options["direction"]}
             else:
-                required, produced = entry.symbol.requires, entry.symbol.produces
+                try:
+                    contract = entry.contract(spec.parameters)
+                except ValueError as exc:
+                    raise self.document.error(
+                        key + ".parameters", metric.parameters, str(exc)
+                    ) from exc
+                required, produced = contract.requires, contract.produces
             self._require(key, entry, required, available)
             if template.evaluation.weight_by:
                 supported = (
@@ -401,6 +407,11 @@ class Selection:
                 strategy.optimize,
                 f"expected one of {sorted(directions)}",
             )
+        for name in (strategy.optimize, *strategy.tie_break):
+            if directions[name] is None:
+                raise self.document.error(
+                    "trainer.strategy", name, "This score is only shown. It has no better side"
+                )
         direction = directions[strategy.optimize]
         if strategy.direction and strategy.direction != direction:
             raise self.document.error(

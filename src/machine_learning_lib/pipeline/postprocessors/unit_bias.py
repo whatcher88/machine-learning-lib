@@ -5,7 +5,8 @@ from math import fsum, isfinite
 from typing import Annotated, Literal, Self
 
 import numpy as np
-from pandas import DataFrame, Series
+from pandas import DataFrame, Series, Timedelta, to_datetime
+from pandas.api.types import is_bool_dtype, is_numeric_dtype
 from pydantic import Field
 
 from machine_learning_lib import LearnedPostprocessor, register
@@ -25,7 +26,7 @@ def _units(values: Series) -> np.ndarray:
     return values.to_numpy(dtype=float)
 
 
-def _totals(raw, observed, min_rows=None):
+def _totals(raw, observed, min_rows=None, *, towards=None, prior=0.0, limits=(None, None)):
     try:
         forecast = fsum(raw)
         actual = fsum(observed)
@@ -35,11 +36,18 @@ def _totals(raw, observed, min_rows=None):
     if min_rows is not None:
         if len(raw) < min_rows:
             return {**totals, "fallback": "sparse"}
-        if not forecast:
+        if not forecast and not prior:
             return {**totals, "fallback": "zero_total"}
-    factor = actual / forecast if forecast else 1.0
+    if towards is not None and prior:
+        # Add units with the company factor, so a group with few sales stays close to it.
+        factor = (actual + prior * towards) / (forecast + prior)
+    else:
+        factor = actual / forecast if forecast else 1.0
     if not isfinite(factor):
         raise ValueError("Expected a finite unit correction factor")
+    low, high = limits
+    factor = factor if low is None else max(factor, low)
+    factor = factor if high is None else min(factor, high)
     return {**totals, "factor": factor}
 
 
@@ -49,6 +57,7 @@ class UnitBias(LearnedPostprocessor):
 
     requires = frozenset({"raw_units"})
     produces = frozenset({"units"})
+    later_parameters = ("prior_units", "min_factor", "max_factor")
 
     def __init__(
         self,
@@ -58,7 +67,11 @@ class UnitBias(LearnedPostprocessor):
         observed_field: str | None = None,
         input_field: str = "raw_units",
         output_field: str = "units",
+        prior_units: float = 0.0,
+        min_factor: float | None = None,
+        max_factor: float | None = None,
     ):
+        """prior_units keeps small groups close to the global factor. The limits apply to all."""
         if type(min_rows) is not int or min_rows < 1 or fallback != "global":
             raise ValueError("Expected positive group support and global fallback")
         fields = [input_field, output_field]
@@ -77,6 +90,17 @@ class UnitBias(LearnedPostprocessor):
             "input_field": input_field,
             "output_field": output_field,
         }
+        low, high = min_factor, max_factor
+        if (
+            not (isfinite(prior_units) and prior_units >= 0)
+            or any(v is not None and not (isfinite(v) and v >= 0) for v in (low, high))
+            or (low is not None and high is not None and low > high)
+        ):
+            raise ValueError("Expected prior units and factor limits of zero or more, in order")
+        # Saved only when used, so a correction from before these options still loads.
+        limits = {"prior_units": prior_units or None, "min_factor": low, "max_factor": high}
+        self.policy.update({name: v for name, v in limits.items() if v is not None})
+        self.prior_units, self.limits = prior_units, (low, high)
         self.min_rows = min_rows
         self.context_fields = (group_by,) if group_by else ()
         self.observed_field = observed_field
@@ -96,12 +120,16 @@ class UnitBias(LearnedPostprocessor):
         raw = _units(predictions.fields[self.input_field])
         actual = _units(observed)
         groups = group_rows(predictions.keys, self.context_fields, context)
+        overall = _totals(raw, actual, limits=self.limits)
+        shared = {
+            "towards": overall["factor"], "prior": self.prior_units, "limits": self.limits
+        }
         self.state = {
             "policy": self.policy.copy(),
-            "global": _totals(raw, actual),
+            "global": overall,
             "missing_rows": len(groups.pop(None, ())),
             "groups": [
-                {"value": name, **_totals(raw[rows], actual[rows], self.min_rows)}
+                {"value": name, **_totals(raw[rows], actual[rows], self.min_rows, **shared)}
                 for name, rows in groups.items()
             ],
         }
@@ -130,3 +158,59 @@ class UnitBias(LearnedPostprocessor):
         return Predictions(
             predictions.fields.assign(**{self.output_field: corrected}), predictions.probabilities
         )
+
+
+def rolling_unit_bias(
+    rows: DataFrame,
+    *,
+    date: str,
+    forecast: str,
+    sold: str,
+    group_by: str | None = None,
+    learn_from: str | None = None,
+    days: int = 14,
+    dates: int = 8,
+    prior_units: float = 0.0,
+    min_factor: float | None = None,
+    max_factor: float | None = None,
+) -> Series:
+    """Return the factor for each row that was known on its date.
+
+    A forecast covers the days days after its date, so a date learns only from forecasts at
+    least that old, and from the last dates of them. Without any, the factor is 1. learn_from
+    names a true or false column to learn from part of the rows.
+    """
+    if days < 1 or dates < 1:
+        raise ValueError("Expected at least one day and one date")
+    if not rows.index.is_unique:
+        raise ValueError("Expected one row per key")
+    if is_numeric_dtype(rows[date]) or rows[date].isna().any():
+        raise ValueError(f"Expected dates on every row of {date}")
+    # A change of the clocks must not make 14 days one hour short.
+    when = to_datetime(rows[date]).dt.tz_localize(None)
+    usable = rows[forecast].notna()
+    if learn_from is not None:
+        flags = rows[learn_from].infer_objects()
+        if flags.isna().any() or not is_bool_dtype(flags):
+            raise ValueError(f"Expected true or false on every row of {learn_from}")
+        usable &= flags.astype(bool)
+    known = np.sort(when[usable].unique())
+    context = None if group_by is None else rows[[group_by]]
+    result = Series(1.0, index=rows.index, name="factor")
+    for day in when.unique():
+        finished = known[known <= day - Timedelta(days=days)][-dates:]
+        if not len(finished):
+            continue
+        past, now = usable & when.isin(finished), when == day
+        correction = UnitBias(
+            group_by=group_by, prior_units=prior_units, min_factor=min_factor, max_factor=max_factor
+        )
+        correction.fit(
+            Predictions(rows.loc[past, [forecast]].set_axis(["raw_units"], axis=1)),
+            rows.loc[past, sold],
+            None if context is None else context[past],
+        )
+        ones = Predictions(DataFrame({"raw_units": 1.0}, index=rows.index[now]))
+        found = correction.transform(ones, None if context is None else context[now])
+        result[now] = found.fields["units"]
+    return result

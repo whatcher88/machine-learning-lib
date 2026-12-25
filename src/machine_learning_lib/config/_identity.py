@@ -92,9 +92,7 @@ class Resolution:
         def defaults(item, path):
             entry = self.components[path + ".name"]
             if inspect.isclass(entry.symbol):
-                bound = inspect.signature(entry.symbol).bind(**item["parameters"])
-                bound.apply_defaults()
-                item["parameters"] = dict(bound.arguments)
+                item["parameters"] = entry.settings(item["parameters"])
 
         pipeline = body["pipeline"]
         defaults(pipeline["estimator"], "pipeline.estimator")
@@ -172,9 +170,8 @@ class Resolution:
         required = sorted(
             {
                 name.removeprefix("context.")
-                for entry in self.components.values()
-                if entry.kind == "evaluator"
-                for name in entry.symbol.requires
+                for definition in self.metric_definitions.values()
+                for name in definition["inputs"]
                 if name.startswith("context.")
             }
         )

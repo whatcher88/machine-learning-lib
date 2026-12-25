@@ -73,6 +73,8 @@ class LeaderboardSpec(BaseModel):
     score_on: Literal["test"] = "test"
     select_on: Literal["validation"] = "validation"
     fold_aggregation: Literal["mean"] = "mean"
+    # recipe fixes everything except vary. test_rows fixes only the test and its measures.
+    compare: Literal["recipe", "test_rows"] = "recipe"
     vary: tuple[str, ...] = ()
     budget: Budget = Budget()
 
@@ -86,6 +88,37 @@ class LeaderboardSpec(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("Duplicate leaderboard vary path")
         return tuple(sorted(value))
+
+    @model_validator(mode="after")
+    def _check_compare(self):
+        if self.compare == "test_rows" and self.vary:
+            raise ValueError("compare: test_rows already lets everything vary, so remove vary")
+        return self
+
+
+def _test(plan: dict) -> str:
+    """Identify the scored rows, their answers and the measures, and nothing about the model."""
+    # A project's own measure can change inside its package. Built-in ones cannot.
+    own_measure = any(
+        item["kind"] in ("metric", "evaluator")
+        and not item["path"].startswith("machine_learning_lib.")
+        for item in plan["components"].values()
+    )
+    return digest(
+        {
+            "package_digest": plan["package_digest"] if own_measure else None,
+            "project_name": plan["project_name"],
+            "problem": plan["problem"],
+            "score_on": plan["options"]["score_on"],
+            "evaluation": plan["fingerprints"]["evaluation"],
+            "scoring": plan["fingerprints"]["scoring"],
+            "frozen_scoring": plan.get("frozen_scoring"),
+        }
+    )
+
+
+def _fixed(plan: dict, spec: "LeaderboardSpec") -> str:
+    return _test(plan) if spec.compare == "test_rows" else _recipe(plan, spec.vary)
 
 
 def _recipe(plan: dict, vary: tuple[str, ...]) -> str:
@@ -142,7 +175,14 @@ class Reference(BaseModel):
 
     @property
     def comparability_key(self) -> str:
-        return digest(self.model_dump())
+        identity = self.model_dump()
+        if self.spec.compare == "recipe":
+            # Boards saved before this option must keep their key.
+            del identity["spec"]["compare"]
+        else:
+            # The reference may be trained again or get new data. Its test is in fixed.
+            del identity["recipe"]
+        return digest(identity)
 
     def enabled_for(self, plan: dict) -> bool:
         member = plan.get("leaderboard") or {}
@@ -159,7 +199,7 @@ class Reference(BaseModel):
         )
 
     def matches(self, plan: dict) -> bool:
-        return _recipe(plan, self.spec.vary) == self.fixed
+        return _fixed(plan, self.spec) == self.fixed
 
     def is_baseline(self, plan: dict) -> bool:
         return plan["task"] == "train" and _recipe(plan, ()) == self.recipe
@@ -203,7 +243,7 @@ def freeze(config: dict | LeaderboardSpec, plan: dict) -> Reference:
         decisions=tuple(decisions),
         scoring=scoring,
         recipe=_recipe(plan, ()),
-        fixed=_recipe(plan, spec.vary),
+        fixed=_fixed(plan, spec),
     )
 
 
