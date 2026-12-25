@@ -460,7 +460,7 @@ function rankingTable(board, ranked) {
           h("th", { class: "right" }, "Experiment"), h("th", { class: "right" }, "Ran on"), h("th", { class: "right" }, "Time"), h("th", { class: "right", "aria-sort": sorted("done") }, "Completed"))),
         h("tbody", {}, shown.map(row)))),
       h("div", { class: "rest" }, shown.length < order.length ? more(order.length, "run", () => { long = true; draw(); }) : null, metrics.length < all.length ? more(all.length, "metric", () => { wide = true; draw(); }) : null,
-        hidden ? h("p", { class: "all" }, h("button", { type: "button", onclick: () => { discarded = true; draw(); } }, `Show ${plural(hidden, "discarded run")}`)) : null),
+        hidden ? h("p", { class: "all" }, h("button", { type: "button", onclick: () => { discarded = long = true; draw(); } }, `Show ${plural(hidden, "discarded run")}`)) : null),
       ranked.some((run, i) => i && run.rank === ranked[i - 1].rank) ? h("p", { class: "note" }, "Runs with equal scores are listed in the order they finished.") : "");
     tray(board);
   };
