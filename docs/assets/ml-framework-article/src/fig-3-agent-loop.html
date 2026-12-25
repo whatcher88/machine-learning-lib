@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The agent's loop</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { height:548px; }
+  .step { width:292px; height:108px; border:2.5px solid; border-radius:14px; padding:15px 14px 0 16px; }
+  .step.fixed { border-color:var(--fixed); background:var(--fixed-tint); }
+  .step.open { border-color:var(--open); background:var(--open-tint); }
+  .step b { display:block; font-size:22px; font-weight:700; line-height:30px; letter-spacing:-0.005em; white-space:nowrap; }
+  .step .n { margin-right:9px; }
+  .step.fixed .n { color:var(--fixed); }
+  .step.open .n { color:var(--open); }
+  .step p { margin-top:5px; font-size:21px; line-height:27px; white-space:nowrap; }
+  .centre { left:228px; top:238px; width:544px; height:80px; background:var(--fixed); color:#fff; border-radius:14px; text-align:center; line-height:80px; font-size:24px; font-weight:700; white-space:nowrap; }
+  .centre .cap { opacity:.8; margin-right:14px; font-size:20px; }
+  .legend { top:504px; }
+</style>
+</head>
+<body>
+  <h1>The agent’s loop</h1>
+
+  <div class="abs step fixed" style="left:32px;  top:96px;"><b><span class="n">1</span>Read what’s known</b><p>runs, notes, budget</p></div>
+  <div class="abs step open"  style="left:354px; top:96px;"><b><span class="n">2</span>Propose one change</b><p>one hypothesis</p></div>
+  <div class="abs step open"  style="left:676px; top:96px;"><b><span class="n">3</span>Edit the recipe</b><p>a few lines</p></div>
+
+  <div class="abs centre"><span class="cap">Fixed</span>data · metric · rules · budget</div>
+
+  <div class="abs step fixed" style="left:676px; top:352px;"><b><span class="n">4</span>Validate</b><p>before spending a run</p></div>
+  <div class="abs step fixed" style="left:354px; top:352px;"><b><span class="n">5</span>Run</b><p>one counted attempt</p></div>
+  <div class="abs step fixed" style="left:32px;  top:352px;"><b><span class="n">6</span>Compare and<br>write it down</b></div>
+
+  <svg class="ov" width="1000" height="548" viewBox="0 0 1000 548">
+    <defs><marker id="k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1B1A17"/></marker></defs>
+    <g stroke="#1B1A17" stroke-width="3" marker-end="url(#k)" fill="none">
+      <line x1="326" y1="150" x2="351" y2="150"/>
+      <line x1="648" y1="150" x2="673" y2="150"/>
+      <line x1="822" y1="207" x2="822" y2="348"/>
+      <line x1="674" y1="406" x2="649" y2="406"/>
+      <line x1="352" y1="406" x2="327" y2="406"/>
+      <line x1="178" y1="349" x2="178" y2="208"/>
+    </g>
+  </svg>
+
+  <div class="legend"><span class="sw" style="background:var(--fixed)"></span>the harness<span class="gap"></span><span class="sw" style="background:var(--open)"></span>the agent’s ideas</div>
+</body>
+</html>
