@@ -404,7 +404,7 @@ def test_a_discarded_experiment_loses_its_place(example_project, tmp_path, monke
     with (example_project / "leaderboards/units.yaml").open("a") as stream:
         stream.write("\nchecks: {units_mae: {max: 1000}}\nnotes: Read me first.\n")
     project = ml.project(example_project)
-    base = project.run("example.search", agent="one", experiment_id="keep")
+    base = project.run("example.search", agent="one", experiment_id="keep", hypothesis="It works.")
     wrong = project.run("example.search", task="cross_validation", agent="one", experiment_id="wrong")
     ml.finish_experiment("keep", project=project, conclusion="The model to beat.")
     ml.finish_experiment("wrong", project=project, conclusion="Do not use it.", status="abandoned")
@@ -412,6 +412,7 @@ def test_a_discarded_experiment_loses_its_place(example_project, tmp_path, monke
     kept, discarded = local["entries"]
     assert (kept["run_id"], kept["rank"], kept["failed_checks"]) == (base.run_id, 1, [])
     assert (kept["experiment_status"], kept["conclusion"]) == ("completed", "The model to beat.")
+    assert kept["hypothesis"] == "It works."
     assert (discarded["run_id"], discarded["rank"]) == (wrong.run_id, None)
     assert (discarded["eligible"], discarded["reason"]) == (False, "abandoned")
     assert discarded["conclusion"] == "Do not use it."

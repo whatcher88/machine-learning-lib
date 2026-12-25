@@ -264,7 +264,7 @@ tie_within: 0.01  # Within 1% of the best run that passes every check, two runs 
 notes: The simplest model wins a tie.  # Anything that a reader needs to know.
 ```
 
-`ml leaderboard` adds `failed_checks` and `tied_for_first` to each ranked run, and the three fields under `rules`. A run keeps its place when it fails a check. Each run also has the status and the conclusion of its experiment.
+`ml leaderboard` adds `failed_checks` and `tied_for_first` to each ranked run, and the three fields under `rules`. A run keeps its place when it fails a check. Each run also has the status, the question and the conclusion of its experiment.
 
 A run loses its place when its experiment is closed with `--status abandoned`. Use it for a mistake, such as wrong training rows. An idea that did not work is a result, so close it as completed.
 

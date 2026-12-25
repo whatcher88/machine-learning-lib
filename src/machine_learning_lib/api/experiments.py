@@ -156,14 +156,15 @@ def leaderboard(
         groups = {
             run_id: rest
             for run_id, *rest in db.execute(
-                "SELECT run_id, experiment_id, experiments.status, conclusion "
+                "SELECT run_id, experiment_id, experiments.status, hypothesis, conclusion "
                 "FROM runs LEFT JOIN experiments USING (experiment_id) "
                 "WHERE run_id IN (SELECT unnest(?))",
                 [[e["run_id"] for e in board.entries]],
             ).fetchall()
         }
     for row in body["entries"]:
-        row["experiment_id"], row["experiment_status"], row["conclusion"] = groups[row["run_id"]]
+        names = ("experiment_id", "experiment_status", "hypothesis", "conclusion")
+        row.update(zip(names, groups[row["run_id"]], strict=True))
         row["tracking_status"] = receipts.get(row["run_id"])
         row["findings"] = [
             f["conclusion"] for f in store.findings(row["run_id"]) if f.get("conclusion")
