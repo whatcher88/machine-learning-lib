@@ -5,10 +5,11 @@ from hashlib import sha256
 from typing import Literal
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, PositiveInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 from ..results._tables import digest
 from ..types import Batch, Direction
+from .rules import Range
 
 
 def resolve_logging(
@@ -77,6 +78,10 @@ class LeaderboardSpec(BaseModel):
     compare: Literal["recipe", "test_rows"] = "recipe"
     vary: tuple[str, ...] = ()
     budget: Budget = Budget()
+    # How to read the ranking. No score or place depends on them, so they can change at any time.
+    checks: dict[str, Range] = {}
+    tie_within: float | None = Field(default=None, gt=0, lt=1)
+    notes: str | None = None
 
     @field_validator("vary", mode="before")
     @classmethod
@@ -94,6 +99,15 @@ class LeaderboardSpec(BaseModel):
         if self.compare == "test_rows" and self.vary:
             raise ValueError("compare: test_rows already lets everything vary, so remove vary")
         return self
+
+    @property
+    def reading(self) -> dict | None:
+        """The checks, the tie and the notes, or None if there are none."""
+        rules = self.model_dump(include=set(_READING), exclude_none=True)
+        return {name: rule for name, rule in rules.items() if rule} or None
+
+
+_READING = ("checks", "tie_within", "notes")
 
 
 def _test(plan: dict) -> str:
@@ -176,6 +190,8 @@ class Reference(BaseModel):
     @property
     def comparability_key(self) -> str:
         identity = self.model_dump()
+        for name in _READING:
+            del identity["spec"][name]
         if self.spec.compare == "recipe":
             # Boards saved before this option must keep their key.
             del identity["spec"]["compare"]
@@ -235,6 +251,8 @@ def freeze(config: dict | LeaderboardSpec, plan: dict) -> Reference:
         ):
             raise ValueError(f"Incomplete reference metric definition for {name}")
         decisions.append((name, direction))
+    if unknown := sorted(set(spec.checks) - set(plan["metric_definitions"])):
+        raise ValueError(f"The checks name metrics that this leaderboard lacks: {unknown}")
     if trainer["direction"] != decisions[0][1]:
         raise ValueError("Reference objective direction differs from metric definition")
     return Reference(

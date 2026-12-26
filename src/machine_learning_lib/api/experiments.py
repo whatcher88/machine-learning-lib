@@ -137,20 +137,34 @@ def leaderboard(
                 db, name, version, task=task, fold_plan=fold_plan, confirmations=receipts
             )
     body = asdict(board)
+    # The file can change how to read the ranking of its own version. Others keep what was saved.
+    rules = spec
+    if (handle.leaderboards / f"{name}.yaml").is_file():
+        saved = board_spec(handle, name)
+        rules = saved if saved.version == version else spec
+    ranked = [row for row in body["entries"] if row["rank"] is not None]
+    judged = ranking.judge(rules, board.decisions[0][0], [row["metrics"] for row in ranked])
+    for row, answer in zip(ranked, judged, strict=True):
+        row.update(answer)
     body.update(
         source=source,
+        rules=rules.reading,
         budget=spec.budget.model_dump(),
         last_sync=tracking.db_status(store)["last_sync"],
     )
     with store._connection() as db:
-        groups = dict(
-            db.execute(
-                "SELECT run_id, experiment_id FROM runs WHERE run_id IN (SELECT unnest(?))",
+        groups = {
+            run_id: rest
+            for run_id, *rest in db.execute(
+                "SELECT run_id, experiment_id, experiments.status, hypothesis, conclusion "
+                "FROM runs LEFT JOIN experiments USING (experiment_id) "
+                "WHERE run_id IN (SELECT unnest(?))",
                 [[e["run_id"] for e in board.entries]],
             ).fetchall()
-        )
+        }
     for row in body["entries"]:
-        row["experiment_id"] = groups[row["run_id"]]
+        names = ("experiment_id", "experiment_status", "hypothesis", "conclusion")
+        row.update(zip(names, groups[row["run_id"]], strict=True))
         row["tracking_status"] = receipts.get(row["run_id"])
         row["findings"] = [
             f["conclusion"] for f in store.findings(row["run_id"]) if f.get("conclusion")

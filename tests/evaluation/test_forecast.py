@@ -83,3 +83,36 @@ def test_names_follow_the_populations_and_a_total_has_no_better_side():
         Registry().lookup("evaluation", "unit_forecast").create(
             date="day", product="item", main="main", populations=["all_rows"]
         )
+
+
+def test_the_same_sales_can_be_counted_in_another_way():
+    """Without the largest orders, for example. Only the main rows are scored against it."""
+    rows = ROWS.assign(usual=[4, 0, 6, 5, 1, 0])
+    spec = ComponentSpec("unit_forecast", {**SPEC.parameters, "other_units": ["usual"]})
+    context = rows[["day", "item", "main", "restocked", "usual"]]
+    batch = Batch(rows[["forecast"]], rows["units"].astype(float), context=context)
+    value = Predictions(rows[["forecast"]].astype(float).set_axis(["value"], axis=1))
+    scores = evaluate(batch, value, (spec,)).scalars
+    # Usual units 15, forecast 17, errors 2, 2, 2 and 0.
+    assert scores["rmse_usual"] == pytest.approx((12 / 4) ** 0.5)
+    assert scores["total_vs_sales_usual"] == pytest.approx(17 / 15 - 1)
+    assert scores["absolute_error_share_usual"] == pytest.approx(6 / 15)
+    assert scores["rmse"] == score().scalars["rmse"]
+
+
+def test_other_units_must_be_numbers_with_their_own_name():
+    entry = Registry().lookup("evaluation", "unit_forecast")
+    with pytest.raises(ValueError, match="different"):
+        entry.create(**SPEC.parameters, other_units=["restocked"])
+    rows = ROWS.assign(usual=[4, 0, 6, None, 1, 0])
+    context = rows[["day", "item", "main", "restocked", "usual"]]
+    batch = Batch(rows[["forecast"]], rows["units"].astype(float), context=context)
+    value = Predictions(rows[["forecast"]].astype(float).set_axis(["value"], axis=1))
+    spec = ComponentSpec("unit_forecast", {**SPEC.parameters, "other_units": ["usual"]})
+    with pytest.raises(ValueError, match="usual"):
+        evaluate(batch, value, (spec,))
+
+
+def test_a_board_that_does_not_use_other_units_keeps_its_identity():
+    entry = Registry().lookup("evaluation", "unit_forecast")
+    assert "other_units" not in entry.settings(SPEC.parameters)

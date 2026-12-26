@@ -35,13 +35,13 @@ def dashboard(*, project=None, wandb=None, output=None, client=None) -> dict:
     if wandb is not None:
         if wandb.count("/") != 1 or not all(wandb.split("/")):
             raise ValueError("Expected ENTITY/PROJECT")
-        path, folder, references = wandb, Path.cwd() / "exports", {}
+        path, folder, rules = wandb, Path.cwd() / "exports", {}
     else:
         tracked = tracked_project(project)
         path = _source(tracked.entity, tracked.name, client)
-        folder, references = tracked.folder, tracked.references
+        folder, rules = tracked.folder, tracked.rules
     rows, others = read_runs(client, path)
-    boards = arrange(rows, references=references)
+    boards = arrange(rows, rules=rules)
     data = {"source": path, "read_at": datetime.now(UTC).isoformat(), "boards": boards}
     target = Path(output).expanduser().resolve() if output else folder / "dashboard.html"
     _write(target, render(data))

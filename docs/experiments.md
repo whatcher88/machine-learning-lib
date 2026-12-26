@@ -255,6 +255,19 @@ The [units policy](../tests/fixtures/example/leaderboards/units.yaml) allows cha
 
 By default, everything outside `vary` must match the reference. Set `compare: test_rows` instead to rank models that were trained on different data or with different inputs. Then only the test must match: the project, the problem, the scored rows, their answers and the measures. Leave `vary` out, because everything else may already change. The scored rows match when their keys, order, answers and context columns are equal, including the column types, so prepare every dataset from the same file of test rows.
 
+Three more fields help to read a ranking. They never change a score or a place, so you can edit them without a new version:
+
+```yaml
+checks:  # What a run must also meet. Give min, max or both. The limits themselves pass.
+  total_vs_sales: {min: -0.10, max: 0.10}
+tie_within: 0.01  # Within 1% of the best run that passes every check, two runs are tied.
+notes: The simplest model wins a tie.  # Anything that a reader needs to know.
+```
+
+`ml leaderboard` adds `failed_checks` and `tied_for_first` to each ranked run, and the three fields under `rules`. A run keeps its place when it fails a check. Each run also has the status, the question and the conclusion of its experiment.
+
+A run loses its place when its experiment is closed with `--status abandoned`. Use it for a mistake, such as wrong training rows. An idea that did not work is a result, so close it as completed.
+
 The first reservation pins the board version. A changed reference requires a new version. Each eligible entry must reproduce the scoring fingerprint, selected folds, metric and direction. Exact ties share rank. Check `reason` on excluded entries. A validation preview checks the budget without reserving an attempt. A failed enabled attempt still counts. The time limit excludes over-budget results at completion.
 
 Use `--agent` or `ML_AGENT` to distinguish competitors. The default is `local`. CLI `--leaderboard` or `--no-leaderboard` overrides task `log_to_leaderboard`, which overrides template `leaderboard.enabled`. A named board is required to opt in. Replays and adversarial diagnostics stay outside the competition. Tracking and leaderboard membership are separate settings.
