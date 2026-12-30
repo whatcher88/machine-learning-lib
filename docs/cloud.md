@@ -174,7 +174,7 @@ The [public workflow tests](../tests/cloud/s3/test_workflow.py) exercise the CLI
 
 ### Why these boundaries
 
-Fortify separates CPU and GPU images and stages a configuration for each job in `fortify_machine_learning/backends/sagemaker.py`. PC Factory resolves a project image for its distribution job in `src/pcfactory/sagemaker.py`. This library shares the training entry point and keeps the image choice in the project profile. Both paths verify the consumer wheel used for custom components. Legacy artifact translation and distribution logic stay with the eventual consumer migrations.
+Of the two earlier projects, the fraud one separates CPU and GPU images and stages a configuration for each job. The retail one resolves a project image for its distribution job. This library shares the training entry point and keeps the image choice in the project profile. Both paths verify the consumer wheel used for custom components. Legacy artifact translation and distribution logic stay with the eventual consumer migrations.
 
 ### Exit checks
 

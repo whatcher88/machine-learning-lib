@@ -45,7 +45,7 @@ Use the run ID returned by `ml run` in place of `example-001`. See the [quicksta
 
 Export the small public API from the library root. Keep optional dependencies behind adapter methods and check availability when selected. Every `__init__.py` contains only a package docstring, imports and an optional list of public names. Put implementations in named files. The [package checks](../tests/contracts/test_package_layout.py) enforce this convention in both the library and its sample projects.
 
-Use the [shared component review](component-review.md) when planning work from Fortify or PC Factory. Each assignment should identify related source modules in both projects, explain what can be shared, and include a test of the behavior being carried over. Record a reason and scope for any differences. Consumer installation and production parity have separate acceptance tests.
+Use the [shared component review](component-review.md) when planning work from either earlier project. Each assignment should identify related source modules in both projects, explain what can be shared, and include a test of the behavior being carried over. Record a reason and scope for any differences. Consumer installation and production parity have separate acceptance tests.
 
 **Python 3.11** is the minimum version. The offline runtime uses POSIX file locks, a compatible interpreter, `venv` and `ensurepip`.
 
@@ -222,7 +222,7 @@ Validate the manifest version, allowed member paths, declared sizes, digests and
 **Prepare the environment.** The isolated worker provisioner and the deployment process use the same offline installation step. Start with a clean private environment containing the locked dependencies. For a project wheel, install the verified file staged there.
 
 ```bash
-python -m pip install --no-index --no-deps ./packages/pcfactory_ml-1.0.0-py3-none-any.whl
+python -m pip install --no-index --no-deps ./packages/retail_ml-1.0.0-py3-none-any.whl
 python -m pip check
 ```
 
@@ -305,11 +305,11 @@ The shared library publishes a CPU base image and a compatible GPU variant. Each
 images:
   cpu:
     base: machine-learning-lib-cpu:1.0.0
-    repository: pcfactory-ml-cpu
+    repository: retail-ml-cpu
     receipt: images/cpu.json
   torch-gpu:
     base: machine-learning-lib-gpu:1.0.0
-    repository: pcfactory-ml-gpu
+    repository: retail-ml-gpu
     receipt: images/torch-gpu.json
 ```
 
@@ -351,6 +351,6 @@ Publish run files first and a completion manifest last. The manifest includes re
 
 Begin these checks separately when each project adopts the library. They apply to that migration and do not gate the shared library release. Keep the project source trees separate. Record original, converted and normalized configurations, preserve versioned import fixtures and report unsupported legacy fields by path.
 
-- **Fortify.** Adapt one binary template. Compare identical keyed fixtures through both paths, preserving amount weighting and operating-point tie rules.
-- **PC Factory.** Compare a Python 3.11 consumer image with the existing 3.9 image. If a legacy model cannot load, keep the old predictor isolated and use keyed reference predictions for offline comparison. Recover the missing template parent or document the reconstructed fixture. Test class-bin conversion, regression inverse transform, threshold boundaries and clipping. Package the two frozen downstream predictors before shipping. Preserve forecast date and branch identity.
-- **PC Factory forecast baseline.** Before enabling correction, align 14-day forecasts with completed observations by forecast origin. Compare mean signed error, MAE, unit totals, zero forecasts with sales and coverage by department. Report budget-adjusted results separately.
+- **Fraud project.** Adapt one binary template. Compare identical keyed fixtures through both paths, preserving amount weighting and operating-point tie rules.
+- **Retail project.** Compare a Python 3.11 consumer image with the existing 3.9 image. If a legacy model cannot load, keep the old predictor isolated and use keyed reference predictions for offline comparison. Recover the missing template parent or document the reconstructed fixture. Test class-bin conversion, regression inverse transform, threshold boundaries and clipping. Package the two frozen downstream predictors before shipping. Preserve forecast date and branch identity.
+- **Retail forecast baseline.** Before enabling correction, align 14-day forecasts with completed observations by forecast origin. Compare mean signed error, MAE, unit totals, zero forecasts with sales and coverage by department. Report budget-adjusted results separately.

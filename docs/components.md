@@ -128,7 +128,7 @@ Constructor arguments describe the recipe and must have declared types, defaults
 The base class is for implementing a new model family. Adapters implement the methods common to a family, including persistence and prediction normalization. A new sklearn-compatible estimator can use the `SklearnEstimator` adapter with a constructor for an unfitted native model. The adapter forwards only declared fit options and takes the positive column using `classes_`.
 
 ```python
-# src/pcfactory_ml/estimators/forest.py
+# src/retail_ml/estimators/forest.py
 from machine_learning_lib import register
 from machine_learning_lib.pipeline.estimators.sklearn import SklearnEstimator
 
@@ -153,7 +153,7 @@ Only the adapter author imports the native dependency. With `importance_method` 
 Export both implementations from the same category. A template selects `forest` or `sales_net` by its decorator name.
 
 ```python
-# src/pcfactory_ml/estimators/__init__.py
+# src/retail_ml/estimators/__init__.py
 from .forest import SalesForest
 from .sales_net import SalesNet
 ```

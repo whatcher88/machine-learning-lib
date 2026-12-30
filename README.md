@@ -1,5 +1,14 @@
 # machine-learning-lib
 
+**Train, evaluate and compare tabular machine learning models from a YAML recipe, in Python or through a coding agent.**
+
+Describe a model in YAML and run it with one command. Each run records its resolved recipe, data, metrics and model in a local DuckDB database, so you can inspect any result, rank it on a leaderboard and replay it later.
+
+- **Problems.** Binary classification, multiclass classification and regression.
+- **Models.** Logistic regression, linear regression and random forests are built in. CatBoost, LightGBM, XGBoost and PyTorch networks are optional extras.
+- **Where it runs.** On your machine, or on Amazon SageMaker with the same recipe.
+- **Background.** [How to build a machine learning framework for your team](docs/how-to-build-a-small-ml-framework-for-agents-revised.md) explains the ideas behind the library.
+
 **[Interactive HTML guide](docs/guide.html)** — Download and open this file in a browser. Quickstart walks through one shopping session, the YAML that defines the model, and the same training request in the terminal, in Python or through a coding agent. The guide works offline and includes a downloadable [storefront project](examples/storefront) with 3,400 synthetic sessions.
 
 **For experiments, start with project YAML and the JSON CLI.** Agents can discover components, edit a recipe, validate its resolved plan, run a task and inspect the recorded results by ID. Project authors implement and [export custom components](docs/components.md#project-registry) once. Agents can select and tune them by name without writing Python.
@@ -282,5 +291,5 @@ python -m pip check
 - [Run the offline test suite](tests/README.md)
 - [Library design](docs/design.md)
 - [Component contracts](docs/components.md)
-- [Shared component review for Fortify and PC Factory](docs/component-review.md)
+- [Shared component review](docs/component-review.md)
 - [Implementation plan](docs/implementation.md)

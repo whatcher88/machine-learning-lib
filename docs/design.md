@@ -4,9 +4,9 @@
 
 The examples specify the proposed public API. [Implementation plan](implementation.md) covers the delivery sequence and acceptance tests. [Component contracts](components.md) defines what each extension implements.
 
-An experiment should start with a question a project can answer. For example, **if we replace PC Factory’s first classifier, does the final 14-day forecast improve?** An agent can change the classifier in YAML, train it, run the existing forecast with two frozen downstream models, and compare the result against a baseline. A person can reproduce that run from Python.
+An experiment should start with a question a project can answer. For example, **if we replace a retail project’s first classifier, does the final 14-day forecast improve?** An agent can change the classifier in YAML, train it, run the existing forecast with two frozen downstream models, and compare the result against a baseline. A person can reproduce that run from Python.
 
-Fortify supplies the execution model. Each project supplies its data semantics, custom components and definition of a win. The library owns reproducibility, training, scoring and recording the comparison. **Use a dataset abstraction** so every trainer, evaluator and agent agrees on exactly which rows and columns it may use.
+An earlier fraud project supplies the execution model. Each project supplies its data semantics, custom components and definition of a win. The library owns reproducibility, training, scoring and recording the comparison. **Use a dataset abstraction** so every trainer, evaluator and agent agrees on exactly which rows and columns it may use.
 
 [Example run](#one-experiment) · [Projects](#project-discovery-and-compute-profiles) · [Outputs](#what-each-task-saves) · [Serving](#serving-a-model-with-custom-components) · [DuckDB](#local-results-in-duckdb) · [Agent queries](#how-agents-retrieve-results) · [Data](#dataset-and-training-policy) · [Extensions](#registering-a-project-and-its-components) · [Neural networks](#neural-networks) · [Segments](#segment-evaluation) · [Ranking](#ranking-and-tracking) · [Agent skills](#agent-skills) · [AWS](#running-on-aws) · [Build checklist](#build-checklist)
 
@@ -22,7 +22,7 @@ Fortify supplies the execution model. Each project supplies its data semantics, 
 | What should each task produce? | `tasks.<name>` holds that task’s settings and `outputs` |
 | Where do results compete? | Top-level `leaderboard` applies to every task. [See aggregation and ranking](#leaderboard-rules) |
 
-The PC Factory example predicts whether a product will sell at a branch in the next 14 days. A forecast postprocessor feeds the classifier’s probability into the existing funnel while holding the other two models fixed. The evaluator measures mean absolute error (MAE) in units across all eligible rows, including zero forecasts. This scoring rule and the parameters below are proposals.
+The retail example predicts whether a product will sell at a branch in the next 14 days. A forecast postprocessor feeds the classifier’s probability into the existing funnel while holding the other two models fixed. The evaluator measures mean absolute error (MAE) in units across all eligible rows, including zero forecasts. This scoring rule and the parameters below are proposals.
 
 ```yaml
 # templates/sales14.baseline.yaml
@@ -164,7 +164,7 @@ tasks:
 
 `cv: cross_validation` reuses the fold plan from the same template. Each task owns its outputs. The search space here contains three logistic regression settings. A tree template would tune a parameter such as `depth` instead. For learning curves, `report_at` fixes the point to score on test before fitting begins. It must match one of the listed fractions or windows. `evaluate` receives a model URI or source run ID at invocation.
 
-The frozen bundle declares its downstream inputs, class mapping and target scale. The production adapter looks up extra prediction-time fields by product, branch and date at the prediction cutoff. Only the two listed features enter the classifier. The forecast component applies routing once and emits units. The observed quantity `next14d_cantidad` is available for labels, fitting an optional [forecast correction](#correcting-pc-factory-forecasts) and evaluation. It never enters prediction.
+The frozen bundle declares its downstream inputs, class mapping and target scale. The production adapter looks up extra prediction-time fields by product, branch and date at the prediction cutoff. Only the two listed features enter the classifier. The forecast component applies routing once and emits units. The observed quantity `next14d_cantidad` is available for labels, fitting an optional [forecast correction](#correcting-retail-forecasts) and evaluation. It never enters prediction.
 
 ### Reuse a model definition
 
@@ -216,7 +216,7 @@ tasks:
 
 Resolve parent paths relative to the declaring file. Visit parents left to right, then apply the child. Merge maps recursively. Later scalars and whole lists win, including the segment list above. Changing a component’s `name` replaces the entire component, so CatBoost drops logistic regression’s `C`. Use `null` to clear an optional field. Treat conflicting changes to required fields as validation errors when the resolved recipe is invalid.
 
-Apply shared ancestors once, reject cycles and missing paths, and show the winning source of each field in `--show-resolved`. Store the ordered parent digests with the resolved recipe. Translate Fortify’s `@parent.yaml` at import.
+Apply shared ancestors once, reject cycles and missing paths, and show the winning source of each field in `--show-resolved`. Store the ordered parent digests with the resolved recipe. Translate the fraud project’s `@parent.yaml` at import.
 
 ### Run from Python or the CLI
 
@@ -261,11 +261,11 @@ The project’s root file lists the available resources for the repository. Each
 
 ```yaml
 # mlproject.yaml at the root of the consuming repository
-project_name: pcfactory
+project_name: retail
 templates: templates/
 leaderboards: leaderboards/
 components:
-  package: pcfactory_ml
+  package: retail_ml
 tracking:
   provider: wandb
   required: true
@@ -275,11 +275,11 @@ results:
 images:
   cpu:
     base: machine-learning-lib-cpu:1.0.0
-    repository: pcfactory-ml-cpu
+    repository: retail-ml-cpu
     receipt: images/cpu.json
   torch-gpu:
     base: machine-learning-lib-gpu:1.0.0
-    repository: pcfactory-ml-gpu
+    repository: retail-ml-gpu
     receipt: images/torch-gpu.json
 profiles:
   local:
@@ -322,7 +322,7 @@ Use one marker per independently configured ML project. A project can contain ma
 ```text
 retail/
   pyproject.toml
-  src/pcfactory_ml/
+  src/retail_ml/
   projects/
     sales14/
       mlproject.yaml
@@ -398,7 +398,7 @@ Project handles bind a root, registry and result store without changing process-
 
 ## What each task saves
 
-**A task decides how many times to call the trainer and which outputs to save.** The trainer handles one fit in memory. The library persists the task result. This follows Fortify’s `TaskResult` and `persist()` pattern. Four-fold cross-validation fits four pipelines and returns one results table. A separate `train` run fits the model that a consumer can load.
+**A task decides how many times to call the trainer and which outputs to save.** The trainer handles one fit in memory. The library persists the task result. This follows the fraud project’s `TaskResult` and `persist()` pattern. Four-fold cross-validation fits four pipelines and returns one results table. A separate `train` run fits the model that a consumer can load.
 
 **Local tasks write their results to [one DuckDB database](#local-results-in-duckdb). Cloud tasks write files to S3.** Both store the resolved configuration and summary, including status, metrics, dataset and split fingerprints, code and package versions, execution settings and output checksums. On S3 these records are `resolved.yaml` and `summary.json`. In DuckDB they belong to the run row. W&B receives the metrics and output references.
 
@@ -447,7 +447,7 @@ import machine_learning_lib as ml
 trained = ml.run("sales14.trees")
 local_model = ml.load(trained.model_uri)
 exported = ml.load(Path("exports/model.tar.gz"))
-remote = ml.load("s3://example-bucket/projects/pcfactory/runs/train-017/model.tar.gz")
+remote = ml.load("s3://example-bucket/projects/retail/runs/train-017/model.tar.gz")
 ml.sync(profile="cpu-small", run_id="train-017")
 cached = ml.load(ml.get_run("train-017").model_uri)
 ```
@@ -466,7 +466,7 @@ model.tar.gz
   model.pkl           # Fitted pipeline for a joblib-backed model
   assets/             # Optional downstream models and routing policy
   packages/
-    pcfactory_ml-1.0.0-py3-none-any.whl
+    retail_ml-1.0.0-py3-none-any.whl
 ```
 
 For `sales14.trees`, the fitted pipeline contains the imputer, scaler, classifier, calibrator and forecast step. The wheel supplies the implementation of `ForecastFunnelStep`. The two frozen downstream predictors and their routing policy travel as inference assets. For a neural network, the adapter saves architecture parameters, weights and fitted transform state in its own format. The wheel supplies the network class. History, feature importance, the model card and evaluation reports remain separate run outputs.
@@ -506,7 +506,7 @@ If the active environment differs, the default loader reports the required ident
   "release_id": "sales14-003",
   "run_id": "train-017",
   "model": {
-    "uri": "s3://example-bucket/projects/pcfactory/runs/train-017/model.tar.gz",
+    "uri": "s3://example-bucket/projects/retail/runs/train-017/model.tar.gz",
     "sha256": "<archive-digest>"
   },
   "runtime_image": "registry.example.com/ml-inference@sha256:<image-digest>"
@@ -565,8 +565,8 @@ Use a generated, globally unique run ID. Examples use short IDs for readability.
 **Keep `folds.csv` as the standard S3 filename.** Each cross-validation run produces one table with a row for each fold. The run ID in the path makes repeated executions distinct. An explicit standalone export includes enough context to identify it outside the project.
 
 ```text
-S3     projects/pcfactory/runs/cv-017/folds.csv
-S3     projects/pcfactory/runs/cv-018/folds.csv
+S3     projects/retail/runs/cv-017/folds.csv
+S3     projects/retail/runs/cv-018/folds.csv
 Local  .ml/results.duckdb  →  folds WHERE run_id = 'cv-017'
 Export sales14.trees__cross_validation__cv-017__folds.csv
 ```
@@ -655,7 +655,7 @@ Open the existing database with a read-only connection per worker. Project reade
 
 ### Multi-column labels and filters
 
-Use one condition language for boolean `dataset.label.definition` expressions, dataset and trainer filters, and named segments. Fortify and PC Factory already use expression strings for labels. Start with an expression when it reads naturally. For example, a different PC Factory task could predict whether the next 14 days of sales exceed current warehouse stock.
+Use one condition language for boolean `dataset.label.definition` expressions, dataset and trainer filters, and named segments. Both earlier projects already use expression strings for labels. Start with an expression when it reads naturally. For example, a different retail task could predict whether the next 14 days of sales exceed current warehouse stock.
 
 ```yaml
 dataset:
@@ -697,12 +697,12 @@ Eligible rows
     └── otherwise                       → fit
 ```
 
-For example, Fortify’s ClaroPay extract already has a column named `split`. Its values identify training and test rows. The nested YAML block controls the validation holdout.
+For example, a payments extract in the fraud project already has a column named `split`. Its values identify training and test rows. The nested YAML block controls the validation holdout.
 
 ```yaml
 dataset:
   source:
-    uri: data/claropay.parquet
+    uri: data/payments.parquet
     train: "split == 'train'"
     test: "split == 'test'"
   split:
@@ -712,11 +712,11 @@ dataset:
     seed: 42
 ```
 
-With 9,000 rows available for training and 1,000 test rows, this gives 8,100 fit rows, 900 validation rows and the original 1,000 test rows. These counts precede any inner holdouts, training filters or sampling. The Fortify importer maps its legacy `split.test_size` to `split.validation_size` because the fraction applies to rows available for training.
+With 9,000 rows available for training and 1,000 test rows, this gives 8,100 fit rows, 900 validation rows and the original 1,000 test rows. These counts precede any inner holdouts, training filters or sampling. The fraud project importer maps its legacy `split.test_size` to `split.validation_size` because the fraction applies to rows available for training.
 
 ### What the label horizon means
 
-The prepared sales label for date D uses outcomes from D+1 through D+14, inclusive. In the PC Factory example, September supplies validation and October supplies test. A September 16 forecast finishes on September 30 and can be validated. A September 17 forecast needs October 1 sales and would leak test information into validation.
+The prepared sales label for date D uses outcomes from D+1 through D+14, inclusive. In the retail example, September supplies validation and October supplies test. A September 16 forecast finishes on September 30 and can be validated. A September 17 forecast needs October 1 sales and would leak test information into validation.
 
 For this snapshot, labels are final at the close of D+14. Use `trainer.gap_days: 14` so each earlier row satisfies `D + 14 days < B` at every forward boundary B, including folds and calibration windows. Apply the larger of the trainer and task gaps once. The shared filter on `label_available_on` separately ensures that the snapshot includes only labels ready by November 14.
 
@@ -756,7 +756,7 @@ trainer:
 
 For 900 majority and 100 minority rows after training filters, this keeps 200 majority and 100 minority rows. The preprocessor has already learned from the full training fold. Calibration, validation and test receive zero resampling. Sampling and row weights are mutually exclusive unless the sampler declares weight alignment. Log the seed, counts and class proportions at each stage. Calibrate against representative held-out data after changing training prevalence.
 
-This extends Fortify’s existing fit-before-sampling behavior by moving the training filter after preprocessing. Put an exclusion in `dataset.filters` if those rows must be invisible to every learned step. Translate Fortify’s `filters.evaluation` to `filters.eval`. To compare samplers, freeze both filters in a reference template and allow only `trainer.sampling` and the model name to vary. Changing the evaluation population creates a different leaderboard.
+This extends the fraud project’s existing fit-before-sampling behavior by moving the training filter after preprocessing. Put an exclusion in `dataset.filters` if those rows must be invisible to every learned step. Translate its `filters.evaluation` to `filters.eval`. To compare samplers, freeze both filters in a reference template and allow only `trainer.sampling` and the model name to vary. Changing the evaluation population creates a different leaderboard.
 
 ### What belongs in the pipeline
 
@@ -807,7 +807,7 @@ class TrainTask(Task):
 
 **Start with one global calibrator.** Inspect predicted probabilities against observed frequencies by dimension on validation data. For example, among rows scored near 0.30, one department might sell 15% of the time and another 45%. If that pattern persists across folds, try separate calibrators by department. A difference in sales volume alone is insufficient evidence.
 
-Fortify already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the PC Factory example, include `gerencia` in `dataset.inference_context` for routing and in `dataset.context` for reporting.
+The fraud project already fits separate calibrators for routed experts. The shared library can also use a single estimator with several calibrators. For the retail example, include `gerencia` in `dataset.inference_context` for routing and in `dataset.context` for reporting.
 
 ```yaml
 pipeline:
@@ -828,7 +828,7 @@ pipeline:
 4. Compare global and grouped candidates on the same validation rows using reliability tables, Brier score or log loss, alongside the project objective. Check the overall result and each group. Select the policy before shared-test scoring and repeat fitting independently within each fold.
 5. Save the global and group calibrators, routing field, group mapping, eligibility limits and fallback policy with the pipeline. Include routing inputs in the inference schema and verify prediction parity after reload. Changing a reporting dimension only needs a new report. Changing calibration requires fitting and versioning the calibration state.
 
-### Correcting PC Factory forecasts
+### Correcting retail forecasts
 
 **Which output is misaligned?** The answer determines which stage to fit.
 
@@ -838,7 +838,7 @@ pipeline:
 | The funnel forecasts 120 units for a group and 100 are observed | Quantity correction after the three-model funnel | Signed unit error, unit MAE and aggregate totals |
 | Totals align before allocation but daily branch allocations drift | Project budget allocation and its inputs | Before/after totals at the same aggregation level |
 
-PC Factory’s `ForecastFunnel.predict` applies routing, reverses the optional log transform and clips negative values. `predict_with_budget` then allocates the forecast. First reconcile product, branch, date, horizon and label availability. Check for missing rows, duplicated joins, returns and stock-outs. These are hypotheses to test. The review did not establish the cause or size of a live bias.
+The retail project’s `ForecastFunnel.predict` applies routing, reverses the optional log transform and clips negative values. `predict_with_budget` then allocates the forecast. First reconcile product, branch, date, horizon and label availability. Check for missing rows, duplicated joins, returns and stock-outs. These are hypotheses to test. The review did not establish the cause or size of a live bias.
 
 For a unit mismatch, compare the unadjusted baseline with this optional project postprocessor. The example learns a factor from historical forecasts with complete observations. The period and minimum support are illustrative.
 
@@ -889,14 +889,14 @@ The direct caller owns partition selection and outcome maturity. The pipeline ch
 
 ## Registering a project and its components
 
-**Decorate the implementation, import it in its category, then use the short name in YAML.** The project root declares `components.package: pcfactory_ml` once. The root `pcfactory_ml/__init__.py` can stay empty. Each category owns its public imports. Keep dependencies and packaging in `pyproject.toml`.
+**Decorate the implementation, import it in its category, then use the short name in YAML.** The project root declares `components.package: retail_ml` once. The root `retail_ml/__init__.py` can stay empty. Each category owns its public imports. Keep dependencies and packaging in `pyproject.toml`.
 
 ### Add a custom metric
 
 **1. Define the function.** The decorator attaches a name, expected input and optimization direction. The function remains callable directly from Python.
 
 ```python
-# src/pcfactory_ml/metrics/units.py
+# src/retail_ml/metrics/units.py
 import numpy as np
 from machine_learning_lib import register
 
@@ -908,7 +908,7 @@ def units_mae(actual, predicted):
 **2. Export the function.** Add one import in the category's `__init__.py`. Import the decorated object explicitly so that other functions in the same file stay private.
 
 ```python
-# src/pcfactory_ml/metrics/__init__.py
+# src/retail_ml/metrics/__init__.py
 from .units import units_mae
 ```
 
@@ -919,11 +919,11 @@ from .units import units_mae
 For `pipeline.estimator.name: sales_net`, the library looks in the project's estimator category. The [network class](#neural-networks) declares `@register.estimator("sales_net")`. The category exports it with one import.
 
 ```python
-# src/pcfactory_ml/estimators/__init__.py
+# src/retail_ml/estimators/__init__.py
 from .sales_net import SalesNet
 ```
 
-1. Bind the project handle to its own registry and the built-in catalog. When a custom estimator is requested, import `pcfactory_ml.estimators` and collect the decorated objects it exports. The library never walks the source tree.
+1. Bind the project handle to its own registry and the built-in catalog. When a custom estimator is requested, import `retail_ml.estimators` and collect the decorated objects it exports. The library never walks the source tree.
 2. Validate the estimator base class, public name and parameters. Resolve `sales_net` to `SalesNet` and create a fresh instance for each fit. Report duplicate names with both source paths. An unexported component is unavailable even if its file exists.
 3. Use `ml validate` with `--show-resolved` on the template that selects the network to see the implementation. Record the kind, name, Python path and package identity for replay. A second project can independently define its own `sales_net`.
 
@@ -934,7 +934,7 @@ An import loads **the whole category**. Put optional dependencies inside the met
 ```text
 retail/
   pyproject.toml
-  src/pcfactory_ml/
+  src/retail_ml/
     __init__.py
     warehouse.py
     sources/          __init__.py, daily_sales.py
@@ -947,9 +947,9 @@ retail/
 ```
 
 ```python
-# src/pcfactory_ml/sources/daily_sales.py
+# src/retail_ml/sources/daily_sales.py
 from machine_learning_lib import DatasetSource, register
-from pcfactory_ml.warehouse import read_snapshot
+from retail_ml.warehouse import read_snapshot
 
 @register.source("daily_sales")
 class DailySales(DatasetSource):
@@ -958,14 +958,14 @@ class DailySales(DatasetSource):
 ```
 
 ```python
-# src/pcfactory_ml/sources/__init__.py
+# src/retail_ml/sources/__init__.py
 from .daily_sales import DailySales
 ```
 
 ```python
-# src/pcfactory_ml/evaluators/forecast.py
+# src/retail_ml/evaluators/forecast.py
 from machine_learning_lib import Evaluator, Report, register
-from pcfactory_ml.metrics import units_mae
+from retail_ml.metrics import units_mae
 
 @register.evaluator("forecast_metrics")
 class ForecastMetrics(Evaluator):
@@ -979,14 +979,14 @@ class ForecastMetrics(Evaluator):
 ```
 
 ```python
-# src/pcfactory_ml/evaluators/__init__.py
+# src/retail_ml/evaluators/__init__.py
 from .forecast import ForecastMetrics
 ```
 
 The two forecast stages use `@register.postprocessor("forecast")` and `@register.postprocessor("unit_bias")` on their respective classes.
 
 ```python
-# src/pcfactory_ml/postprocessors/__init__.py
+# src/retail_ml/postprocessors/__init__.py
 from .forecast import ForecastFunnelStep
 from .unit_bias import UnitBias
 ```
@@ -1074,7 +1074,7 @@ Lightning puts the loss computation in `LightningModule.training_step` and the o
 The built-in `tabular_mlp`, `ft_transformer` and project networks use the same `TorchEstimator` adapter. Each network composes reusable layers in Python. The [estimator category](#how-a-name-becomes-a-class) exports the following class as `sales_net`.
 
 ```python
-# src/pcfactory_ml/estimators/sales_net.py
+# src/retail_ml/estimators/sales_net.py
 from machine_learning_lib import register
 from machine_learning_lib.pipeline.estimators.torch import TorchEstimator
 
@@ -1113,7 +1113,7 @@ The [component review](component-review.md) records how both projects' embedding
 
 ## Segment evaluation
 
-**Define dimensions once under `evaluation.segments`.** Each scoring task computes a report on the same population as its overall score. PC Factory can group by branch or department using the column list in the baseline. Fortify can use a map of dimensions, named segments and conditions, matching its existing `_evaluation.yaml` format.
+**Define dimensions once under `evaluation.segments`.** Each scoring task computes a report on the same population as its overall score. The retail project can group by branch or department using the column list in the baseline. The fraud project can use a map of dimensions, named segments and conditions, matching its existing `_evaluation.yaml` format.
 
 ```yaml
 # reports/amount-and-payer.yaml
@@ -1133,7 +1133,7 @@ Include referenced fields in features, keys or evaluation context. Validate expr
 
 ### When reports are calculated
 
-- **Train and evaluate.** Compute overall predictions once, then score each segment plus an all-rows reference. Use the same evaluator, weights and units. For Fortify, apply the model’s global threshold across segments and report recall, action share, missed value and sample counts. An optional segment-specific threshold is a labeled diagnostic. For PC Factory, slice the final forecast errors after the funnel runs.
+- **Train and evaluate.** Compute overall predictions once, then score each segment plus an all-rows reference. Use the same evaluator, weights and units. For the fraud project, apply the model’s global threshold across segments and report recall, action share, missed value and sample counts. An optional segment-specific threshold is a labeled diagnostic. For the retail project, slice the final forecast errors after the funnel runs.
 - **Cross-validation.** For each fold model, compute segment metrics on the shared test rows. Report mean, sample standard deviation and valid fold count for each segment. Record population size once. Four evaluations of the same 200 orders still represent 200 orders.
 - **Tuning, feature selection and curves.** Compute test segment reports for the validation-selected or predefined point. Record its ID. Keep any per-trial validation diagnostics under the validation split.
 - **Sparse groups.** Preserve counts and mark undefined values with a reason, such as no positives. Report partial fold coverage. Segment breakdowns are diagnostic by default. A segment can affect rank only through an objective or constraint declared before the competition.
@@ -1165,12 +1165,12 @@ Store `segments` in DuckDB and export `segments.csv` or Parquet on S3. Include r
 
 ## Ranking and tracking
 
-### How Fortify would declare its objective
+### How the fraud project would declare its objective
 
-Fortify’s reference project measures how much positive transaction value the model catches near a false-positive rate (FPR) of 1%, with average precision (`auc_pr`) as the tie-breaker. Its operating point uses the closest achievable weighted FPR and the highest recall at that FPR. Report the achieved rate so readers can see when it exceeds the target. A strict cap would be a different metric version.
+The fraud reference project measures how much positive transaction value the model catches near a false-positive rate (FPR) of 1%, with average precision (`auc_pr`) as the tie-breaker. Its operating point uses the closest achievable weighted FPR and the highest recall at that FPR. Report the achieved rate so readers can see when it exceeds the target. A strict cap would be a different metric version.
 
 ```yaml
-# Fragment for a Fortify binary template
+# Fragment for a fraud binary template
 trainer:
   name: standard
   seed: 42
@@ -1279,7 +1279,7 @@ Rank completed, verified, in-budget entries at full precision using the referenc
 
 ### One W&B run per task invocation
 
-Use **Weights & Biases (W&B)** as the first tracking provider. Preserve Fortify’s naming convention. W&B project = `project_name`, group = `model_name`, job type = task, display name = `{model_name}-{task}`. The run ID identifies a particular attempt. Store dataset and leaderboard tags, actor, agent model/version, hypothesis, parent run, seed, git revision, resolved config, component package versions, backend, time and resource use. Record cost when available.
+Use **Weights & Biases (W&B)** as the first tracking provider. Preserve the fraud project’s naming convention. W&B project = `project_name`, group = `model_name`, job type = task, display name = `{model_name}-{task}`. The run ID identifies a particular attempt. Store dataset and leaderboard tags, actor, agent model/version, hypothesis, parent run, seed, git revision, resolved config, component package versions, backend, time and resource use. Record cost when available.
 
 Keep trial and fold details in the [task outputs](#what-each-task-saves). W&B also shows the settings, training curves, feature importance and fold table [next to the verified record](experiments.md#optional-tracking). Use `job_type` as the visible task column. Store the resolved logging flag separately from W&B tracking status so an opted-out run stays outside the leaderboard after sync.
 
@@ -1431,17 +1431,19 @@ Start compatibility work for each consumer when that project begins [migration](
 
 | Project | Reuse and adapt | Evidence of compatibility |
 |---|---|---|
-| Fortify | Translate `@parent.yaml`, column groups, estimator aliases, sampling, training strategy and evaluation settings. Preserve preassigned holdouts, weighted metrics, segment reports and W&B summary names. | Replay a frozen CatBoost fixture. Compare row membership, transformed features, probabilities, weighted operating points, segment counts and reload behavior. |
-| PC Factory | Translate `dataset.splits`, derived labels and saved splits. Map older multiclass and regression templates separately, including upstream model filters. Keep budget allocation and optimization in the project. | Swap one stage at a time in `ForecastFunnel`. Check binary vector, multiclass column order and `argmax + 1`, regression inverse transform, thresholds, nonnegative output and product/branch totals. |
+| Fraud project | Translate `@parent.yaml`, column groups, estimator aliases, sampling, training strategy and evaluation settings. Preserve preassigned holdouts, weighted metrics, segment reports and W&B summary names. | Replay a frozen CatBoost fixture. Compare row membership, transformed features, probabilities, weighted operating points, segment counts and reload behavior. |
+| Retail project | Translate `dataset.splits`, derived labels and saved splits. Map older multiclass and regression templates separately, including upstream model filters. Keep budget allocation and optimization in the project. | Swap one stage at a time in `ForecastFunnel`. Check binary vector, multiclass column order and `argmax + 1`, regression inverse transform, thresholds, nonnegative output and product/branch totals. |
 
-PC Factory’s legacy loader expects `model.tar.gz` with a root `model.pkl`. Provide a compatibility exporter or a project store adapter and verify it with the current loader. Preserve old class import paths through a compatibility package when loading existing artifacts. The inspected binary candidate references a missing `base.yaml`. Recover that parent or reconstruct an explicit fixture before claiming historical parity.
+The retail project’s legacy loader expects `model.tar.gz` with a root `model.pkl`. Provide a compatibility exporter or a project store adapter and verify it with the current loader. Preserve old class import paths through a compatibility package when loading existing artifacts. The inspected binary candidate references a missing `base.yaml`. Recover that parent or reconstruct an explicit fixture before claiming historical parity.
 
 ### Source notes
 
-The design draws on these local checkouts. Paths are relative to their respective repository roots.
+The design draws on two earlier training codebases. Both are private, and this library does not depend on either.
 
-- **Fortify** (`fortify-machine-learning`, `f537486`) — `fortify_machine_learning/{registry,run,trainer,tracking,summary,inspect}.py`, `tasks/{_runner,train,tune}.py`, `evaluation/{metrics/binary,segments}.py`, `backends/sagemaker.py`, the ClaroPay baseline and scoreboard, `.claude/skills/experiment/SKILL.md` and `docs/EXPERIMENT_NAMING_AND_LEADERBOARD.md`.
-- **PC Factory** (`pcfactory-machine-learning`, `56528ae`) — `src/machine_learning/{config,dataset/core,model/pipeline,task/train}.py`, `projects/machine_learning_models/` configs and binary metrics, and `src/pcfactory/optimization/{data,funnel}.py`. Both ML trees include `model/estimators/pytorch/`.
+- **Fraud project.** Binary classifiers scored by the transaction value they catch at a fixed false-positive rate. It contributes the registry, the task runner, the trainer, tracking, weighted binary metrics, segment reports, the SageMaker backend and the experiment skill.
+- **Retail project.** A three-model funnel that forecasts 14-day sales for each product and branch. It contributes the configuration and dataset handling, the pipeline, the training task, the binary metrics and the forecast funnel.
+
+Both include PyTorch estimators.
 
 ## Build checklist
 
@@ -1470,7 +1472,7 @@ The [Milestone 1 release checks](checkpoint.md#milestone-1-release-checks) cover
 ### Decisions for review
 
 1. **Competition protocol.** Select configurations on validation, rank all eligible tasks on the same frozen test set and reserve a separate period for independent release evaluation.
-2. **PC Factory objective.** Start with unit MAE before budget allocation. If underforecasting and overforecasting have different costs, the project can replace it with a cost function and version the leaderboard.
+2. **Retail objective.** Start with unit MAE before budget allocation. If underforecasting and overforecasting have different costs, the project can replace it with a cost function and version the leaderboard.
 3. **Network declarations.** Start with architecture presets and Python factories. Adopt a richer layer schema only when projects need to edit network topology directly in YAML.
 
 The first end-to-end demonstration should let Claude Code and Codex submit comparable candidates, reproduce the winner from its resolved configuration, and explain how the winning score changes a project decision.

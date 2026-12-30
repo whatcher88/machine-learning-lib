@@ -16,7 +16,7 @@ import sys
 class BlockOptional:
     def find_spec(self, fullname, path, target=None):
         if fullname.split('.')[0] in {
-            'example_ml', 'fortify_machine_learning', 'pcfactory_ml',
+            'example_ml', 'fraud_ml', 'retail_ml',
             'torch', 'sklearn', 'wandb', 'boto3', 'botocore', 'sagemaker',
         }:
             raise AssertionError(fullname)

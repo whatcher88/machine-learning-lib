@@ -344,7 +344,7 @@ Unknown runs, incomplete runs, unsupported charts, ambiguous metrics and unavail
 
 ## Approaches and precedent
 
-The design follows Fortify's `evaluation/chart/base/core.py` and `evaluation/chart/learning_curve.py`. Its learning curve calls `create_chart(chart_type="line", ...)`. Galgo provides shared line and bar functions and templates, but its learning curve also builds traces directly. That would put chart maintenance in both the base and the ML code. Polidato separates query resolution, rendering and delivery in `services/charts/`. Here the saved run reader takes the place of the query.
+The design follows three earlier chart implementations. In the first, a shared chart base draws every chart and the learning curve calls `create_chart(chart_type="line", ...)`. The second provides shared line and bar functions and templates, but its learning curve also builds traces directly. That would put chart maintenance in both the base and the ML code. The third separates query resolution, rendering and delivery. Here the saved run reader takes the place of the query.
 
 The selected approach is **one Plotly renderer with PNG and interactive HTML**. Both outputs use the same figure, so the displayed values, color assignments and labels agree. The PNG can appear directly in chat. HTML retains zoom and hover. The cost is [Kaleido and a compatible Chrome or Chromium installation](https://plotly.com/python/static-image-export/) for PNG generation.
 

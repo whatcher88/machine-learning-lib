@@ -51,7 +51,7 @@ Three parallel sessions started from Milestone 1 at `42d7d5c`. Integration owns 
 
 On December 14, 2026, the code at `65788e6` passed **429 tests** with no skips on macOS and Python 3.11.8. The suite ran outside the checkout from a wheel with CatBoost 1.2.10, LightGBM 4.7.0, XGBoost 3.2.0 and Torch 2.15.0. All 136 Python modules in the wheel and installed package matched the source files byte for byte. The core editable environment passed **363 tests** and skipped the 66 optional model cases. Both runs disabled package index access and treated warnings as errors.
 
-The [shared component review](component-review.md) traces the changes to Fortify and PC Factory and records differences for migration. The installed CLI resolved a regression recipe with a project trainer and the `random_forest` shorthand to `random_forest_regressor`. The Python API trained it with numeric, boolean and string columns, constant fills, rare-level grouping and ordinal encoding. After moving the sample project source away, isolated prediction reproduced all 12 saved rows exactly.
+The [shared component review](component-review.md) traces the changes to the two earlier projects and records differences for migration. The installed CLI resolved a regression recipe with a project trainer and the `random_forest` shorthand to `random_forest_regressor`. The Python API trained it with numeric, boolean and string columns, constant fills, rare-level grouping and ordinal encoding. After moving the sample project source away, isolated prediction reproduced all 12 saved rows exactly.
 
 A separate archive check trained 15 pipelines with the previous library wheel at `017985f`. It covered all three problems for random forest, CatBoost, LightGBM, XGBoost and the tabular MLP. The new wheel loaded each verified archive and reproduced the saved predictions exactly. This check exercises the library codecs with a synthetic runtime lock. The installed-worker tests exercise real locks.
 
@@ -197,4 +197,4 @@ Use the [design checklist](design.md#build-checklist) for cross-milestone gates.
 |---|---|
 | [Clients and tracking](design.md#agent-skills) | Exercise discovery and submission in the two actual clients. The CPU run verified W&B metric readback. Cross-client ranking and publication from inside SageMaker remain separate checks. |
 | [Cloud extensions](design.md#running-on-aws) | Verify the CUDA recipe on a GPU host before claiming hardware parity. Production serving still needs its deployment and rollback checks. |
-| [Adoption](design.md#project-adoption) | Start Fortify and PC Factory translators, original artifact compatibility and project-specific parity when each consumer begins migration. |
+| [Adoption](design.md#project-adoption) | Start the fraud and retail project translators, original artifact compatibility and project-specific parity when each consumer begins migration. |
