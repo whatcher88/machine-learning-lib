@@ -1,6 +1,7 @@
 """The rows of a leaderboard, and the one scoring of a table of predictions on them."""
 
 from dataclasses import replace
+from math import log
 
 import duckdb
 import pandas as pd
@@ -229,3 +230,48 @@ def test_a_key_of_two_columns_puts_the_predictions_in_order(board, tmp_path):
     other = entry.set_axis(pd.MultiIndex.from_tuples([*keys[:3], ("a", 9)], names=pairs.key))
     with pytest.raises(ValueError, match="1 rows .* have no prediction and 1 predictions"):
         score_entry(pairs, table, other)
+
+
+@pytest.mark.parametrize("classes", [[False, True], [True, False]])
+@pytest.mark.parametrize("where", [None, "row_id in ('t1', 't2')"])
+def test_a_class_matrix_of_true_and_false_is_scored_in_any_order(sold, classes, where):
+    # Two columns of true and false look like a mask of the rows. The answers are 1, 0, 1 and 0.
+    board = replace(sold, where=where, auxiliary=("accuracy", "log_loss", "macro_f1"))
+    rows = board_rows(board, "test", columns=())
+    chance = [0.9, 0.5, 0.3, 0.2]
+    chances = {True: chance, False: [0.1, 0.5, 0.7, 0.8]}
+    matrix = pd.DataFrame({label: chances[label] for label in classes}, index=CHANCE.index)
+    entry = Predictions(pd.DataFrame({"probability": chance}, index=CHANCE.index), matrix)
+    # The tie of t2 goes to False, the first in sorted order. t3 is the only miss.
+    expected = {
+        "brier_score": (0.01 + 0.25 + 0.49 + 0.04) / 4,
+        "accuracy": 3 / 4,
+        "log_loss": -(log(0.9) + log(0.5) + log(0.3) + log(0.8)) / 4,
+        "macro_f1": (2 * 2 / (2 + 3) + 2 * 1 / (2 + 1)) / 2,
+    }
+    if where:  # t1 and t2, both hits.
+        expected = {"brier_score": 0.13, "accuracy": 1.0, "macro_f1": 1.0}
+        expected["log_loss"] = -(log(0.9) + log(0.5)) / 2
+    assert score_entry(board, rows, entry).scalars == pytest.approx(expected)
+
+
+def test_a_table_of_two_rows_with_true_and_false_classes_is_scored(sold):
+    board = replace(sold, test="row_id in ('t1', 't2')", auxiliary=("accuracy",))
+    rows = board_rows(board, "test", columns=())
+    fields = CHANCE.iloc[:2]
+    for classes in ([False, True], [True, False]):
+        chances = {True: [0.9, 0.1], False: [0.1, 0.9]}
+        matrix = pd.DataFrame({label: chances[label] for label in classes}, index=fields.index)
+        report = score_entry(board, rows, Predictions(fields, matrix))
+        assert report.scalars == pytest.approx({"brier_score": 0.01, "accuracy": 1.0})
+
+
+def test_classes_of_several_types_have_one_order(sold):
+    board = replace(sold, auxiliary=("accuracy",))
+    rows = board_rows(board, "test", columns=())
+    for extra in (2, "other"):
+        for classes in ([False, True, extra], [extra, True, False]):
+            chances = {False: 0.2, True: 0.5, extra: 0.3}
+            matrix = pd.DataFrame({c: [chances[c]] * 4 for c in classes}, index=CHANCE.index)
+            report = score_entry(board, rows, Predictions(CHANCE, matrix))
+            assert report.scalars["accuracy"] == 0.5

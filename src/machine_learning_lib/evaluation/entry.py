@@ -187,7 +187,9 @@ def score_entry(
     if probabilities is not None:
         # The first of two classes with the same chance wins, so their order cannot be the config's.
         classes = sorted(probabilities, key=lambda label: (isinstance(label, str), label))
-        probabilities = in_order(probabilities[classes])
+        # By position, because pandas can mistake true and false labels for a row mask.
+        columns = probabilities.columns.get_indexer(classes)
+        probabilities = in_order(probabilities.iloc[:, columns])
     report = evaluate(
         Batch(X=counted[[]], y=counted[board.label]),
         Predictions(in_order(predictions.fields), probabilities),
