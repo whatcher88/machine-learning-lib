@@ -20,6 +20,22 @@ from .images import ImageReceipt, catalog
 from .request import TrainingRequest
 
 
+def board_file(plan: dict, snapshot: Path, fetch: Callable[[str], Path]) -> Path | None:
+    """Return the file with the rows of the leaderboard of a job, or None without one."""
+    board = plan.get("board")
+    if not board:
+        return None
+    # Planning resolves one file to one path, so an equal path is the file of the config.
+    if board["uri"] == plan["dataset"]["uri"]:
+        return snapshot
+    if uri := plan.get("board_uri"):
+        return fetch(uri)
+    raise ValueError(
+        "A SageMaker job reads the dataset of the leaderboard from S3, "
+        "or from the rows of the config"
+    )
+
+
 def execute(
     job: TrainingRequest,
     plan: dict,
@@ -29,10 +45,12 @@ def execute(
     lock: bytes,
     wheel: ConsumerWheel | None,
     store: ResultStore,
+    board: Path | None = None,
     on_start: Callable[[], None] | None = None,
 ):
     """Verify launcher evidence before fitting. The plan supplies all recipe fields.
 
+    board is the local file of the rows of the leaderboard, as board_file finds it.
     on_start runs once the attempt is reserved and before any fit.
     """
     job.verify(plan)
@@ -63,8 +81,10 @@ def execute(
     request = project.restore_request(plan, package_digest=job.package_digest)
     if request.dataset.source != "parquet" or not snapshot.is_file():
         raise ValueError("Expected one staged Parquet file")
-    # Rebind only the file location. Keep the original plan and request for the receipt.
+    # Rebind only the file locations. Keep the original plan and request for the receipt.
     bound = replace(request, dataset=replace(request.dataset, uri=snapshot))
+    if board is not None:
+        bound = replace(bound, board=replace(bound.board, uri=str(board)))
     dataset = task_dataset(project, bound)
     if dataset.snapshot_digest != job.input_sha256:
         raise ValueError("Training snapshot differs from validated input")
