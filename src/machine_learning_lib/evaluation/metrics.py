@@ -51,6 +51,29 @@ def mean_absolute_percentage_error(actual, predicted, *, sample_weight=None) -> 
     return float(np.average(abs((y - p) / y), weights=sample_weight))
 
 
+def _totals(actual, predicted):
+    y, p = _regression(actual, predicted)
+    if not len(y):
+        raise UndefinedMetric("no rows")
+    total = y.sum()
+    if total == 0:
+        raise UndefinedMetric("the answer adds up to zero")
+    return y, p, total
+
+
+# No direction: the sign says which way the forecast leans, so neither end is better.
+@register.metric("bias", input="value", unit="fraction")
+def bias(actual, predicted) -> float:
+    _, p, total = _totals(actual, predicted)
+    return float(p.sum() / total - 1)
+
+
+@register.metric("wape", input="value", direction="min", unit="fraction")
+def wape(actual, predicted) -> float:
+    y, p, total = _totals(actual, predicted)
+    return float(abs(y - p).sum() / total)
+
+
 @register.metric("r2", input="value", direction="max", unit="ratio")
 def r2(actual, predicted, *, sample_weight=None) -> float:
     y, p = _regression(actual, predicted)

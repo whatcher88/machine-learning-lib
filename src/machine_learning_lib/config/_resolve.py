@@ -362,7 +362,7 @@ class Selection:
                 )
             if entry.kind == "metric":
                 required = {entry.options["input"]}
-                produced = {entry.name: entry.options["direction"]}
+                produced = {entry.name: entry.options.get("direction")}
             else:
                 try:
                     contract = entry.contract(spec.parameters)
