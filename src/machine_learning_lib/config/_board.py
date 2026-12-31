@@ -170,5 +170,6 @@ def scoring_board(
         where=board.metrics.where,
         tie_break=board.metrics.tie_break,
         auxiliary=board.metrics.auxiliary,
+        segments=tuple(board.segments.items()),
         **dataset,
     )

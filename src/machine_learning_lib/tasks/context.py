@@ -1,5 +1,6 @@
 """Project-bound training and evaluation services."""
 
+from dataclasses import replace
 from functools import cached_property
 
 import pandas as pd
@@ -147,7 +148,7 @@ class LocalTaskContext:
         same = same and (scored.keys.get_indexer(batch.keys) >= 0).all()
         return scored if same else None
 
-    def _score_on_board(self, schema, batch, predictions):
+    def _score_on_board(self, schema, batch, predictions, include_segments):
         """Score the rows of the leaderboard, which on_board put in the scoring batch."""
         board = self.request.board
         # A project's own trainer can choose the class, so the check of the config is not enough.
@@ -157,6 +158,8 @@ class LocalTaskContext:
                 f"This model answers for {schema.positive_class!r}"
             )
         check_labels(schema, batch)
+        if not include_segments:
+            board = replace(board, segments=())
         rows = batch.y.to_frame(board.label)
         if batch.context is not None:
             rows = batch.context.assign(**{board.label: batch.y})
@@ -174,7 +177,7 @@ class LocalTaskContext:
     def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema
         if (scored := self._board_batch(batch)) is not None:
-            report = self._score_on_board(schema, scored, predictions)
+            report = self._score_on_board(schema, scored, predictions, include_segments)
         else:
             # Without a leaderboard of blocks, or on other rows such as those of a fold.
             report = score_predictions(

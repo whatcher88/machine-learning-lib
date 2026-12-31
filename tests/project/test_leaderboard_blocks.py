@@ -130,7 +130,7 @@ def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
     assert request.board == BoardSpec(
         name="units", version=1, uri=str((blocks / "rows.parquet").resolve()), key=("row_id",), label="units",
         label_dtype="float", primary="rmse", test="part == 'test'", validation="part == 'validation'",
-        where="stock > 0", auxiliary=("bias", "wape"),
+        where="stock > 0", auxiliary=("bias", "wape"), segments=(("empty_shelf", "stock <= 0"),),
     )
     assert resolution.sources["evaluation.metrics.1.name"].name == "leaderboard.yaml"
     assert request.options.outputs["predictions"] is True
@@ -475,7 +475,7 @@ def test_the_answer_and_the_types_of_the_leaderboard_reach_the_scoring(blocks):
     project = open_project(blocks)
     batch = task_dataset(project, project.plan("low").request).test
     assert batch.y.dtype == bool and batch.sample_weight is None
-    assert list(batch.context) == ["sold"] and batch.context.attrs["types"]["sold"] == "BIGINT"
+    assert list(batch.context) == ["sold", "stock"] and batch.context.attrs["types"]["sold"] == "BIGINT"
     _, result, evidence = scored(blocks, "low")
     assert result.diagnostics["counts"] == {"rows": 6, "counted_rows": 4} and len(evidence) == 1
     chance = result.tables["predictions"]["probability"][["t1", "t3", "t4", "t5"]]
@@ -690,3 +690,81 @@ def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
     assert found["metrics"] == [{"name": name, "role": role} for name, role in roles]
     waiting = {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5, "status": "not scored yet"}
     assert found["rules"] == {"gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, waiting], "tie_within": 0.01}
+
+
+def segment_rows(table):
+    """The rows of a segments table by group and metric."""
+    return {(r.dimension, r.label, r.metric): r for r in table.itertuples()}
+
+
+def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
+    plan, result, _ = scored(blocks, "low")
+    assert [list(pair) for pair in plan["board"]["segments"]] == [["empty_shelf", "stock <= 0"]]
+    rows = segment_rows(result.tables["segments"])
+    whole, shelf = rows["all", "all", "rmse"], rows["segment", "empty_shelf", "bias"]
+    assert (whole.rows, whole.actual, whole.predicted, whole.split) == (5, 20.0, 16.0, "test")
+    assert whole.value == pytest.approx((6 / 5) ** 0.5)
+    assert (shelf.rows, shelf.actual, shelf.predicted) == (1, 2.0, 9.0)
+    assert shelf.value == pytest.approx(3.5)
+    assert result.metrics["test/rmse"] == pytest.approx((6 / 5) ** 0.5)
+
+
+def test_a_run_on_the_validation_rows_scores_their_segments(blocks):
+    write(blocks, "low", config("low", tasks={"train": {"score_on": "validation"}}))
+    _, result, _ = scored(blocks, "low")
+    table = result.tables["segments"]
+    assert set(table["split"]) == {"validation"}
+    rows = segment_rows(table)
+    assert rows["all", "all", "rmse"].rows == 3
+    # No validation row has an empty shelf.
+    shelf = rows["segment", "empty_shelf", "bias"]
+    assert (shelf.rows, shelf.status) == (0, "undefined")
+
+
+def test_folds_get_the_segments_of_their_leaderboard(blocks):
+    body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
+    source = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    body["dataset"]["source"] = source
+    write(blocks, "low", body)
+    _, result, _ = scored(blocks, "low", task="cross_validation")
+    shelf = segment_rows(result.tables["segments"])["segment", "empty_shelf", "bias"]
+    assert (shelf.value, shelf.std, shelf.valid_folds) == (pytest.approx(3.5), 0.0, 2)
+    assert (shelf.actual, shelf.predicted) == (2.0, 9.0)
+    folds = result.tables["fold_segments"]
+    assert set(folds["fold"]) == {0, 1} and set(folds["label"]) == {"all", "empty_shelf"}
+
+
+def test_a_segment_reads_a_column_that_nothing_else_reads(blocks):
+    # No where, so only the segments ask for a column of the rows.
+    board = {**BOARD, "metrics": {"primary": "rmse"}, "segments": {"high": "even > 4"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+    _, result, _ = scored(blocks, "low")
+    high = segment_rows(result.tables["segments"])["segment", "high", "rmse"]
+    # even is over 4 on t1 and t4, where low says 3 and 8 for 4 and 10.
+    assert (high.rows, high.actual, high.predicted) == (2, 14.0, 11.0)
+
+
+def test_the_segments_are_not_in_the_fingerprints_of_a_run(blocks):
+    seen = []
+    # even is a column that where does not read.
+    for segments in (BOARD["segments"], None, {"high": "even > 4"}):
+        board = {**BOARD, "segments": segments, "gates": BOARD["gates"][:1]}
+        if segments is None:
+            del board["segments"]
+        write(blocks, "leaderboard.yaml", board)
+        plan, result, evidence = scored(blocks, "low")
+        assert ("segments" in result.tables) is (segments is not None)
+        seen.append((prints(plan), evidence, key_of(plan)))
+    assert seen[0] == seen[1] == seen[2]
+
+
+def test_a_caller_can_leave_the_segments_of_the_leaderboard_out(blocks):
+    project = open_project(blocks)
+    request = project.plan("low").request
+    ctx = LocalTaskContext(project, request, task_dataset(project, request))
+    model, _ = ctx.fit(ctx.training_data())
+    batch = ctx.scoring_data("test")
+    predictions = model.predict(batch.X)
+    assert "segments" in ctx.evaluate(batch, predictions).tables
+    plain = ctx.evaluate(batch, predictions, include_segments=False)
+    assert "segments" not in plain.tables and plain.scalars["rmse"] == pytest.approx(1.2**0.5)

@@ -7,7 +7,7 @@ from pandas.api.types import infer_dtype
 
 from ..config._yaml import ConfigError, read_yaml
 from ..data import FoldDataset, load_dataset
-from ..evaluation.entry import board_rows, counted_rows, where_columns
+from ..evaluation.entry import board_rows, counted_rows, segment_columns, where_columns
 from ..ranking import freeze, leaderboard_spec, resolve_logging
 from ..tasks.experiments import experiment_dataset
 from ..types import Batch
@@ -71,7 +71,8 @@ def on_board(dataset, request):
         return dataset
     split = request.options.score_on
     batch = dataset.scoring_data(split)
-    rows = board_rows(board, split, columns=())
+    segmented = segment_columns(board)
+    rows = board_rows(board, split, columns=segmented)
     names = list(batch.keys.names)
     same_key = names == list(board.key)
     found = batch.keys.get_indexer(rows.index) if same_key else [-1] * len(rows)
@@ -99,7 +100,7 @@ def on_board(dataset, request):
         return None if frame is None else frame.iloc[found].set_axis(rows.index)
 
     context = None
-    if read := where_columns(board.where, rows):
+    if read := sorted({*where_columns(board.where, rows), *segmented}):
         context = rows[read]
         context.attrs["types"] = rows.attrs["types"]
     scored = Batch(
