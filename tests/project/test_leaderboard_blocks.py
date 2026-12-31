@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 
 import pandas as pd
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
@@ -77,3 +79,18 @@ def test_a_file_of_the_old_shape_gives_what_it_gave_before(shop):
     assert found["recipe"] == "a5dbf558c6d8182553bf6482ff08f8abf72b9028788927e4cc977fe21c6f0e8a"
     assert evidence == (found["scoring"],)
     assert key_of(plan) == "65ec390d1acb2fc3f30989c2d7feef6e9f6d73a8c0c78e2bf07b04a2c5333632"
+
+def test_a_check_on_a_metric_that_a_file_of_the_old_shape_lacks_is_refused(shop):
+    board = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(shop, "leaderboard.yaml", {**board, "checks": {"r2": {"max": 1.0}}})
+    write(shop, "low", config("low", **OLD))
+    message = "The checks name metrics that this leaderboard lacks: ['r2']"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        scored(shop, "low")
+
+def test_an_unknown_key_in_a_file_of_the_old_shape_is_refused(shop):
+    board = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(shop, "leaderboard.yaml", {**board, "colour": "blue"})
+    write(shop, "low", config("low", **OLD))
+    with pytest.raises(ValidationError, match=r"colour\n\s+Extra inputs are not permitted"):
+        scored(shop, "low")
