@@ -70,7 +70,7 @@ def models(rows):
 
 
 def project_join(parts, sells_from, regression_from):
-    """join() of final_forecast/dataset.py in the PC Factory project."""
+    """join() of the retail project that first joined its models with its own code."""
     units = parts["class"].where(parts["class"] < regression_from, parts["units"].clip(lower=0))
     return units.mask(parts["chance"] < sells_from, 0)
 

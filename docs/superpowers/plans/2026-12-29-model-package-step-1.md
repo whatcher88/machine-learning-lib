@@ -17,7 +17,7 @@
 - Each model's column holds its main number: `probability` for `binary`, `value` for `regression`, the most likely class for `multiclass`.
 - The output has one column for each model, in the order given, then `value`. It has the rows that went in, in the same order.
 - A row without a finite number stops the run with a `ValueError`. A missing forecast never counts as zero.
-- The three cases of the spec must give these formulas the results of the PC Factory project's own code: `units`, `chance * max(units, 1)` and `where(chance < sells_from, 0, where(size < regression_from, size, max(units, 0)))`.
+- The three cases of the spec must give these formulas the results of the retail project's own code: `units`, `chance * max(units, 1)` and `where(chance < sells_from, 0, where(size < regression_from, size, max(units, 0)))`.
 - Change no existing module except the two export lists and `docs/python.md`. Saved models must keep loading.
 - Touch nothing that the leaderboard design owns: `ranking/`, `evaluation/`, `tasks/`, the leaderboard file and the views. A package computes no metric.
 - Use the shared words in code, tests and the guide: metric, gate, entry and the dataset of the leaderboard.
@@ -178,11 +178,11 @@ UNITS = ml.Pipeline(problem="regression", estimator=LinearRegression())         
 
 Make the data so that the chance crosses 0.4, the classes 4 and 5 occur and the regression is negative for some rows. Assert those three facts in the fixture, so the comparison below cannot pass by accident.
 
-The reference is the PC Factory project's own code, copied into the test:
+The reference is the retail project's own code, copied into the test:
 
 ```python
 def project_join(parts, sells_from, regression_from):
-    """join() of final_forecast/dataset.py in the PC Factory project."""
+    """join() of the retail project that first joined its models with its own code."""
     units = parts["class"].where(parts["class"] < regression_from, parts["units"].clip(lower=0))
     return units.mask(parts["chance"] < sells_from, 0)
 
