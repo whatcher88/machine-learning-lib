@@ -10,6 +10,7 @@ from machine_learning_lib import cli
 from machine_learning_lib.api import dashboard
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.dashboard import arrange, read_runs, render
+from machine_learning_lib.dashboard.settings import directions
 
 
 def boards(client, **options):
@@ -406,6 +407,16 @@ def test_a_projects_own_metric_says_which_way_is_better(client, add):
     assert board["directions"]["cost_per_case"] == "min"
     assert board["directions"]["ndcg_at_10"] == "max"
     assert not [row for row in board["runs"][0]["settings"] if "direction" in row["name"]]
+
+
+def test_a_run_without_saved_directions_does_not_know_the_later_built_in_metrics():
+    metrics = [{"name": name, "parameters": {}} for name in ("rmse", "wape", "bias")]
+    # At that time these two names could only be metrics of the project.
+    assert directions({"metrics": metrics}) == {"rmse": "min"}
+    # A run that saved its directions keeps them, and bias has none to save.
+    saved = {"rmse": "min", "wape": "max"}
+    found = directions({"metrics": metrics, "directions": saved})
+    assert found == {"rmse": "min", "wape": "max", "bias": None}
 
 
 RULES = {
