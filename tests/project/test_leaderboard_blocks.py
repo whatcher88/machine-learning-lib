@@ -427,6 +427,40 @@ def test_a_plan_without_a_board_is_the_plan_of_before(shop):
     request = project.restore_request(plan)
     assert request.board is None and "board" not in _request(request, None)[0]
 
+def test_a_board_without_segments_keeps_its_plan(blocks):
+    board = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(blocks, "leaderboard.yaml", {**board, "gates": BOARD["gates"][:1]})
+    plan, _, _ = scored(blocks, "low")
+    assert plan["fingerprints"] == {
+        "recipe": "ef301e13e0a699e5c44c4232c69db55cea59877f0ab93cb5aa749c50217f332c",
+        "evaluation": "2621da84ffe27f6e46c1b857bb31bc8046b928469a0949f2a6e731792527ea4f",
+        "membership": "4837c6237152e347621f39ccc4e388acc411112ad6ed5785c610e7e83bb2d367",
+        "run": "05cbec70a6dd26cded12e85ed85e028ea4726f25e0bf902f24f2dfb8a5e52b9e",
+        "scoring": "68531e31f901006435cc01fb9706c3d0d6150a80746abebc8226483cbca3e7be",
+    }
+    # The store digests the request with its plan. Both hold the folder of this test, so it goes.
+    plan["dataset"]["uri"] = plan["board"]["uri"] = "rows.parquet"
+    request = open_project(blocks).restore_request(plan)
+    assert _request(request, plan)[1] == "90c70d4a8392ae88f711e92ea1c94d4aff6e07f681e4f0fd4c294e10fce79951"
+
+def test_the_segments_of_a_plan_come_back_in_the_request(blocks):
+    project = open_project(blocks)
+    resolution = project.plan("low")
+    data = task_dataset(project, resolution.request)
+    # A name such as token is no credential: the plan keeps it.
+    segments = (("empty_shelf", "stock <= 0"), ("token", "stock > 1"))
+    plans = []
+    for found in ((), segments):
+        board = replace(resolution.request.board, segments=found)
+        changed = replace(resolution, request=replace(resolution.request, board=board))
+        plans.append(changed.execution_plan(data))
+        assert project.restore_request(plans[-1]).board == board
+    without, scored_by_segment = plans
+    assert "segments" not in without["board"]
+    assert scored_by_segment["board"]["segments"] == [list(pair) for pair in segments]
+    # The segments decide no ranking.
+    assert prints(without) == prints(scored_by_segment)
+
 def test_the_answer_and_the_types_of_the_leaderboard_reach_the_scoring(blocks):
     # sold is stored as 0 and 1. The leaderboard reads it as bool and the config as int.
     rows = ROWS.assign(sold=[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0])

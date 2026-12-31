@@ -9,7 +9,13 @@ import pytest
 
 from machine_learning_lib import Predictions
 from machine_learning_lib.evaluation import board_rows, score_entry
-from machine_learning_lib.evaluation.entry import board_schema, where_columns
+from machine_learning_lib.evaluation.entry import (
+    board_schema,
+    segment_columns,
+    segment_definition,
+    where_columns,
+)
+from machine_learning_lib.tasks.aggregation import summarize_segments
 from machine_learning_lib.types import BoardSpec
 
 # The answer is stored as whole numbers. t2 has no stock on record and t4 has none left.
@@ -275,3 +281,138 @@ def test_classes_of_several_types_have_one_order(sold):
             matrix = pd.DataFrame({c: [chances[c]] * 4 for c in classes}, index=CHANCE.index)
             report = score_entry(board, rows, Predictions(CHANCE, matrix))
             assert report.scalars["accuracy"] == 0.5
+
+
+SEGMENTS = (("empty_shelf", "stock <= 0"), ("dear", "price >= 3"), ("none", "price > 9"))
+
+
+def test_the_segments_are_scored_on_all_the_rows_of_the_partition(board):
+    board = replace(board, segments=SEGMENTS)
+    rows = board_rows(board, "test")
+    report = score_entry(board, rows, FORECAST)
+    assert report.scalars["rmse"] == pytest.approx(1.0)  # where still decides the metrics
+    table = report.tables["segments"]
+    assert set(table["definition_digest"]) == {segment_definition(SEGMENTS)}
+    assert set(table["population_rows"]) == {4}
+    got = {
+        (r.dimension, r.label, r.metric): (r.rows, r.actual, r.predicted, r.value, r.status)
+        for r in table.itertuples()
+    }
+    assert got["all", "all", "rmse"] == (2, 10.0, 8.0, pytest.approx(1.0), "ok")
+    assert got["all", "all", "bias"][3] == pytest.approx(-0.2)
+    assert got["segment", "empty_shelf", "rmse"] == (1, 10.0, 0.0, pytest.approx(10.0), "ok")
+    assert got["segment", "empty_shelf", "bias"][3] == pytest.approx(-1.0)
+    # t2 has no stock on record and t4 has none: where leaves both out, the segment keeps them.
+    assert got["segment", "dear", "rmse"] == (2, 10.0, 9.0, pytest.approx(90.5**0.5), "ok")
+    assert got["segment", "dear", "wape"][3] == pytest.approx(1.9)
+    assert got["segment", "none", "rmse"][0] == 0
+    assert got["segment", "none", "rmse"][4] == "undefined"
+    assert table.loc[table["dimension"] == "all", "is_reference"].all()
+    whole = table[table["is_reference"]]
+    assert set(whole["share"]) == {0.5} and set(whole["covered_rows"]) == {2}
+    assert "segments" not in score_entry(replace(board, segments=()), rows, FORECAST).tables
+
+
+def test_a_problem_in_the_segments_does_not_lose_the_metrics(board):
+    board = replace(board, segments=SEGMENTS)
+    rows = board_rows(board, "test", columns=())  # no price column
+    with pytest.warns(UserWarning, match="The segments of units were not scored"):
+        report = score_entry(board, rows, FORECAST)
+    assert report.scalars["rmse"] == pytest.approx(1.0) and "segments" not in report.tables
+
+
+def test_the_columns_and_the_digest_of_the_segments(board):
+    assert segment_columns(replace(board, segments=SEGMENTS)) == ("price", "stock")
+    assert segment_columns(board) == ()
+    assert segment_definition(SEGMENTS) == segment_definition(reversed(SEGMENTS))
+    assert segment_definition(SEGMENTS) != segment_definition(SEGMENTS[:2])
+
+
+def test_a_segment_whose_answer_adds_up_to_zero_has_no_bias(board):
+    board = replace(board, segments=(("unknown", "stock is None"),))
+    table = score_entry(board, board_rows(board, "test"), FORECAST).tables["segments"]
+    found = table[table["label"] == "unknown"].set_index("metric")
+    assert set(found["rows"]) == {1} and set(found["actual"]) == {0.0}
+    assert found.loc["rmse", "value"] == pytest.approx(9.0) and found.loc["rmse", "status"] == "ok"
+    for name in ("bias", "wape"):
+        assert found.loc[name, "status"] == "undefined" and found.loc[name, "reason"]
+
+
+@pytest.mark.parametrize(
+    ("condition", "count"),
+    [
+        ("day > '2026-01-01'", 0),
+        ("day == '2026-01-01' or flag == 1", 2),
+        ("not (day < '2026-01-01')", 0),
+        ("sold == 1", 2),
+    ],
+)
+def test_a_segment_reads_the_types_of_the_file(sold, condition, count):
+    board = replace(sold, segments=(("some", condition),))
+    rows = board_rows(board, "test", columns=segment_columns(board))
+    table = score_entry(board, rows, CHANCE).tables["segments"]
+    assert table.loc[table["label"] == "some", "rows"].tolist() == [count]
+
+
+def test_the_sums_of_a_true_or_false_answer(sold):
+    board = replace(sold, auxiliary=("accuracy",), segments=(("sales", "sold == 1"),))
+    rows = board_rows(board, "test", columns=())
+    matrix = pd.DataFrame({True: CHANCE["probability"], False: 1 - CHANCE["probability"]})
+    table = score_entry(board, rows, Predictions(CHANCE, matrix)).tables["segments"]
+    sums = table.drop_duplicates("label").set_index("label")[["actual", "predicted"]]
+    assert sums.loc["all"].tolist() == pytest.approx([2, 2.0])
+    assert sums.loc["sales"].tolist() == pytest.approx([2, 1.7])
+    # A class matrix alone has no number to add up.
+    board = replace(board, primary="accuracy", auxiliary=())
+    entry = Predictions(pd.DataFrame(index=CHANCE.index), matrix)
+    table = score_entry(board, rows, entry).tables["segments"]
+    assert table["value"].tolist() == [1.0, 1.0]
+    assert table["actual"].tolist() == table["predicted"].tolist() == [None, None]
+
+
+def test_the_segments_use_the_threshold_of_the_rows_that_count(sold):
+    # On t1 and t2 the threshold is 0.9. All four rows alone would choose 0.8 and find both sales.
+    board = replace(
+        sold, where="row_id in ('t1', 't2')", auxiliary=("recall_at_1pct_fpr",),
+        segments=(("every", "row_id is not None"),),
+    )
+    report = score_entry(board, board_rows(board, "test", columns=()), CHANCE)
+    table = report.tables["segments"].query("metric == 'recall_at_1pct_fpr'").set_index("label")
+    assert table["threshold"].tolist() == [0.9, 0.9]
+    assert table["value"].to_dict() == {"all": 1.0, "every": 0.5}
+
+
+def test_the_segments_are_scored_also_when_no_row_counts(board, sold):
+    board = replace(board, where="stock > 99", segments=SEGMENTS)
+    report = score_entry(board, board_rows(board, "test"), FORECAST)
+    assert report.scalars == {} and set(report.undefined.values()) == {"no rows"}
+    table = report.tables["segments"].query("metric == 'rmse'").set_index("label")
+    assert table["rows"].to_dict() == {"all": 0, "empty_shelf": 1, "dear": 2, "none": 0}
+    assert table.loc["all", "reason"] == "no rows"
+    assert table.loc["dear", "value"] == pytest.approx(90.5**0.5)
+    # No row chooses a threshold, so a metric that needs one has no value in any segment.
+    board = replace(
+        sold, where="sold > 1", auxiliary=("recall_at_1pct_fpr",), segments=(("s", "flag == 1"),)
+    )
+    rows = board_rows(board, "test", columns=segment_columns(board))
+    report = score_entry(board, rows, CHANCE)
+    assert set(report.tables) == {"segments"}
+    table = report.tables["segments"].set_index(["label", "metric"])
+    assert table.loc[("s", "brier_score"), "value"] == pytest.approx(0.01)
+    assert table.loc[("s", "recall_at_1pct_fpr"), "reason"] == "unavailable threshold"
+
+
+def test_the_folds_keep_the_actual_and_average_the_predicted(board):
+    board = replace(board, segments=SEGMENTS)
+    rows = board_rows(board, "test")
+    frames = [
+        score_entry(board, rows, entry).tables["segments"].assign(split="test", point_id="p")
+        for entry in (FORECAST, FORECAST + 1)
+    ]
+    table = summarize_segments(frames).query("metric == 'rmse'").set_index("label")
+    # The two folds forecast 8 and 10 for the rows that count, and 9 and 11 for the dear ones.
+    assert table["actual"].to_dict() == {"all": 10, "empty_shelf": 10, "dear": 10, "none": 0}
+    assert table["predicted"].to_dict() == {"all": 9, "empty_shelf": 0.5, "dear": 10, "none": 0}
+    without = [frame.drop(columns=["actual", "predicted"]) for frame in frames]
+    expected = summarize_segments(frames).drop(columns=["actual", "predicted"])
+    pd.testing.assert_frame_equal(summarize_segments(without), expected)

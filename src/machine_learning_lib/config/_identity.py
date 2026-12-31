@@ -60,10 +60,15 @@ def _digest(value: object) -> str:
 
 
 def request_body(request: ResolvedRequest) -> dict:
-    """Turn a request into plain values. One without a board keeps the digests of older versions."""
+    """Turn a request into plain values.
+
+    One without a board, or with a board without segments, keeps the digests of older versions.
+    """
     body = asdict(request)
     if request.board is None:
         del body["board"]
+    elif not request.board.segments:
+        del body["board"]["segments"]
     return body
 
 

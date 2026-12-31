@@ -96,8 +96,9 @@ def validate_segments(segments: Segments, schema: Mapping[str, str]) -> set[str]
     return columns
 
 
-def _groups(frame: pd.DataFrame, segments: Segments):
-    for dimension, rules in _bind(segments, _schema(frame)).items():
+def _groups(frame: pd.DataFrame, segments: Segments, schema: Mapping[str, str] | None = None):
+    schema = _schema(frame) if schema is None else schema
+    for dimension, rules in _bind(segments, schema).items():
         if rules is None:
             values = frame[dimension]
             # pandas' categorical group index can drop nulls even with dropna=False.
@@ -145,15 +146,32 @@ def _slice(batch, predictions, positions):
     return subset, Predictions(take(predictions.fields), take(predictions.probabilities))
 
 
-def segment_table(batch, predictions, segments, definitions, overall, score) -> pd.DataFrame:
-    """Emit a long report, with the same metric definitions on each diagnostic subset."""
+def segment_table(
+    batch,
+    predictions,
+    segments,
+    definitions,
+    overall,
+    score,
+    *,
+    reference=None,
+    schema=None,
+    totals=None,
+) -> pd.DataFrame:
+    """Emit a long report, with the same metric definitions on each diagnostic subset.
+
+    reference is the batch and the predictions that overall scored, when they are not the whole
+    batch. schema has the types to bind the conditions to, in place of the inferred ones.
+    totals(batch, predictions) gives more columns for the rows of a subset.
+    """
     population = len(batch.keys)
     digest = segment_digest(segments)
     rows = []
 
-    def append(subset: Batch, report: Report, group: dict):
+    def append(subset: Batch, selected: Predictions, report: Report, group: dict):
         n = len(subset.keys)
         weight = float(n if subset.sample_weight is None else subset.sample_weight.sum())
+        more = {} if totals is None else totals(subset, selected)
         for metric, definition in definitions.items():
             reason = report.undefined.get(metric)
             row = {
@@ -170,16 +188,18 @@ def segment_table(batch, predictions, segments, definitions, overall, score) -> 
                 "value": report.scalars.get(metric),
                 "status": "undefined" if reason else "ok",
                 "reason": reason,
+                **more,
             }
             if "policy" in definition:
                 row.update(report.tables["operating_points"].iloc[0].to_dict())
             rows.append(row)
 
-    append(batch, overall, {
+    whole = (batch, predictions) if reference is None else reference
+    append(*whole, overall, {
         "dimension": "all", "label": "all", "is_missing": False, "is_reference": True,
-        "covered_rows": population, "overlap_rows": 0, "missing_rows": 0,
+        "covered_rows": len(whole[0].keys), "overlap_rows": 0, "missing_rows": 0,
     })
-    for positions, group in _groups(_frame(batch), segments):
+    for positions, group in _groups(_frame(batch), segments, schema):
         subset, selected = _slice(batch, predictions, positions)
-        append(subset, score(subset, selected), group)
+        append(subset, selected, score(subset, selected), group)
     return pd.DataFrame.from_records(rows)
