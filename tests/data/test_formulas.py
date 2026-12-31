@@ -62,3 +62,8 @@ def test_evaluate_needs_every_name_and_one_table():
         parse_formula("limit + 1").evaluate({"limit": 3})
     with pytest.raises(ValueError, match="same rows"):
         formula.evaluate({"chance": ROWS.chance, "units": ROWS.units.iloc[::-1]})
+
+
+def test_a_division_by_zero_is_left_for_the_caller_to_judge():
+    result = parse_formula("units / (chance - chance)").evaluate(ROWS)
+    assert np.isinf(result).all()

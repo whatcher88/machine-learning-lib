@@ -111,7 +111,9 @@ class Formula:
             else float(values[name])
             for name in self.names
         }
-        result = np.asarray(_work_out(self.tree, numbers), dtype=float)
+        # A division by zero gives a value that is not finite. The caller decides what that means.
+        with np.errstate(all="ignore"):
+            result = np.asarray(_work_out(self.tree, numbers), dtype=float)
         return pd.Series(np.broadcast_to(result, len(index)).copy(), index=index)
 
 
