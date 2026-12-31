@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..config._yaml import read_yaml
 from ..data import load_dataset
-from ..ranking import LeaderboardSpec, freeze, resolve_logging
+from ..ranking import freeze, leaderboard_spec, resolve_logging
 from ..tasks.experiments import experiment_dataset
 
 
@@ -33,11 +33,11 @@ def board_spec(project, name=None):
     if own is not None:
         if name is not None and name != own:
             raise ValueError(f"The leaderboard of this folder is {own}, not {name}")
-        return LeaderboardSpec.model_validate(read_yaml(project.board_file)[0])
+        return leaderboard_spec(read_yaml(project.board_file)[0])
     if not name or Path(name).name != name or name in {".", ".."}:
         raise ValueError("Expected a leaderboard name")
     data, _ = read_yaml(project.leaderboards / f"{name}.yaml")
-    spec = LeaderboardSpec.model_validate(data)
+    spec = leaderboard_spec(data)
     if spec.name != name:
         raise ValueError("Leaderboard name differs from its filename")
     return spec

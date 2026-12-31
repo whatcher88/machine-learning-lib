@@ -6,7 +6,7 @@ the verified record. This module only puts the eligible scores in order.
 
 from collections import Counter, defaultdict
 
-from ..ranking import LeaderboardSpec, decision_scores, judge
+from ..ranking import decision_scores, judge, leaderboard_spec
 from ..tracking.publication import WRITTEN
 from .settings import describe, directions
 
@@ -133,7 +133,7 @@ def _board(identity, runs, rules, outcomes):
         ways[headline["metric"]] = headline["direction"]
     # The file has the rules of one version. They say nothing about the runs of another.
     current = bool(rules) and rules.get("version") == version
-    spec = LeaderboardSpec.model_validate(rules) if current else None
+    spec = leaderboard_spec(rules) if current else None
     if spec and headline:
         ranked = [row for row in rows if row["rank"] is not None]
         found = judge(spec, headline["metric"], [row["record"]["metrics"] for row in ranked])

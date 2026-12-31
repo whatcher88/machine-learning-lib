@@ -432,6 +432,19 @@ def test_the_page_shows_failed_checks_and_ties(client, add):
     assert board["rules"] == {name: RULES[name] for name in ("checks", "tie_within", "notes")}
 
 
+def test_the_page_reads_a_file_with_blocks_as_its_checks(client, add):
+    for run_id, value, r2 in (("fails", 1.0, 0.1), ("passes", 2.0, 0.6)):
+        add(run_id, value, metrics={"test/r2": r2})
+    blocks = {"name": "units", "version": 1, "reference": "base"}
+    blocks.update(dataset={"source": {"uri": "rows.parquet"}})
+    blocks.update(metrics={"primary": "units_mae", "auxiliary": ["r2"]})
+    blocks.update(segments={"north": "region == 'north'"})
+    blocks["gates"] = [{"metric": "r2", "min": 0.5}, {"metric": "r2", "segment": "north", "min": 0.4}]
+    (board,) = boards(client, rules={"units": blocks})
+    assert board["rules"] == {"checks": {"r2": {"min": 0.5}}}
+    assert {run["id"]: run["failed_checks"] for run in board["runs"]} == {"fails": ["r2"], "passes": []}
+
+
 def test_rules_only_apply_to_their_version(client, add):
     add("old", 1.0, version=1, metrics={"test/r2": 0.1})
     (board,) = boards(client, rules={"units": {**RULES, "version": 2}})
