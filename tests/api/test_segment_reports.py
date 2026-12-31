@@ -319,6 +319,36 @@ def test_the_report_of_two_folds_is_their_mean(blocks, example_request):
     assert full.value == pytest.approx(((6 / 5) ** 0.5 + (8 / 5) ** 0.5) / 2)
 
 
+def test_a_metric_that_one_fold_does_not_define_is_partial(blocks, example_request):
+    handle, store = opened(blocks)
+    # Only t5 has an empty shelf, and it was sold.
+    kinds = [1, 0, 1, 1, 1, 0]
+    ROWS.assign(kind=[0] * 5 + kinds).to_parquet(blocks / "kinds.parquet", index=False)
+    dataset = {**BOARD["dataset"], "label": {"definition": "kind", "dtype": "int"}}
+    dataset["source"] = {"uri": "kinds.parquet", "test": "part == 'test'"}
+    metrics = {"where": "stock > 0", "primary": "macro_f1"}
+    add_full(blocks, dataset=dataset, metrics=metrics, gates=[])
+    board = spec(
+        blocks, uri=str(blocks / "kinds.parquet"), label="kind", label_dtype="int",
+        primary="macro_f1",
+    )
+
+    def chances(answers):
+        sold = pd.Series(answers, index=TEST_ROWS, dtype=float)
+        return pd.DataFrame({"probability.0": 1 - sold, "probability.1": sold})
+
+    # Both folds are right on the rows that count. The second one says that t5 was not sold.
+    # For the first one no row of the segment is of class 0, so its score is not defined.
+    tables = {"predictions": folds(chances(kinds), chances([1, 0, 1, 1, 0, 0]))}
+    run_id = saved(store, example_request, "folds", board, tables, macro_f1=1.0)
+    assert ensure_reports(handle, store, None, [run_id]) == {}
+    found = scores(store, run_id)
+    shelf, full = found["empty_shelf", "macro_f1"], found["full", "macro_f1"]
+    assert (shelf.status, shelf.value, shelf.rows) == ("partial", 0.0, 1)
+    assert shelf.reason == "class absent from targets and predictions"
+    assert (full.status, full.value) == ("ok", 1.0)
+
+
 RECALL = "recall_at_1pct_fpr"
 SOLD = [True, False, True, True, True, False]
 CHANCES = [0.9, 0.8, 0.6, 0.3, 0.1, 0.2]

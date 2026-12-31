@@ -8,7 +8,7 @@ from boards import BOARD, OLD, config, scored, write
 
 import machine_learning_lib as ml
 from machine_learning_lib.config import open_project
-from machine_learning_lib.evaluation import segment_definition
+from machine_learning_lib.evaluation import entry, segment_definition
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._database import _MIGRATIONS
 from machine_learning_lib.tracking.local_source import LocalSource
@@ -236,13 +236,57 @@ def test_a_run_of_a_library_without_segments_is_brought_in_and_scored_later(
     check_scores(store, run_id)
 
 
-def test_a_run_with_folds_saves_the_mean_of_its_folds(blocks):  # noqa: F811
+def with_folds(root):
     body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
     source = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
     body["dataset"]["source"] = source
-    write(blocks, "low", body)
+    write(root, "low", body)
+
+
+def test_a_run_with_folds_saves_the_mean_of_its_folds(blocks):  # noqa: F811
+    with_folds(blocks)
     run = ml.run("low", task="cross_validation", project=blocks)
     check_scores(ResultStore(blocks / ".ml/results.duckdb", "shop"), run.run_id)
+
+
+@pytest.mark.parametrize("failed", [[0], [1], [0, 1]])
+def test_the_segments_are_kept_only_when_every_fold_has_them(
+    blocks, monkeypatch, failed  # noqa: F811
+):
+    with_folds(blocks)
+    score = entry._segments
+    calls = []
+
+    def fails(*args):
+        calls.append(args)
+        if len(calls) - 1 in failed:
+            raise ValueError("no luck")
+        return score(*args)
+
+    with monkeypatch.context() as patch, pytest.warns(UserWarning) as caught:
+        patch.setattr(entry, "_segments", fails)
+        plan, result, evidence = scored(blocks, "low", task="cross_validation")
+    assert len(calls) == 2
+    # Each fold says why, and the task says once what it means for the run.
+    assert [str(warning.message) for warning in caught] == [
+        *["The segments of units were not scored: no luck"] * len(failed),
+        f"The segments of units were not kept: {len(failed)} of 2 folds had none",
+    ]
+    assert result.metrics["test/rmse"] == pytest.approx((6 / 5) ** 0.5)
+    assert {"folds", "predictions"} <= set(result.tables)
+    assert not {"segments", "fold_segments"} & set(result.tables)
+
+    project = open_project(blocks)
+    request = project.restore_request(plan)
+    plan["agent"] = "local"
+    store = ResultStore(project.results_path, "shop")
+    run_id, _ = store.reserve(request, plan)
+    store.persist(run_id, request, result, plan=plan, scoring_fingerprints=evidence)
+    assert read(store, run_id) == {}
+    # So the run waits to be scored, and its saved predictions give the whole report.
+    assert ml.leaderboard(project=blocks)["entries"][0]["segments"] == "not scored yet"
+    assert ml.segments(project=blocks)["not_scored"] == []
+    check_scores(store, run_id)
 
 
 def test_a_run_of_the_old_shape_saves_no_report(shop, caplog):  # noqa: F811
