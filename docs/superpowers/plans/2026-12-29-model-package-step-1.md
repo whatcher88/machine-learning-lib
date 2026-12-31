@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11, pandas, numpy, pytest. Test models use only the core scikit-learn adapters.
 
-**Spec:** [One package for all the models of a forecast](https://claude.ai/artifact/PnzkvPM89PhzHbyofJcHgc), approved 2026-12-29 and revised 2026-12-31, when training, packaging and scoring became three separate steps. This plan covers step 1 of its "The order of the work", which the revision did not change. Steps 2 to 7 get their own plans.
+**Spec:** [One package for all the models of a forecast](https://claude.ai/artifact/PnzkvPM89PhzHbyofJcHgc), approved 2026-12-29 and revised twice on 2026-12-31. First, training, packaging and entering a leaderboard became three separate steps. Then it was aligned with the leaderboard design, [Scores by segment in the leaderboard](https://claude.ai/artifact/FBQr9FSJDUqWAJBAiA9o4v), under the rules in [One mini project per model](https://claude.ai/artifact/KtGk7rHFZB8nqrYKb9v5PQ). This plan covers step 1 of its "The order of the work", which neither revision changed. Steps 2 to 7 get their own plans. Step 3, `ml evaluate`, starts only after the leaderboard file of the leaderboard design is merged.
 
 ## Global Constraints
 
@@ -19,6 +19,8 @@
 - A row without a finite number stops the run with a `ValueError`. A missing forecast never counts as zero.
 - The three cases of the spec must give these formulas the results of the PC Factory project's own code: `units`, `chance * max(units, 1)` and `where(chance < sells_from, 0, where(size < regression_from, size, max(units, 0)))`.
 - Change no existing module except the two export lists and `docs/python.md`. Saved models must keep loading.
+- Touch nothing that the leaderboard design owns: `ranking/`, `evaluation/`, `tasks/`, the leaderboard file and the views. A package computes no metric.
+- Use the shared words in code, tests and the guide: metric, gate, entry and the dataset of the leaderboard.
 - `import machine_learning_lib` must still work without catboost, lightgbm, xgboost or torch.
 - Tests train only tiny models (at most a few hundred rows).
 - Run tests with `python -W error -m pytest`.
