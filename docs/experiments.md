@@ -318,24 +318,26 @@ The file has no `compare`, `vary` or `checks`, and one that mixes them with a `m
 
 **Segments.** A segment is a name and a condition. It holds all the rows of the scored partition (test or validation) that meet the condition, whatever `metrics.where` says. Segments can overlap. A condition that does not fit the columns is refused before any fit.
 
-Every run of the leaderboard that scores its rows also scores the segments, in the same job. The run saves them as its `segments` table: the group `all` holds the rows that count, and each segment is a group of the dimension `segment`. Each group has `rows`, `actual`, `predicted` and every metric. `actual` and `predicted` are the sums of the answer and of the forecast, or of the probability of a binary model. A run with folds saves the mean of the folds. If the segments cannot be scored, the run warns and keeps its metrics.
+Every run of the leaderboard that scores its rows also scores the segments, in the same job. The run saves them as its `segments` table: the group `all` holds the rows that count, and each segment is a group of the dimension `segment`. Each group has `rows`, `actual`, `predicted` and every metric. `actual` and `predicted` are the sums of the answer and of the forecast, or of the probability of a binary model. A run with folds saves the mean of the folds. If the segments cannot be scored, or fail in one of the folds, the run warns, keeps its metrics and has no `segments` table.
 
-Each ranked entry of `ml leaderboard` has a `name` (its config), a `kind` (`saved forecast` for the estimator `finished_forecast`, `model` for any other) and, when the file has segments, `segments`: `scored` or `not scored yet`. A run that another command made can have a `kind` of its own.
+Each ranked entry of `ml leaderboard` has a `name` (its config), a `kind` (`saved forecast` for the estimator `finished_forecast`, `model` for any other) and, when the file has segments, `segments`: `scored` or `not scored yet`.
 
 A gate with a `segment` is read from the saved scores. An entry that fails it has the gate, with its `segment`, in `failed_gates`. It keeps its place and is left out of the tie. A gate also fails when its value is undefined, as `bias` is on a segment without rows. An entry that is `not scored yet` fails no gate on a segment. Run `ml segments` to score it.
 
 ##### Read the scores by segment
 
-`ml segments` answers two questions. The first is how the ranked entries compare in each segment, for one metric: the primary one, or `--metric`.
+`ml segments` answers two questions. The first is how the ranked entries compare in each segment, for one metric: the primary one, or `--metric`. Before any run of the version that the file has today, the command stops with `No run of units version 1 yet. Run a config to get one`.
 
 ```sh
 ml segments --project FOLDER --metric rmse --json
 ```
 
-This made-up answer is shortened. It has two entries and one segment:
+This made-up answer is shortened. It shows two entries, one segment, and an entry that could not be scored:
 
 ```json
-{"metric": "rmse", "direction": "min", "not_scored": [],
+{"metric": "rmse", "direction": "min",
+ "not_scored": [
+  {"run_id": "RUN_C", "name": "older", "reason": "the run saved no predictions"}],
  "entries": [
   {"rank": 1, "run_id": "RUN_A", "name": "simple", "kind": "saved forecast",
    "all": {"value": 1.095, "rows": 5, "best": true, "tied": false},
@@ -347,36 +349,37 @@ This made-up answer is shortened. It has two entries and one segment:
 
 A column is `all` (the rows that count) or one segment. `best` marks the best value of a column by the direction of the metric. `tied` marks the others within `tie_within` of it, or equal to it without `tie_within`. The marks do not look at gates. A metric without a direction, such as `bias`, marks nothing.
 
-The second question is what one entry measured everywhere:
+The second question is what one entry measured everywhere. This answer is shortened too, to one segment:
 
 ```sh
 ml segments --project FOLDER --entry simple --json
 ```
 
 ```json
-{"metrics": ["rmse", "bias", "wape"], "not_scored": [],
+{"metrics": ["rmse", "mae", "bias", "wape"], "not_scored": [],
  "entries": [
   {"rank": 1, "run_id": "RUN_A", "name": "simple", "kind": "saved forecast",
    "all": {"rows": 5, "actual": 20.0, "predicted": 16.0,
-           "metrics": {"rmse": 1.095, "bias": -0.2, "wape": 0.2}},
+           "metrics": {"rmse": 1.095, "mae": 0.8, "bias": -0.2, "wape": 0.2}},
    "segments": {"empty_shelf": {"rows": 1, "actual": 2.0, "predicted": 9.0,
-                                "metrics": {"rmse": 7.0, "bias": 3.5, "wape": 3.5}}}}]}
+                                "metrics": {"rmse": 7.0, "mae": 7.0, "bias": 3.5, "wape": 3.5}}}}]}
 ```
 
-Name an entry by its run ID, or by its config name, which means the best ranked run of that config. Repeat `--entry` to open more. For a file in the shared `leaderboards` folder, add its name: `ml segments units`.
+Name an entry by its run ID, or by its config name, which means the best ranked run of that config. Repeat `--entry` to open more. An opened entry has every metric, so `--metric` together with `--entry` is refused. For a file in the shared `leaderboards` folder, add its name: `ml segments units`.
 
 **When the file changes.** Before it answers, `ml segments` scores every ranked entry that has no scores for the segments that the file has today. It uses the saved predictions, so nothing trains and no run changes. The new scores are saved beside the runs. An entry that cannot be scored is listed in `not_scored` with the reason:
 
+- The condition of a segment does not fit the columns of the rows, or the file of the rows cannot be read. After an edit of the file, look here first: it is the reason of every entry that waits to be scored.
 - The leaderboard lists a metric of the project's own code. Such a leaderboard is scored by segment only in a run.
 - The run saved no predictions.
 - The run is of another version of the leaderboard.
 - The rows of the dataset changed since the run. The keys differ, or the metrics on the rows that count no longer match those of the run.
 - The run has folds and a metric that selects a threshold, such as `recall_at_1pct_fpr`.
-- With `--metric`: `the run did not measure <metric>`, for a metric that was added to the file later.
+- With `--metric`: `the run did not measure <metric>`, when the file got a metric without a new version. The entries that ran before it did not measure it.
 
 The rows of a version are not meant to change, and a change is not always detected. Saved scores are reused while the segments stay the same. A changed value in a column that only a segment reads is not seen. Neither is a changed answer on a row that `metrics.where` leaves out. Give a changed dataset a new version.
 
-You can edit `segments`, `gates`, `tie_within` and `notes` without a new version. Raise the version when you change `dataset` or `metrics`. A saved run can be scored again with `--task evaluate --source-run-id RUN_ID`, without a segments file, because the leaderboard sets the segments. On SageMaker, see [what a job reads](cloud.md#contracts-between-the-adapters).
+You can edit `segments`, `gates`, `tie_within` and `notes` without a new version. After a change of `segments`, a run that is repeated with the same `--request-id` is refused (`Conflicting body for an existing request ID`, or on SageMaker `Conflicting plan for this request ID`), so use a new request ID. Raise the version when you change `dataset` or `metrics`. A saved run can be scored again with `--task evaluate --source-run-id RUN_ID`, without a segments file, because the leaderboard sets the segments. On SageMaker, see [what a job reads](cloud.md#contracts-between-the-adapters).
 
 ### Findings and sync
 
