@@ -42,6 +42,12 @@ def _evaluation_inputs(
         raise ValueError("Select a completed training run of the same template")
     if profile and profile != previous.profile:
         raise ValueError("Reporting uses the source run's profile")
+    plan = store.get_plan(previous.run_id)
+    if segments_file is not None and (board := plan.get("board")):
+        raise ValueError(
+            f"The leaderboard {board['name']} sets the segments of its entries. "
+            "Remove the segments file"
+        )
     segments = None
     if segments_file is not None:
         path = project.root / segments_file
@@ -59,7 +65,7 @@ def _evaluation_inputs(
         "source": resolve_archive(previous.model_uri, project),
         "replay": {
             "run_id": previous.run_id,
-            "plan": store.get_plan(previous.run_id),
+            "plan": plan,
             "metrics": previous.metrics,
             "segments": segments,
             "scoring": scoring,

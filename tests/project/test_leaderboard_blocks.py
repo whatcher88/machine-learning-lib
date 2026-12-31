@@ -320,3 +320,26 @@ def test_a_run_and_its_replay_read_the_rows_of_the_leaderboard_from_s3(blocks, m
     assert again.metrics == run.metrics
     ranked = [row for row in ml.leaderboard("units", project=blocks)["entries"] if row["rank"]]
     assert [row["run_id"] for row in ranked] == [run.run_id]
+
+SEGMENTS = {"segments": {"size": {"big": "low > 4", "small": "low <= 4"}}}
+
+def test_a_segments_file_for_a_run_of_the_leaderboard_is_refused(blocks):
+    write(blocks, "review.yaml", SEGMENTS)
+    run = ml.run("low", project=blocks)
+    replay = {"project": blocks, "task": "evaluate", "source_run_id": run.run_id}
+    message = "The leaderboard units sets the segments of its entries. Remove the segments file"
+    for request in (ml.validate, ml.run):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            request("low", segments_file="review.yaml", **replay)
+    assert ml.run("low", **replay).metrics == run.metrics
+
+def test_a_segments_file_for_a_run_of_a_file_of_the_old_shape_is_scored(shop):
+    board = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(shop, "leaderboard.yaml", board)
+    write(shop, "low", config("low", **OLD))
+    write(shop, "review.yaml", SEGMENTS)
+    run = ml.run("low", project=shop)
+    replay = {"project": shop, "task": "evaluate", "source_run_id": run.run_id}
+    report = ml.run("low", segments_file="review.yaml", **replay)
+    assert report.metrics == run.metrics
+    assert set(report.table("segments", dimension="size").label) == {"big", "small"}
