@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11, pandas, numpy, pytest. Test models use only the core scikit-learn adapters.
 
-**Spec:** [One package for all the models of a forecast](https://claude.ai/artifact/PnzkvPM89PhzHbyofJcHgc), approved 2026-12-29. This plan covers step 1 of its "The order of the work". Steps 2 to 6 get their own plans.
+**Spec:** [One package for all the models of a forecast](https://claude.ai/artifact/PnzkvPM89PhzHbyofJcHgc), approved 2026-12-29 and revised 2026-12-31, when training, packaging and scoring became three separate steps. This plan covers step 1 of its "The order of the work", which the revision did not change. Steps 2 to 7 get their own plans.
 
 ## Global Constraints
 
@@ -341,7 +341,7 @@ Add this section at the end of `docs/python.md`, with the heading `## Join saved
 - The `ml.Package(...)` call for two models, with `chance * max(units, 1)`, and the three lines that read `out.fields`, `out.value` and `package.inputs`.
 - The table of what a formula can use, from the spec.
 - Three short points: each column is the model's main number, a row without a number stops the run, and a model given by reference opens in its own process and is closed with the package.
-- One closing sentence: configs, saving and the leaderboard for packages come in the next step.
+- One closing sentence: package files, `ml package` and `ml evaluate` come in the next steps.
 
 - [ ] **Step 4: Run every test**
 
