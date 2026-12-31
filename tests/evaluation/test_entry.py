@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import duckdb
 import pandas as pd
 import pytest
 
@@ -85,3 +86,66 @@ def test_the_columns_of_the_file_and_of_a_condition(board):
     rows = board_rows(board, "test")
     assert where_columns("stock > 0 and price < units", rows) == ["price", "stock", "units"]
     assert where_columns(None, None) == []
+
+
+# Stored as 0 and 1 and read as bool. flag is a whole number and day has no value in any row.
+SOLD = pd.DataFrame(
+    {
+        "row_id": ["t1", "t2", "t3", "t4"],
+        "part": ["test"] * 4,
+        "sold": [1, 0, 1, 0],
+        "flag": [1, 1, 2, None],
+        "day": pd.Series([None] * 4, dtype=object),
+    }
+).astype({"flag": "Int64"})
+CHANCE = pd.DataFrame(
+    {"probability": [0.9, 0.1, 0.8, 0.2]}, index=pd.Index(SOLD["row_id"], name="row_id")
+)
+
+
+@pytest.fixture
+def sold(tmp_path):
+    with duckdb.connect() as db:
+        db.register("sold", SOLD)
+        query = "SELECT * REPLACE (day::DATE AS day) FROM sold"
+        db.execute(f"COPY ({query}) TO '{tmp_path / 'sold.parquet'}' (FORMAT parquet)")
+    return BoardSpec(
+        name="sold", version=1, uri=str(tmp_path / "sold.parquet"), key=("row_id",), label="sold",
+        label_dtype="bool", primary="brier_score", test="part == 'test'",
+    )
+
+
+@pytest.mark.parametrize(
+    ("where", "counted"),
+    [
+        ("sold == 1", 2),
+        ("sold != 1", 2),
+        ("sold > 0", 2),
+        ("sold in (0,)", 2),
+        ("sold == flag", 1),
+        ("day > '2026-01-01'", 0),
+        ("day == '2026-01-01' or flag == 1", 2),
+        ("not (day < '2026-01-01')", 0),
+    ],
+)
+def test_where_reads_the_types_of_the_file_also_when_scoring(sold, where, counted):
+    board = replace(sold, where=where)
+    rows = board_rows(board, "test", columns=())
+    assert score_entry(board, rows, CHANCE).counts == {"rows": 4, "counted_rows": counted}
+    assert set(where_columns(where, rows)) <= {"sold", "flag", "day"}
+
+
+def test_a_table_without_recorded_types_is_read_by_what_it_holds(board):
+    rows = board_rows(board, "test", columns=())
+    plain = pd.DataFrame(rows.to_dict("series"))
+    assert rows.attrs["types"] == {"row_id": "VARCHAR", "units": "BIGINT", "stock": "DOUBLE"}
+    assert not plain.attrs
+    assert score_entry(board, plain, FORECAST).scalars == score_entry(board, rows, FORECAST).scalars
+    assert where_columns("stock > 0", plain) == ["stock"]
+
+
+def test_refusals_of_a_condition_without_a_table_and_of_a_wrong_answer(sold):
+    with pytest.raises(ValueError, match="metrics.where"):
+        where_columns("sold == 1", None)
+    with pytest.raises(ValueError, match="leaderboard sold.*test rows.*bool"):
+        board_rows(replace(sold, label="flag", where=None, test="flag is not None"), "test")

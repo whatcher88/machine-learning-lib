@@ -44,7 +44,8 @@ def board_rows(
     """Read the rows of one partition, indexed by the row key and sorted by it.
 
     columns=None gives every column of the file. A list gives the key, the answer, the
-    columns that the leaderboard's where reads and the named ones.
+    columns that the leaderboard's where reads and the named ones. attrs["types"] holds the
+    DuckDB types of the columns in the file, so that where is bound the same way again.
     """
     if split not in ("validation", "test"):
         raise ValueError(f"Expected validation or test rows, got {split!r}")
@@ -88,21 +89,42 @@ def board_rows(
             f"The leaderboard {board.name} has {missing} {split} rows without an answer"
         )
     rows = rows.sort_values(key).set_index(key, drop=False)
-    rows[board.label] = _typed_target(rows[board.label], board.label_dtype)
+    # DuckDB gives a DATE column without any value as datetime64, which refuses to be
+    # ordered against a date. As objects, its comparisons are unknown.
+    for name in fields:
+        if schema[name] == "DATE" and rows[name].isna().all():
+            rows[name] = rows[name].astype(object)
+    try:
+        rows[board.label] = _typed_target(rows[board.label], board.label_dtype)
+    except ValueError as exc:
+        raise ValueError(
+            f"The leaderboard {board.name}, {split} rows, dataset.label: {exc}"
+        ) from exc
+    rows.attrs["types"] = {name: schema[name] for name in fields}
     return rows
 
 
 def _condition(where: str, frame: pd.DataFrame) -> Condition:
-    """Bind the where of a leaderboard to the types of a table that is already read."""
+    """Bind the where of a leaderboard to the types of a table that is already read.
+
+    The types that board_rows recorded come first. A column without one is typed by its values.
+    """
+    recorded = frame.attrs.get("types", {})
+    types = _schema(frame)
+    types.update({name: kind for name, kind in recorded.items() if name in types})
     try:
-        return parse_condition(where, _schema(frame))
+        return parse_condition(where, types)
     except ValueError as exc:
         raise ValueError(f"metrics.where: {exc}") from exc
 
 
 def where_columns(where: str | None, frame: pd.DataFrame | None) -> list[str]:
     """The sorted names of the columns that the condition reads."""
-    return [] if where is None else sorted(_condition(where, frame).columns)
+    if where is None:
+        return []
+    if frame is None:
+        raise ValueError(f"metrics.where: there is no table with the columns of {where!r}")
+    return sorted(_condition(where, frame).columns)
 
 
 def score_entry(
