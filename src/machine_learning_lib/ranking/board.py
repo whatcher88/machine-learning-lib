@@ -143,6 +143,11 @@ def _has_blocks(data) -> bool:
 def read_blocks(data: dict) -> Board | None:
     """Parse a file with a metrics block. None for a file of the old shape."""
     if not _has_blocks(data):
+        if isinstance(data, dict) and (refused := [key for key in _BLOCKS if key in data]):
+            raise ValueError(
+                f"A leaderboard file without a metrics block cannot have: {refused}. "
+                "Add a metrics block"
+            )
         return None
     if refused := [key for key in _NOT_WITH_BLOCKS if key in data]:
         raise ValueError(f"A leaderboard file with a metrics block cannot have: {refused}")
@@ -151,11 +156,6 @@ def read_blocks(data: dict) -> Board | None:
 
 def leaderboard_spec(data: dict) -> LeaderboardSpec:
     """Read the plain rules of a leaderboard file of either shape."""
-    if _has_blocks(data):
-        return read_blocks(data).spec
-    if isinstance(data, dict) and (refused := [key for key in _BLOCKS if key in data]):
-        raise ValueError(
-            f"A leaderboard file without a metrics block cannot have: {refused}. "
-            "Add a metrics block"
-        )
+    if board := read_blocks(data):
+        return board.spec
     return LeaderboardSpec.model_validate(data)

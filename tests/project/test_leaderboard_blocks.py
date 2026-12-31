@@ -11,8 +11,9 @@ from pydantic import ValidationError
 
 from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
-from machine_learning_lib.config import open_project
+from machine_learning_lib.config import ConfigError, open_project
 from machine_learning_lib.ranking import Reference
+from machine_learning_lib.types import BoardSpec
 
 SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
 # Two rows to train on, three of validation and six of test. low and even are finished forecasts.
@@ -94,3 +95,99 @@ def test_an_unknown_key_in_a_file_of_the_old_shape_is_refused(shop):
     write(shop, "low", config("low", **OLD))
     with pytest.raises(ValidationError, match=r"colour\n\s+Extra inputs are not permitted"):
         scored(shop, "low")
+
+BOARD = {
+    "name": "units", "version": 1, "reference": "even",
+    "dataset": {
+        "source": {"uri": "rows.parquet", "test": "part == 'test'", "validation": "part == 'validation'"},
+        "key": ["row_id"], "label": {"definition": "units", "dtype": "float"},
+    },
+    "metrics": {"where": "stock > 0", "primary": "rmse", "auxiliary": ["bias", "wape"]},
+    "segments": {"empty_shelf": "stock <= 0"},
+    "gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5}],
+    "tie_within": 0.01,
+}
+
+@pytest.fixture
+def blocks(shop):
+    write(shop, "leaderboard.yaml", BOARD)
+    for name in ("low", "even"):
+        write(shop, name, config(name))
+    return shop
+
+def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
+    resolution = open_project(blocks).plan("low")
+    request = resolution.request
+    assert [metric.name for metric in request.evaluation] == ["rmse", "bias", "wape"]
+    assert (request.trainer.optimize, request.trainer.direction, request.trainer.tie_break) == ("rmse", "min", ())
+    assert request.board == BoardSpec(
+        name="units", version=1, uri=str((blocks / "rows.parquet").resolve()), key=("row_id",), label="units",
+        label_dtype="float", primary="rmse", test="part == 'test'", validation="part == 'validation'",
+        where="stock > 0", auxiliary=("bias", "wape"),
+    )
+    assert resolution.sources["evaluation.metrics.1.name"].name == "leaderboard.yaml"
+    assert request.options.outputs["predictions"] is True
+    assert request.options.outputs["training_history"] == "selected"
+
+def test_a_config_cannot_say_how_it_is_measured_not_even_through_a_parent(blocks):
+    for extra, key in ((OLD, "trainer.strategy"), ({"evaluation": OLD["evaluation"]}, "evaluation")):
+        write(blocks, "low", config("low", **extra))
+        with pytest.raises(ConfigError, match=f"{key}.*leaderboard units"):
+            open_project(blocks).plan("low")
+    write(blocks, "base", config("low", **OLD))
+    write(blocks, "child", {"extends": "base.yaml", "model_name": "child", "profile": "local"})
+    with pytest.raises(ConfigError, match=r"base\.yaml.*leaderboard units"):
+        open_project(blocks).plan("child")
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"metrics": {"primary": "bias"}, "gates": []}, "metrics.primary.*no better side"),
+        ({"metrics": {"primary": "rmse", "auxiliary": ["unit_forecast"]}, "gates": []}, "metrics.auxiliary.*unit_forecast"),
+        ({"metrics": {"primary": "rmse", "auxiliary": ["biass"]}, "gates": []}, "metrics.auxiliary.*biass"),
+        ({"metrics": {**BOARD["metrics"], "where": "shelf > 0"}}, "metrics.where.*shelf"),
+        ({"segments": {"empty_shelf": "stock <= 'none'"}}, "segments.empty_shelf"),
+        ({"dataset": {"source": {"uri": "rows.parquet"}}}, "dataset.key"),
+    ],
+)
+def test_the_file_is_checked_against_its_dataset_and_the_registry(blocks, change, message):
+    write(blocks, "leaderboard.yaml", {**BOARD, **change})
+    with pytest.raises(ConfigError, match=message):
+        open_project(blocks).plan("low")
+
+@pytest.mark.parametrize("block", ["gates", "segments"])
+def test_a_file_with_new_blocks_but_no_metrics_is_refused_when_a_config_is_planned(blocks, block):
+    old = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(blocks, "leaderboard.yaml", {**old, block: BOARD[block]})
+    write(blocks, "low", config("low", **OLD))
+    with pytest.raises(ConfigError, match=rf"leaderboard\.yaml.*{block}.*metrics"):
+        open_project(blocks).plan("low")
+
+def test_a_board_on_prepared_rows_takes_its_dataset_from_them(blocks):
+    rows = ROWS.rename(columns={"part": "partition", "units": "label"})
+    rows.to_parquet(blocks / "prepared.parquet", index=False)
+    write(blocks, "leaderboard.yaml", {**BOARD, "dataset": {"source": {"uri": "prepared.parquet"}}})
+    board = open_project(blocks).scoring_board("regression")
+    assert (board.key, board.label, board.label_dtype) == (("row_id",), "label", "float")
+    assert (board.test, board.validation) == ("partition == 'test'", "partition == 'validation'")
+
+def test_a_shared_leaderboard_measures_the_configs_that_name_it(blocks):
+    (blocks / "leaderboard.yaml").unlink()
+    (blocks / "leaderboards").mkdir()
+    source = {**BOARD["dataset"]["source"], "uri": "s3://example/board/rows.parquet"}
+    shared = {**BOARD, "dataset": {**BOARD["dataset"], "source": source}}
+    write(blocks, "leaderboards/units.yaml", shared)
+    write(blocks, "low", config("low", leaderboard={"name": "units", "enabled": False}))
+    project = open_project(blocks)
+    assert project.board_uri("low") == "s3://example/board/rows.parquet"
+    local = str(blocks / "rows.parquet")
+    request = project.plan("low", files={source["uri"]: local}).request
+    assert (request.board.name, request.board.uri) == ("units", local)
+
+def test_a_board_keeps_a_history_that_is_set_and_asks_none_of_an_evaluation(blocks):
+    write(blocks, "low", config("low", tasks={"train": {"outputs": {"training_history": False}}}))
+    project = open_project(blocks)
+    assert project.plan("low").request.options.outputs["training_history"] is False
+    outputs = project.plan("low", task="evaluate").request.options.outputs
+    assert outputs == {"predictions": True}
+    assert project.board_uri("low") is None
