@@ -21,6 +21,7 @@ from machine_learning_lib.types import BoardSpec, TaskResult
 
 FULL = {**BOARD["segments"], "full": "stock >= 5"}
 NO_PREDICTIONS = "the run saved no predictions"
+CHANGED = "the rows of the leaderboard changed since the run: "
 TEST_ROWS = pd.Index(["t1", "t2", "t3", "t4", "t5", "t6"], name="row_id")
 # The module, not the function of the same name that the package exports.
 module = importlib.import_module("machine_learning_lib.api.segments")
@@ -186,6 +187,74 @@ def test_a_file_that_cannot_be_read_is_the_reason_of_every_run(blocks, change, m
     assert list(found) == [low, even] and all(message in reason for reason in found.values())
 
 
+def test_rows_that_changed_under_the_same_keys_are_not_scored(blocks):
+    low, even = ran(blocks, "low", "even")
+    handle, store = opened(blocks)
+    add_full(blocks)
+    ROWS.assign(units=ROWS["units"] + 10).to_parquet(blocks / "rows.parquet", index=False)
+    # A second call says the same, because the first one saved nothing.
+    for _ in range(2):
+        found = ensure_reports(handle, store, None, [low, even])
+        assert list(found) == [low, even]
+        assert all(reason.startswith(f"{CHANGED}rmse is ") for reason in found.values())
+        assert "on them and the run has 1.095" in found[low]
+        assert scores(store, low) == scores(store, even) == {}
+
+
+def test_a_metric_is_undefined_on_both_sides_or_on_neither(blocks, example_request):
+    handle, store = opened(blocks)
+    add_full(blocks)
+    # The two rows without a sale count, so the answer adds up to zero and there is no bias.
+    board = spec(blocks, where="units == 0", auxiliary=("bias",))
+    tables = {"predictions": forecasts("low")}
+    both = saved(store, example_request, "both", board, tables, rmse=0.0)
+    one = saved(store, example_request, "one", board, tables, rmse=0.0, bias=1.0)
+    assert ensure_reports(handle, store, None, [both, one]) == {
+        one: f"{CHANGED}bias is undefined on them and the run has 1.0"
+    }
+    assert ("full", "rmse") in scores(store, both) and scores(store, one) == {}
+
+
+def test_a_run_of_another_version_is_not_scored_and_nothing_is_read(blocks, monkeypatch):
+    low, even = ran(blocks, "low", "even")
+    handle, store = opened(blocks)
+    add_full(blocks, version=2)
+
+    def never(*args, **kwargs):
+        raise AssertionError("read")
+
+    monkeypatch.setattr(module, "_rows_file", never)
+    monkeypatch.setattr(module, "board_rows", never)
+    reason = "the run is of units version 1 and the file is units version 2"
+    assert ensure_reports(handle, store, None, [low, even]) == {low: reason, even: reason}
+
+
+def test_an_unexpected_error_names_its_type_and_is_logged(blocks, monkeypatch, caplog):
+    low, even = ran(blocks, "low", "even")
+    write(blocks, "third", config("even", model_name="third"))
+    (third,) = ran(blocks, "third")
+    handle, store = opened(blocks)
+    set_plan(store, third, {"options": {"score_on": None}})
+    add_full(blocks)
+    read = module.saved_predictions
+    calls = []
+
+    def once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise AttributeError("boom")
+        return read(*args)
+
+    monkeypatch.setattr(module, "saved_predictions", once)
+    assert ensure_reports(handle, store, None, [low, even, third]) == {
+        low: "AttributeError: boom",
+        third: "KeyError: 'score_on'",
+    }
+    assert ("full", "rmse") in scores(store, even)
+    logged = {record.exc_info[0] for record in caplog.records if record.exc_info}
+    assert logged == {AttributeError, KeyError}
+
+
 def test_another_name_than_that_of_the_folder_scores_nothing(blocks):
     (low,) = ran(blocks, "low")
     handle, store = opened(blocks)
@@ -208,12 +277,13 @@ def test_the_folds_of_a_run_are_scored_and_averaged(blocks):
     assert full.value == pytest.approx((6 / 5) ** 0.5)
 
 
-def saved(store, request, run_id_name, board, tables):
-    """Keep a run by hand, with the board of its plan and its tables."""
+def saved(store, request, run_id_name, board, tables, **metrics):
+    """Keep a run by hand, with the board of its plan, its tables and its test metrics."""
     request = replace(request, project_name="shop", request_id=run_id_name)
     plan = {"board": asdict(board), "options": {"score_on": "test"}}
     run_id, _ = store.reserve(request, plan)
-    store.persist(run_id, request, TaskResult(metrics={}, tables=tables), plan=plan)
+    metrics = {f"test/{name}": value for name, value in metrics.items()}
+    store.persist(run_id, request, TaskResult(metrics=metrics, tables=tables), plan=plan)
     return run_id
 
 
@@ -238,7 +308,12 @@ def test_the_report_of_two_folds_is_their_mean(blocks, example_request):
     handle, store = opened(blocks)
     add_full(blocks)
     table = folds(forecasts("low"), forecasts("even"))
-    run_id = saved(store, example_request, "folds", spec(blocks), {"predictions": table})
+    tables = {"predictions": table}
+    mean = ((6 / 5) ** 0.5 + (8 / 5) ** 0.5) / 2
+    other = saved(store, example_request, "other", spec(blocks), tables, rmse=(6 / 5) ** 0.5)
+    assert ensure_reports(handle, store, None, [other])[other].startswith(f"{CHANGED}rmse is ")
+    assert scores(store, other) == {}
+    run_id = saved(store, example_request, "folds", spec(blocks), tables, rmse=mean)
     assert ensure_reports(handle, store, None, [run_id]) == {}
     full = scores(store, run_id)["full", "rmse"]
     assert (full.actual, full.predicted) == (20.0, 18.0)
@@ -274,7 +349,8 @@ def test_a_metric_with_a_threshold_takes_the_one_of_the_run(blocks, example_requ
     predictions = pd.DataFrame({"probability": CHANCES}, index=TEST_ROWS)
     point = pd.DataFrame([{"metric": RECALL, "threshold": 0.5}])
     tables = {"predictions": predictions, "operating_points": point}
-    one = saved(store, example_request, "one", board, tables)
+    # On all the test rows 0.9 and 0.6 of the four sales reach 0.5.
+    one = saved(store, example_request, "one", board, tables, **{RECALL: 0.5})
     none = saved(store, example_request, "none", board, {"predictions": predictions})
     two = folds(predictions, predictions)
     many = saved(store, example_request, "many", board, {"predictions": two})
@@ -315,7 +391,7 @@ def test_a_run_of_another_leaderboard_or_of_none_is_not_scored(blocks, example_r
     plain = saved(store, example_request, "plain", spec(blocks), tables)
     set_plan(store, plain, {"board": None})
     assert ensure_reports(handle, store, None, [boxes, plain]) == {
-        boxes: "the run is of the leaderboard boxes, not units",
+        boxes: "the run is of boxes version 1 and the file is units version 1",
         plain: "the run has no leaderboard with a metrics block in its plan",
     }
 

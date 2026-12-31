@@ -5,10 +5,13 @@ package of a project is never imported, because the command line may not be able
 """
 
 import json
+import logging
+import math
 import warnings
 from collections.abc import Sequence
 from dataclasses import replace
 
+import duckdb
 import pandas as pd
 from pydantic import TypeAdapter
 
@@ -34,14 +37,33 @@ from .locations import result_store
 from .projects import _project
 
 
+_log = logging.getLogger(__name__)
+
+
 class _NotScored(Exception):
     """A reason why the saved predictions of one run cannot be scored."""
 
 
+# What the files, the readers and the store raise on purpose. ValueError covers a wrong file
+# of a leaderboard or of the registry, and a table that is refused or corrupt. ImportError
+# says that the client of S3 is not installed.
+_EXPECTED = (_NotScored, ValueError, OSError, ImportError, duckdb.Error)
+
+
 def _reason(exc: Exception) -> str:
-    if isinstance(exc, KeyError) and exc.args:
-        return str(exc.args[0])  # str of a KeyError quotes its message.
-    return segment_reason(exc) or type(exc).__name__
+    if isinstance(exc, _EXPECTED):
+        return segment_reason(exc) or type(exc).__name__
+    # Probably a mistake in the code, so say what it is and keep where it happened.
+    _log.error("The saved predictions could not be scored", exc_info=exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _stored(read, *args):
+    """Read a run or a table of it. Its KeyError says that there is none of that name."""
+    try:
+        return read(*args)
+    except KeyError as exc:
+        raise _NotScored(exc.args[0]) from exc
 
 
 def ensure_reports(
@@ -68,36 +90,67 @@ def ensure_reports(
             return {run_id: f"Unknown run {run_id!r}" for run_id in waiting}
         done = set(store.segment_scores(waiting, segment_definition(segments))["run_id"])
         waiting = [run_id for run_id in waiting if run_id not in done]
-        if not waiting:
-            return {}
+    except Exception as exc:  # Nothing is raised from here: it is the reason of every run.
+        return dict.fromkeys(waiting, _reason(exc))
+
+    boards, reasons = {}, {}
+    for run_id in waiting:
+        try:
+            plan = _stored(store.get_plan, run_id)
+            boards[run_id] = _board_of(plan, blocks.name, blocks.version, segments)
+        except Exception as exc:  # The other runs are still scored.
+            reasons[run_id] = _reason(exc)
+    if not boards:
+        return reasons
+    try:
         source = blocks.dataset.source.uri
         uri = str(_rows_file(handle.root, handle.board_path(name), source, None))
     except Exception as exc:
-        return dict.fromkeys(waiting, _reason(exc))
+        return reasons | dict.fromkeys(boards, _reason(exc))
 
-    registry, read, reasons = Registry(), {}, {}
-    for run_id in waiting:
+    registry, read = Registry(), {}
+    for run_id, board in boards.items():
         try:
-            plan = store.get_plan(run_id)
-            board = _board_of(plan, blocks.name, uri, segments)
-            table = _score_run(store.get_run(run_id), board, registry, read)
+            run = _stored(store.get_run, run_id)
+            table = _score_run(run, replace(board, uri=uri), registry, read)
+            _check_rows(table, run.metrics, board.metrics)
             store.save_segment_scores(run_id, table)
-        except Exception as exc:  # The other runs are still scored.
+        except Exception as exc:
             reasons[run_id] = _reason(exc)
     return reasons
 
 
-def _board_of(plan: dict, name: str, uri: str, segments: tuple) -> BoardSpec:
-    """The leaderboard of the plan of a run, with the rows file and the segments of today."""
+def _board_of(plan: dict, name: str, version: int, segments: tuple) -> BoardSpec:
+    """The leaderboard of the plan of a run, with the segments of today."""
     if not plan.get("board"):
         raise _NotScored("the run has no leaderboard with a metrics block in its plan")
     # As restore_request reads it, without the components that only the project can import.
     board = TypeAdapter(BoardSpec).validate_json(json.dumps(plan["board"]), strict=True)
-    if board.name != name:
-        raise _NotScored(f"the run is of the leaderboard {board.name}, not {name}")
+    if (board.name, board.version) != (name, version):
+        raise _NotScored(
+            f"the run is of {board.name} version {board.version} "
+            f"and the file is {name} version {version}"
+        )
     if plan["options"]["score_on"] != "test":
         raise _NotScored("the run was scored on the validation rows, not on the test rows")
-    return replace(board, uri=uri, segments=segments)
+    return replace(board, segments=segments)
+
+
+def _check_rows(table: pd.DataFrame, saved: dict, metrics: tuple[str, ...]) -> None:
+    """The rows that count give the metrics of the run, unless the rows file has changed."""
+    reference = table[table["is_reference"]]
+    # A mean of only some folds is not a metric of a run, so it counts as undefined.
+    found = {row.metric: float(row.value) for row in reference.itertuples() if row.status == "ok"}
+    for metric in metrics:
+        new, old = found.get(metric), saved.get(f"test/{metric}")
+        if new is None and old is None:
+            continue
+        if new is None or old is None or not math.isclose(new, old, rel_tol=1e-9, abs_tol=1e-12):
+            new, old = ("undefined" if value is None else value for value in (new, old))
+            raise _NotScored(
+                "the rows of the leaderboard changed since the run: "
+                f"{metric} is {new} on them and the run has {old}"
+            )
 
 
 def _score_run(run, board: BoardSpec, registry: Registry, read: dict) -> pd.DataFrame:
@@ -152,7 +205,7 @@ def _score_run(run, board: BoardSpec, registry: Registry, read: dict) -> pd.Data
         ])
     if not selects:
         return score(predictions)
-    threshold = run.table("operating_points").at[0, "threshold"]
+    threshold = _stored(run.table, "operating_points").at[0, "threshold"]
     return score(predictions, None if pd.isna(threshold) else float(threshold))
 
 
