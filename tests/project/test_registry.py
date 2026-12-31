@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from machine_learning_lib.config import ConfigError, open_project
+from machine_learning_lib.data import load_dataset
 from machine_learning_lib.registry import RegistryError
 
 
@@ -297,3 +298,97 @@ def test_duplicate_builtin_exports_fail_before_construction(monkeypatch):
     monkeypatch.setattr(sklearn, "Duplicate", Duplicate, raising=False)
     with pytest.raises(RegistryError, match="duplicate alias.*logistic_regression.*Duplicate"):
         Registry().lookup("estimator", "logistic_regression")
+
+
+OWN_WAPE = """
+from machine_learning_lib import register
+@register.metric("wape", input="value", direction="min", unit="fraction")
+def own_wape(actual, predicted): return 0.5
+"""
+
+
+def _units(project, **extra):
+    """A regression of the example project that takes nothing from its base config."""
+    dataset = {
+        "source": {"name": "parquet", "uri": "data/rows.parquet", "train": "day < '2026-01-07'",
+                   "validation": "day >= '2026-01-07' and day < '2026-01-11'",
+                   "test": "day >= '2026-01-11' and day < '2026-01-15'"},
+        "key": ["id"], "features": ["visits", "price"],
+        "label": {"definition": "units", "dtype": "float"},
+    }
+    body = {
+        "model_name": "units", "profile": "local", "problem": "regression", "dataset": dataset,
+        "pipeline": {"estimator": {"name": "linear_regression"}}, "trainer": {"seed": 1}, **extra,
+    }
+    (project.templates / "units.yaml").write_text(yaml.safe_dump(body))
+    return dataset
+
+
+def test_a_metric_of_a_project_takes_the_name_of_a_later_built_in_one(project):
+    category(project, "metric", OWN_WAPE)
+    _units(
+        project,
+        trainer={"seed": 1, "strategy": {"optimize": "rmse"}},
+        evaluation={"metrics": [{"name": "rmse"}, {"name": "wape"}]},
+    )
+    resolution = project.plan("units")
+    plan = resolution.execution_plan(load_dataset(resolution.request.dataset), package_digest="w")
+    metrics = {k: v["path"] for k, v in plan["components"].items() if v["kind"] == "metric"}
+    assert metrics == {
+        "evaluation.metrics.0.name": "machine_learning_lib.evaluation.metrics.root_mean_squared_error",
+        "evaluation.metrics.1.name": "example_ml.metrics.own_wape",
+    }
+    assert project.restore_request(plan, package_digest="w").evaluation[1].name == "wape"
+    # The other built-in name keeps its function, and so does the list of the components.
+    assert project.registry.lookup("evaluation", "bias").builtin
+    assert [e.path for e in project.registry.components("metric") if e.name == "wape"] == [
+        "example_ml.metrics.own_wape"
+    ]
+
+
+def test_an_evaluator_of_a_project_also_takes_the_name(project):
+    path = project.root / "src/example_ml/evaluators/units.py"
+    path.write_text(path.read_text().replace('"unit_errors"', '"bias"'))
+    assert project.registry.lookup("evaluation", "bias").kind == "evaluator"
+    assert "bias" not in {entry.name for entry in project.registry.components("metric")}
+
+
+def test_the_older_built_in_names_stay_taken(project):
+    category(project, "metric", OWN_WAPE.replace('"wape"', '"rmse"'))
+    message = (
+        "duplicate alias 'rmse': built-in rmse "
+        "machine_learning_lib.evaluation.metrics.root_mean_squared_error and "
+        "example_ml.metrics.own_wape"
+    )
+    with pytest.raises(RegistryError) as caught:
+        project.registry.lookup("evaluation", "mae")
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize(
+    ("block", "metrics"),
+    [
+        ("metrics.primary", {"primary": "wape"}),
+        ("metrics.tie_break", {"primary": "rmse", "tie_break": ["wape"]}),
+        ("metrics.auxiliary", {"primary": "rmse", "auxiliary": ["wape"]}),
+    ],
+)
+def test_a_leaderboard_cannot_list_a_built_in_name_that_the_project_took(project, block, metrics):
+    dataset = _units(project)
+    source = {k: dataset["source"][k] for k in ("uri", "test")}
+    board = {
+        "name": "units", "version": 1, "reference": "units", "metrics": metrics,
+        "dataset": {"source": source, "key": ["id"], "label": dataset["label"]},
+        "gates": [{"metric": "wape", "max": 0.5}],
+    }
+    path = project.root / "leaderboard.yaml"
+    path.write_text(yaml.safe_dump(board))
+    evaluation = open_project(project.root).plan("units").request.evaluation
+    assert "wape" in [metric.name for metric in evaluation]
+    category(project, "metric", OWN_WAPE)
+    with pytest.raises(ConfigError) as caught:
+        project.plan("units")
+    message = str(caught.value)
+    assert message.startswith(f"{path}: {block} = 'wape': ")
+    assert "example_ml.metrics.own_wape" in message
+    assert "Rename the metric of the project, or use another name in the leaderboard" in message

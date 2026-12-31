@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 from ..evaluation import metric_definitions
 from ..pipeline.compatibility import estimator_path
 from ..registry import Registry, RegistryError
+from ..registry.catalog import GIVE_WAY
 from ..types import BoardSpec, ResolvedRequest, TaskOptions
 from ._identity import Resolution
 from ._resolve import Selection
@@ -172,6 +173,13 @@ class Project:
                     entry = self.registry.lookup("evaluation", name)
                 except RegistryError as exc:
                     raise _board_error(path, block, name, str(exc)) from exc
+                if name in GIVE_WAY and not entry.path.startswith("machine_learning_lib."):
+                    reason = (
+                        f"This project defines its own {name} in {entry.path}, and a leaderboard "
+                        "measures every entry with the built-in one. Rename the metric of the "
+                        "project, or use another name in the leaderboard"
+                    )
+                    raise _board_error(path, block, name, reason)
                 if entry.kind != "metric" or entry.options["input"].startswith("context."):
                     reason = "A leaderboard takes a plain metric that reads no context column"
                     raise _board_error(path, block, name, reason)

@@ -52,6 +52,10 @@ _MODULES = {
     "sampler": ("training.samplers",),
 }
 
+# Built-in metrics that came after projects could have a metric or evaluator of the same name.
+# The one of the project keeps the name. Every other clash is an error.
+GIVE_WAY = ("bias", "wape")
+
 
 class Registry:
     """Look up declared names within one importable consumer package."""
@@ -117,6 +121,8 @@ class Registry:
         for category in group:
             for item in self._exports(category):
                 previous = entries.get(item.name)
+                if item.name in GIVE_WAY and previous and previous.builtin and not item.builtin:
+                    previous = None
                 if previous and previous.symbol is not item.symbol:
                     origin = f"built-in {previous.name} " if previous.builtin else ""
                     raise RegistryError(
