@@ -1,0 +1,224 @@
+"""The scores by segment of a run are kept beside it, to read those of many runs at once."""
+
+from dataclasses import replace
+
+import pandas as pd
+import pytest
+from project.test_leaderboard_blocks import BOARD, OLD, blocks, config, shop, write  # noqa: F401
+
+import machine_learning_lib as ml
+from machine_learning_lib.config import open_project
+from machine_learning_lib.evaluation import segment_definition
+from machine_learning_lib.results import ResultStore
+from machine_learning_lib.results._database import _MIGRATIONS
+from machine_learning_lib.types import TaskResult
+
+COLUMNS = [
+    "run_id", "definition", "segment", "rows", "actual", "predicted", "metric", "value",
+    "status", "reason", "created_at",
+]
+PAIRS = [["empty_shelf", "stock <= 0"]]
+DEFINITION = segment_definition(PAIRS)
+PLAN = {"board": {"segments": PAIRS}}
+
+
+@pytest.fixture
+def store(tmp_path):
+    return ResultStore(tmp_path / ".ml/results.duckdb", "example")
+
+
+def segments_table(definition=DEFINITION, value=7.0):
+    """The rows that count and one segment whose metric is undefined."""
+    whole = {"dimension": "all", "label": "all", "rows": 5, "actual": 20.0, "predicted": 16.0}
+    shelf = {"dimension": "segment", "label": "empty_shelf", "rows": 0}
+    shelf |= {"actual": float("nan"), "predicted": None}
+    return pd.DataFrame(
+        [
+            {**whole, "metric": "rmse", "value": value, "status": "ok", "reason": None},
+            {**shelf, "metric": "rmse", "value": None, "status": "undefined", "reason": "no rows"},
+        ]
+    ).assign(definition_digest=definition, split="test", point_id="train")
+
+
+def has_table(store):
+    with store._connection() as db:
+        names = db.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema='main'"
+        ).fetchall()
+    return ("segment_scores",) in names
+
+
+def read(store, run_id, definition=DEFINITION):
+    """The report of a run by segment and metric."""
+    found = store.segment_scores([run_id], definition)
+    return {(row["segment"], row["metric"]): row for row in found.to_dict("records")}
+
+
+def test_a_read_of_no_report_creates_nothing(store, example_request, example_result):
+    found = store.segment_scores(["a"], "d")
+    assert found.empty and list(found) == COLUMNS
+    assert not store.path.exists()
+    store.persist("a", example_request, example_result)
+    found = store.segment_scores(["a"], "d")
+    assert found.empty and list(found) == COLUMNS
+    assert not has_table(store)
+
+
+def test_a_report_is_read_back_and_a_second_save_replaces_it(store):
+    store.save_segment_scores("a", segments_table())
+    rows = read(store, "a")
+    assert set(rows) == {(None, "rmse"), ("empty_shelf", "rmse")}
+    whole, shelf = rows[None, "rmse"], rows["empty_shelf", "rmse"]
+    assert (whole["run_id"], whole["definition"]) == ("a", DEFINITION)
+    assert (whole["rows"], whole["actual"], whole["predicted"], whole["value"]) == (5, 20, 16, 7)
+    assert whole["status"] == "ok" and whole["reason"] is None and whole["created_at"]
+    assert shelf["value"] is None and shelf["actual"] is None and shelf["predicted"] is None
+    assert (shelf["rows"], shelf["status"], shelf["reason"]) == (0, "undefined", "no rows")
+
+    store.save_segment_scores("b", segments_table(value=1.0))
+    store.save_segment_scores("a", segments_table("other", value=2.0))
+    store.save_segment_scores("a", segments_table(value=3.0))
+    assert len(store.segment_scores(["a"], DEFINITION)) == 2
+    assert read(store, "a")[None, "rmse"]["value"] == 3.0
+    assert read(store, "a", "other")[None, "rmse"]["value"] == 2.0
+    both = store.segment_scores(["b", "a", "absent"], DEFINITION)
+    assert sorted(both["run_id"]) == ["a", "a", "b", "b"]
+    assert store.segment_scores([], DEFINITION).empty
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        segments_table().assign(point_id=["point_0", "point_1"]),
+        segments_table().assign(split=["validation", "test"]),
+        segments_table().assign(definition_digest=["one", "two"]),
+        pd.concat([segments_table(), segments_table()], ignore_index=True),
+        segments_table().drop(columns="actual"),
+    ],
+    ids=["points", "splits", "definitions", "repeated", "columns"],
+)
+def test_a_table_that_is_not_one_report_is_refused(store, table):
+    with pytest.raises(ValueError, match="segments table"):
+        store.save_segment_scores("a", table)
+    assert not store.path.is_file() or not has_table(store)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [segments_table("other"), segments_table().assign(point_id=["point_0", "point_1"])],
+    ids=["another definition", "points"],
+)
+def test_a_report_that_cannot_be_saved_does_not_cost_the_run(
+    store, example_request, example_result, caplog, table
+):
+    result = replace(example_result, tables={"segments": table})
+    saved = store.persist("a", example_request, result, plan=PLAN)
+    assert saved.status == "completed" and len(saved.table("segments")) == 2
+    assert not has_table(store)
+    assert "The scores by segment of run a were not saved: " in caplog.text
+
+
+def test_a_run_without_segments_saves_no_report(store, example_request, caplog):
+    result = TaskResult(metrics={}, tables={"segments": segments_table()})
+    store.persist("a", example_request, result, plan={"board": {}})
+    store.persist("b", replace(example_request, request_id="b"), result)
+    assert not has_table(store) and not caplog.records
+
+
+def test_no_run_table_can_take_the_name_of_the_reports(store, example_request):
+    result = TaskResult(metrics={}, tables={"Segment_Scores": segments_table()})
+    with pytest.raises(ValueError, match="segment_scores"):
+        store.persist("a", example_request, result)
+
+
+def test_an_older_table_of_that_name_is_left_alone(
+    store, example_request, example_result, caplog
+):
+    store.persist("old", example_request, example_result)
+    # An older library let a task name a table of its own segment_scores.
+    with store._connection(write=True) as db:
+        db.execute("CREATE VIEW segment_scores AS SELECT 'old' AS run_id")
+    assert store.segment_scores(["old"], DEFINITION).empty
+    result = replace(example_result, tables={"segments": segments_table()})
+    request = replace(example_request, request_id="new")
+    assert store.persist("new", request, result, plan=PLAN).status == "completed"
+    assert "The scores by segment of run new were not saved: " in caplog.text
+    with pytest.raises(ValueError, match="segment_scores"):
+        store.save_segment_scores("new", segments_table())
+
+
+def check_scores(store, run_id):
+    """The scores that low has on the rows that count and on its one empty shelf."""
+    rows = read(store, run_id)
+    assert {segment for segment, _ in rows} == {None, "empty_shelf"} and len(rows) == 6
+    whole = {name: rows[None, name]["value"] for name in ("rmse", "bias")}
+    assert whole == {"rmse": pytest.approx((6 / 5) ** 0.5), "bias": pytest.approx(-0.2)}
+    shelf = {name: rows["empty_shelf", name]["value"] for name in ("rmse", "bias", "wape")}
+    assert shelf == {"rmse": 7.0, "bias": 3.5, "wape": 3.5}
+    for segment, sums in ((None, (5, 20.0, 16.0)), ("empty_shelf", (1, 2.0, 9.0))):
+        row = rows[segment, "rmse"]
+        assert (row["rows"], row["actual"], row["predicted"]) == sums
+
+
+def test_a_board_run_saves_its_report_when_saved_and_when_brought_in(
+    blocks, tmp_path  # noqa: F811
+):
+    run = ml.run("low", project=blocks)
+    source = ResultStore(blocks / ".ml/results.duckdb", "shop")
+    check_scores(source, run.run_id)
+
+    request = open_project(blocks).plan("low", request_id=run.request_id).request
+    stored = source.get_run(run.run_id)
+    result = TaskResult(
+        metrics=dict(stored.metrics),
+        tables={key: stored.table(key) for key in source.table_descriptors(run.run_id)},
+        diagnostics=dict(stored.diagnostics),
+        selected_point=stored.selected_point,
+        headline=stored.headline,
+    )
+    target = ResultStore(tmp_path / "other.duckdb", "shop")
+    arguments = (run.run_id, request, result)
+    options = {
+        "plan": source.get_plan(run.run_id),
+        "manifest": source.get_manifest(run.run_id),
+        "archive": source.read_archive(run.run_id),
+    }
+    target.import_run(*arguments, **options)
+    check_scores(target, run.run_id)
+    # A second import of the same run adds no row.
+    target.import_run(*arguments, **options)
+    check_scores(target, run.run_id)
+
+    with target._connection() as db:
+        assert db.execute("SELECT version FROM store_info").fetchone() == (len(_MIGRATIONS),)
+    assert len(_MIGRATIONS) == 3
+    assert "segment_scores" in ml.db_schema(project=blocks)
+
+
+def test_a_run_with_folds_saves_the_mean_of_its_folds(blocks):  # noqa: F811
+    body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
+    source = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    body["dataset"]["source"] = source
+    write(blocks, "low", body)
+    run = ml.run("low", task="cross_validation", project=blocks)
+    check_scores(ResultStore(blocks / ".ml/results.duckdb", "shop"), run.run_id)
+
+
+def test_a_run_of_the_old_shape_saves_no_report(shop, caplog):  # noqa: F811
+    evaluation = {**OLD["evaluation"], "segments": {"segment": {"empty_shelf": "stock <= 0"}}}
+    body = config("low", **{**OLD, "evaluation": evaluation})
+    body["dataset"]["context"] = ["stock"]
+    write(shop, "low", body)
+    run = ml.run("low", project=shop)
+    assert set(run.table("segments")["dimension"]) == {"all", "segment"}
+    store = ResultStore(shop / ".ml/results.duckdb", "shop")
+    assert not has_table(store) and not caplog.records
+
+
+def test_a_board_without_segments_saves_no_report(shop):  # noqa: F811
+    board = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(shop, "leaderboard.yaml", {**board, "gates": BOARD["gates"][:1]})
+    for name in ("low", "even"):
+        write(shop, name, config(name))
+    ml.run("low", project=shop)
+    assert not has_table(ResultStore(shop / ".ml/results.duckdb", "shop"))

@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import asdict
 from functools import partial
 from hashlib import sha256
@@ -13,7 +14,7 @@ import pandas as pd
 
 from ..config._identity import _without_credentials, request_body
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
-from . import _artifacts, _experiments, _receipts, _tables
+from . import _artifacts, _experiments, _receipts, _segments, _tables
 from ._attempts import RunAssignment
 from ._database import connection
 from ._tables import Table, canonical, digest
@@ -48,12 +49,16 @@ def _prepare(result: TaskResult, archive: bytes | None):
     for key, value in result.metrics.items():
         if not key or not math.isfinite(value):
             raise ValueError(f"Invalid metric {key!r}")
+    names = {k.casefold() for k in result.tables}
     if (
         "model" in result.tables
-        or len({k.casefold() for k in result.tables}) != len(result.tables)
+        or _segments.TABLE in names
+        or len(names) != len(result.tables)
         or not all(result.tables)
     ):
-        raise ValueError("Expected unique named result tables distinct from model")
+        raise ValueError(
+            f"Expected unique named result tables distinct from model and {_segments.TABLE}"
+        )
     tables = {key: Table.prepare(frame) for key, frame in result.tables.items()}
     outputs = {
         k: {
@@ -287,7 +292,10 @@ class ResultStore:
                 from ._ranking import seal_attempt
 
                 seal_attempt(db, plan, run_id, result, summary, scoring_fingerprints)
-            self._commit(db, run_id, request, request_hash, plan, tables, summary, archive, "local")
+            if self._commit(
+                db, run_id, request, request_hash, plan, tables, summary, archive, "local"
+            ):
+                _segments.save_run(db, run_id, plan, result)
             return _get_run(db, self, run_id)
 
     def _commit(
@@ -377,6 +385,18 @@ class ResultStore:
         if not keep.any():
             raise KeyError(f"Unknown dimension {dimension!r}")
         return frame.loc[keep]
+
+    def save_segment_scores(self, run_id: str, table: pd.DataFrame) -> None:
+        """Replace the report of a run under the definition of its segments table."""
+        with self._connection(write=True) as db:
+            _segments.save(db, run_id, table)
+
+    def segment_scores(self, run_ids: Sequence[str], definition: str) -> pd.DataFrame:
+        """The scores by segment of the runs that have a report of this definition."""
+        if not self.path.is_file():
+            return _segments.read(None, run_ids, definition)
+        with self._connection() as db:
+            return _segments.read(db, run_ids, definition)
 
     def trusted_digest(self, run_id: str) -> str:
         return self.get_run(run_id).artifacts["model"].sha256
@@ -511,6 +531,7 @@ class ResultStore:
                     assigned=assigned,
                 )
                 if created:
+                    _segments.save_run(db, run_id, plan, result)
                     if "ranking_reference" in plan:
                         from ..ranking.ledger import import_attempt
                         from ._ranking import reference
