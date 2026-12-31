@@ -156,12 +156,13 @@ def score_entry(
     if counted.empty:
         return Report({}, counts=counts, undefined=dict.fromkeys(board.metrics, "no rows"))
     probabilities = predictions.probabilities
+    if probabilities is not None:
+        # The first of two classes with the same chance wins, so their order cannot be the config's.
+        classes = sorted(probabilities, key=lambda label: (isinstance(label, str), label))
+        probabilities = probabilities.loc[counted.index, classes]
     report = evaluate(
         Batch(X=counted[[]], y=counted[board.label]),
-        Predictions(
-            predictions.fields.loc[counted.index],
-            None if probabilities is None else probabilities.loc[counted.index],
-        ),
+        Predictions(predictions.fields.loc[counted.index], probabilities),
         tuple(ComponentSpec(name) for name in board.metrics),
         registry=registry,
         positive_class=positive_class,

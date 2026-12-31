@@ -149,3 +149,27 @@ def test_refusals_of_a_condition_without_a_table_and_of_a_wrong_answer(sold):
         where_columns("sold == 1", None)
     with pytest.raises(ValueError, match="leaderboard sold.*test rows.*bool"):
         board_rows(replace(sold, label="flag", where=None, test="flag is not None"), "test")
+
+
+def test_the_order_of_the_classes_of_an_entry_changes_no_score(tmp_path):
+    # t1 and t2 give two classes the same chance, so the first of the two wins the tie.
+    keys = pd.Index(["t1", "t2", "t3"], name="row_id")
+    table = pd.DataFrame({"row_id": keys, "part": "test", "size": [0, 2, 1]})
+    table.to_parquet(tmp_path / "sizes.parquet", index=False)
+    board = BoardSpec(
+        name="sizes", version=1, uri=str(tmp_path / "sizes.parquet"), key=("row_id",), label="size",
+        label_dtype="int", primary="log_loss", test="part == 'test'",
+        auxiliary=("accuracy", "macro_f1"),
+    )
+    rows = board_rows(board, "test", columns=())
+    chances = pd.DataFrame(
+        {0: [0.4, 0.2, 0.1], 1: [0.4, 0.4, 0.8], 2: [0.2, 0.4, 0.1]}, index=keys
+    )
+
+    def scores(classes):
+        entry = Predictions(pd.DataFrame(index=keys), chances[classes])
+        return score_entry(board, rows, entry).scalars
+
+    # In sorted order t1 is a hit and t2 is not.
+    assert scores([0, 1, 2])["accuracy"] == pytest.approx(2 / 3)
+    assert scores([2, 1, 0]) == scores([1, 2, 0]) == scores([0, 1, 2])
