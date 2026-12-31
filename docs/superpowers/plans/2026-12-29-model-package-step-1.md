@@ -145,9 +145,10 @@ git commit -m "Read join formulas without running them as code"
 **Interfaces:**
 - Consumes: `parse_formula` and `Formula` from Task 1. `Predictions` and `PredictionSchema` from `machine_learning_lib.types`.
 - Produces:
-  - `Package(*, models: Mapping[str, object], join: str | Mapping[str, object], rows_per_part: int = 200_000)`.
+  - `Package(*, models: Mapping[str, object], join: str | Mapping[str, object] | None = None, rows_per_part: int = 200_000)`.
   - A model is any object with `predict(X, *, context=None) -> Predictions`, `input_schema`, `output_schema` and `schema`: a fitted `ml.Pipeline`, or what `ml.load` returns.
   - `join` is a formula, or `{"formula": str, "parameters": {name: number}}`. Any other key is a `ValueError`.
+  - Without `join`, a package of one model uses that model's number as the forecast. A package of two or more models without `join` is a `ValueError`.
   - `Package.models: Mapping[str, object]` (read only), `Package.formula: Formula`, `Package.parameters: Mapping[str, float]`.
   - `Package.inputs: tuple[str, ...]`: the input columns of all the models, each once, in the order first seen.
   - `Package.output_schema: PredictionSchema`, with problem `"regression"` and fields `(*models, "value")`.
@@ -199,7 +200,7 @@ Tests, each a function of that name:
 
 ```python
 def test_one_model(models, rows):
-    out = Package(models={"units": models["units"]}, join="units").predict(rows)
+    out = Package(models={"units": models["units"]}).predict(rows)
     assert list(out.fields) == ["units", "value"]
     expected = models["units"].predict(rows[["sold_before", "price"]]).value
     pd.testing.assert_series_equal(out.value, expected, check_names=False)
@@ -236,7 +237,7 @@ More tests, one assertion group each:
 - `test_columns_are_taken_by_name`: the rows with reversed column order give the same `fields`. Rows without `price` raise `ValueError` matching `price`.
 - `test_inputs_and_output_schema`: `package.inputs == ("stock", "sold_before", "price")`, and `package.output_schema.fields == ("chance", "size", "units", "value")` with problem `"regression"`.
 - `test_no_rows`: `package.predict(rows.iloc[:0])` gives 0 rows with the four columns.
-- `test_names_are_checked_when_the_package_is_made`: parametrize over the rules above. One case each: `models={}`, the name `value`, the name `max`, the name `my model`, a parameter named like a model, `join="chance * unit"`, an unused parameter, the parameter `float("nan")`, the parameter `True`, `join="1 + 1"`, `join={"name": "x"}`, `rows_per_part=0`, an unfitted `ml.Pipeline`, and a multiclass pipeline fitted on the classes `["low", "high"]`.
+- `test_names_are_checked_when_the_package_is_made`: parametrize over the rules above. One case each: `models={}`, the name `value`, the name `max`, the name `my model`, a parameter named like a model, `join="chance * unit"`, an unused parameter, the parameter `float("nan")`, the parameter `True`, `join="1 + 1"`, `join={"name": "x"}`, two models without `join`, `rows_per_part=0`, an unfitted `ml.Pipeline`, and a multiclass pipeline fitted on the classes `["low", "high"]`.
 - `test_a_missing_number_stops_the_run`: a stand-in model that returns `NaN` for one row, in `where(chance < 0.4, 0, units)`, raises `ValueError` matching `chance`. `join="units / (chance - chance)"` raises `ValueError` matching `value`.
 - `test_keys_must_come_back_in_order`: a stand-in model that returns its rows reversed raises `ValueError` matching its name.
 - `test_context_goes_only_to_the_models_that_ask`: a stand-in model with `schema = {"inference_context": ("region",)}` receives a frame with exactly that column. Without `context` the call raises `ValueError` matching `region`.
