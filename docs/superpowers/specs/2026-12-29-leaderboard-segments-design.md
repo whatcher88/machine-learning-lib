@@ -155,8 +155,11 @@ def score_entry(board, rows, predictions, *, registry) -> EntryScores: ...
   scoring of its own.
 - Scored on the validation rows, an entry gets the same metrics and segments under the split
   `validation`. It is never reserved in the ranking.
-- The predictions table of the scored partition is always saved with the entry, whatever
-  `outputs.predictions` says, because the segments are scored again from it.
+- A run of a leaderboard always saves, whatever its `outputs` say: the predictions table of the
+  scored partition, because the segments are scored again from it, and the training history when
+  the estimator gives one. The owner asked that the training metrics, the evaluation metrics and
+  the segments of every run are saved, and that what is evaluated comes from the leaderboard
+  alone.
 - An entry carries its name and its kind in its plan: the config name, the package name, or
   `<folder>/<run>`, and `model`, `saved forecast` or `package`. The ranking, `ml segments` and
   the page use that name. The package design adds the models and the join of a package.
@@ -184,6 +187,11 @@ board, so validation selection, cross-validation and the W&B summary work as tod
 
 - A segment is exactly the rows of its condition, within the scored partition. It does not add
   to `metrics.where`.
+- The segments are scored in the job, by `score_entry`, right after the metrics. So a job in
+  SageMaker scores them in the cloud. They are saved with the run as its `segments` table, and
+  the same rows are written to the tables below when the run is saved.
+- When `segments` changes in the file, `ml segments` scores the saved predictions again, for the
+  new definition. Nothing trains, and the finished run does not change.
 - The definition digest is `digest({format: 2, segments, rows fingerprint})`. A saved report is
   reused while its digest is the current one.
 - `results/_segments.py` creates two tables on first write, in the way of the ranking ledger:
@@ -197,8 +205,13 @@ board, so validation selection, cross-validation and the W&B summary work as tod
 - A gate on the rows that count reads the saved metric of the run. A gate on a segment reads the
   saved report of the current definition. Without that report the gate shows "not scored yet",
   and `ml segments` fills it.
-- An entry that fails a gate keeps its place, marked, and cannot be chosen. A tie is measured
-  from the best entry that passes every gate, as `rules.judge` does with `checks` today.
+- A run is saved and registered whether it passes the gates or not. An entry that fails a gate
+  is registered as failed: it keeps its place, marked, and cannot be chosen. The ranking says
+  why, for each failed gate: the metric, the segment if any, the value of the entry and the
+  limit. A tie is measured from the best entry that passes every gate, as `rules.judge` does
+  with `checks` today.
+- There is no way to pass over a gate. The limits are how to read a ranking and can change at
+  any time, which is enough.
 - The tie-break orders entries with exactly the same primary, as today.
 
 ## Commands and views
