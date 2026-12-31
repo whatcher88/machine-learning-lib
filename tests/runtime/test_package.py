@@ -378,3 +378,25 @@ def test_read_join_needs_no_model():
     assert parameters == {"k": 2.0}
     with pytest.raises(ValueError, match="unit"):
         read_join(("chance",), "chance * unit")
+
+
+def test_a_model_that_learns_on_a_log_scale_gives_units():
+    pytest.importorskip("catboost")
+    from machine_learning_lib.pipeline.estimators.catboost import CatBoostRegressor
+
+    train = made_up(240, seed=5)
+    train["units"] = train["units"].clip(lower=0)
+    logs = fitted(
+        "regression",
+        CatBoostRegressor(iterations=20, log_target=True),
+        train,
+        ["sold_before", "price"],
+        "units",
+    )
+    assert logs.output_schema.scale == "original"
+    rows = made_up(60, seed=6)
+    out = Package(models={"units": logs}).predict(rows)
+    own = logs.predict(rows[["sold_before", "price"]]).value
+    pd.testing.assert_series_equal(out.value, own, check_names=False)
+    # A model that still answered in logarithms would be far below the units it learned from.
+    assert 0.5 < out.value.mean() / train["units"].mean() < 2
