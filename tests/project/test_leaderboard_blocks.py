@@ -379,6 +379,22 @@ def test_a_board_without_segments_keeps_its_plan(blocks):
     request = open_project(blocks).restore_request(plan)
     assert _request(request, plan)[1] == "90c70d4a8392ae88f711e92ea1c94d4aff6e07f681e4f0fd4c294e10fce79951"
 
+def test_the_request_leaves_the_segments_to_the_plan_in_its_digest(blocks):
+    plan, _, _ = scored(blocks, "low")
+    request = open_project(blocks).restore_request(plan)
+    assert request.board.segments == (("empty_shelf", "stock <= 0"),)
+    # A library that does not know the segments reads the same plan into this request.
+    older = replace(request, board=replace(request.board, segments=()))
+    saved, digest = _request(request, plan)
+    assert _request(older, plan) == (saved, digest)
+    assert saved["board"]["segments"] == [["empty_shelf", "stock <= 0"]]
+    # The plan is digested too, so a changed segment is still another request.
+    changed = {**plan, "board": {**plan["board"], "segments": [["empty_shelf", "stock <= 1"]]}}
+    assert _request(open_project(blocks).restore_request(changed), changed)[1] != digest
+    # A request without a plan is its own plan, with the segments.
+    alone, digest = _request(request, None)
+    assert alone["board"]["segments"] and _request(older, None)[1] != digest
+
 def test_a_run_scores_a_segment_that_reads_a_narrow_key(blocks):
     ROWS.assign(row_id=pd.Series(range(1, 12), dtype="int32")).to_parquet(blocks / "rows.parquet", index=False)
     # The test rows are 6 to 11. low forecasts 8 and 9 for the units 10 and 2 of the rows 9 and 10.

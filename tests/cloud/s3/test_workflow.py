@@ -9,6 +9,7 @@ import pytest
 from fake_training import Training
 
 import machine_learning_lib as ml
+from machine_learning_lib.results import ResultStore
 
 MODEL = "example.baseline"
 ACCOUNT = "123456789012"
@@ -540,7 +541,7 @@ BOARD_URI = "s3://example/board/rows.parquet"
 SOLD = {"r11": 1, "r12": 1, "r13": 0, "r14": 1}
 
 
-def use_board(root, uri):
+def use_board(root, uri, **changes):
     """Put the example on a leaderboard with blocks that reads uri."""
     import yaml
 
@@ -562,6 +563,7 @@ def use_board(root, uri):
         },
         "metrics": {"primary": "rmse"},
         "budget": {"backend": "any", "seconds_per_run": 300},
+        **changes,
     }
     (root / "leaderboard.yaml").write_text(yaml.safe_dump(board))
 
@@ -607,6 +609,36 @@ container.cached_file = download
     # The leaderboard ranks a run only when it scored the rows and answers that were validated.
     (entry,) = ml.leaderboard("units", project=root)["entries"]
     assert (entry["run_id"], entry["rank"]) == (job.run_id, 1)
+
+
+def test_a_job_brings_back_the_scores_by_segment(cloud, services, tmp_path):
+    from machine_learning_lib.evaluation import segment_definition
+
+    root, _, _ = cloud
+    segments = {"busy": "visits >= 4", "quiet": "visits < 4"}
+    # The leaderboard reads the rows of the config, which the job has.
+    board_frame(root).to_parquet(root / "data/rows.parquet", index=False)
+    use_board(root, "data/rows.parquet", segments=segments)
+    python, image = install_image(cloud, tmp_path)
+    store = ml.project(root).results_path
+    for task in ("train", "cross_validation"):
+        job = ml.submit(MODEL, task=task, project=root, profile="remote", request_id=task)
+        check = launch(services, python, image, services.training.jobs[job.job_name])
+        assert check.returncode == 0, check.stderr
+        (row,) = ml.sync(run_id=job.run_id, project=root, profile="remote")
+        assert row["status"] == "imported", row
+        run = ml.get_run(job.run_id, project=root)
+        table = run.table("segments").set_index("label")
+        assert set(table.index) == {"all", *segments}
+        assert table.at["all", "value"] == pytest.approx(run.metrics["test/rmse"])
+        saved = ResultStore(store, "example").segment_scores(
+            [job.run_id], segment_definition(segments.items())
+        )
+        found = saved.fillna({"segment": "all"}).set_index("segment")
+        assert found["value"].to_dict() == table["value"].to_dict()
+        assert found["rows"].to_dict() == table["rows"].to_dict()
+    entries = ml.leaderboard("units", project=root)["entries"]
+    assert [row["segments"] for row in entries] == ["scored"] * 2
 
 
 def test_rows_of_a_leaderboard_that_no_job_can_read_are_refused(cloud, services):

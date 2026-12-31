@@ -4,13 +4,14 @@ from dataclasses import replace
 
 import pandas as pd
 import pytest
-from boards import BOARD, OLD, config, write
+from boards import BOARD, OLD, config, scored, write
 
 import machine_learning_lib as ml
 from machine_learning_lib.config import open_project
 from machine_learning_lib.evaluation import segment_definition
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._database import _MIGRATIONS
+from machine_learning_lib.tracking.local_source import LocalSource
 from machine_learning_lib.types import TaskResult
 
 COLUMNS = [
@@ -204,6 +205,35 @@ def test_a_board_run_saves_its_report_when_saved_and_when_brought_in(
         assert db.execute("SELECT version FROM store_info").fetchone() == (len(_MIGRATIONS),)
     assert len(_MIGRATIONS) == 3
     assert "segment_scores" in ml.db_schema(project=blocks)
+
+
+def test_a_run_of_a_library_without_segments_is_brought_in_and_scored_later(
+    blocks, tmp_path  # noqa: F811
+):
+    plan, result, evidence = scored(blocks, "low")
+    plan["agent"] = "local"
+    project = open_project(blocks)
+    request = project.restore_request(plan)
+    # An older image reads the same plan into a request without segments, and saves no table.
+    older = replace(request, board=replace(request.board, segments=()))
+    tables = {name: table for name, table in result.tables.items() if name != "segments"}
+    image = ResultStore(tmp_path / "image.duckdb", "shop")
+    run_id, _ = image.reserve(older, plan)
+    options = {"archive": b"model", "plan": plan}
+    image.persist(
+        run_id, older, replace(result, tables=tables), scoring_fingerprints=evidence, **options
+    )
+
+    store = ResultStore(project.results_path, "shop")
+    sent = LocalSource(image).fetch(run_id).result
+    store.import_run(run_id, request, sent, manifest=image.get_manifest(run_id), **options)
+    (row,) = ml.leaderboard(project=blocks)["entries"]
+    assert (row["run_id"], row["rank"], row["segments"]) == (run_id, 1, "not scored yet")
+    assert read(store, run_id) == {}
+    answer = ml.segments(project=blocks)
+    assert [row["run_id"] for row in answer["entries"]] == [run_id]
+    assert answer["not_scored"] == []
+    check_scores(store, run_id)
 
 
 def test_a_run_with_folds_saves_the_mean_of_its_folds(blocks):  # noqa: F811

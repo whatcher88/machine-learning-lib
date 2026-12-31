@@ -36,6 +36,10 @@ def _request(request: ResolvedRequest, plan: dict | None):
     for key in ("request_id", "project_name", "model_name", "task", "profile", "backend"):
         if key in plan and plan[key] != body[key]:
             raise ValueError(f"Plan and request disagree on {key}")
+    # The library of an older image reads the plan into a request without the segments. The
+    # plan is digested too and has them, so both sides of a job agree and a change still counts.
+    if (body.get("board") or {}).get("segments"):
+        body = {**body, "board": {k: v for k, v in body["board"].items() if k != "segments"}}
     return plan, digest([body, plan])
 
 
