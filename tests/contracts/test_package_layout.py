@@ -69,3 +69,7 @@ assert {'ft_transformer','tabular_mlp','catboost_classifier','xgboost_regressor'
         cwd=tmp_path,
         check=True,
     )
+
+
+def test_segments_is_the_function_and_not_the_module_of_its_name():
+    assert "segments" in ml.__all__ and callable(ml.segments)

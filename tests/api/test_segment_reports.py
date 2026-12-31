@@ -1,5 +1,6 @@
 """The saved predictions of a run are scored again in the segments of the file of today."""
 
+import importlib
 import json
 import shutil
 from dataclasses import asdict, replace
@@ -9,17 +10,20 @@ import pytest
 from boards import BOARD, ROWS, config, write
 
 import machine_learning_lib as ml
-from machine_learning_lib.api import segments as module
+from machine_learning_lib import cli
 from machine_learning_lib.api.segments import ensure_reports
 from machine_learning_lib.config import open_project
 from machine_learning_lib.data import parquet
 from machine_learning_lib.evaluation import entry, segment_definition
+from machine_learning_lib.registry import RegistryError
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.types import BoardSpec, TaskResult
 
 FULL = {**BOARD["segments"], "full": "stock >= 5"}
 NO_PREDICTIONS = "the run saved no predictions"
 TEST_ROWS = pd.Index(["t1", "t2", "t3", "t4", "t5", "t6"], name="row_id")
+# The module, not the function of the same name that the package exports.
+module = importlib.import_module("machine_learning_lib.api.segments")
 
 
 def add_full(root, **changes):
@@ -314,3 +318,239 @@ def test_a_run_of_another_leaderboard_or_of_none_is_not_scored(blocks, example_r
         boxes: "the run is of the leaderboard boxes, not units",
         plain: "the run has no leaderboard with a metrics block in its plan",
     }
+
+
+@pytest.fixture
+def full(blocks):
+    """The runs of low and even, made before the file got the segment full."""
+    low, even = ran(blocks, "low", "even")
+    add_full(blocks)
+    return blocks, low, even
+
+
+def near(value):
+    return pytest.approx(value)
+
+
+def cell(value, rows, mark=None):
+    return {"value": value, "rows": rows, "best": mark == "best", "tied": mark == "tied"}
+
+
+def head(rank, run_id, name):
+    return {"rank": rank, "run_id": run_id, "name": name, "kind": "saved forecast"}
+
+
+def marks(answer):
+    """The mark of every column of every entry: best, tied or nothing."""
+    found = {}
+    for row in answer["entries"]:
+        for column, got in {"all": row["all"], **row["segments"]}.items():
+            assert not (got["best"] and got["tied"])
+            mark = "best" if got["best"] else "tied" if got["tied"] else None
+            found[row["name"], column] = mark
+    return found
+
+
+def test_the_leaderboard_by_segment(full):
+    root, low, even = full
+    answer = ml.segments(project=root)
+    squared_low, squared_even = near((6 / 5) ** 0.5), near((8 / 5) ** 0.5)
+    assert answer == {
+        "leaderboard": "units",
+        "version": 1,
+        "metric": "rmse",
+        "direction": "min",
+        "definition": segment_definition(FULL.items()),
+        "segments": FULL,
+        "entries": [
+            {
+                **head(1, low, "low"),
+                "all": cell(squared_low, 5, "best"),
+                "segments": {
+                    "empty_shelf": cell(near(7.0), 1),
+                    "full": cell(squared_low, 5, "best"),
+                },
+            },
+            {
+                **head(2, even, "even"),
+                "all": cell(squared_even, 5),
+                "segments": {
+                    "empty_shelf": cell(near(0.0), 1, "best"),
+                    "full": cell(squared_even, 5),
+                },
+            },
+        ],
+        "not_scored": [],
+    }
+    assert [row["segments"] for row in ml.leaderboard(project=root)["entries"]] == ["scored"] * 2
+
+
+def test_of_two_equal_values_the_first_ranked_is_best_and_the_other_tied(full):
+    root, *_ = full
+    answer = ml.segments("units", project=root, metric="wape")
+    assert answer["metric"] == "wape" and answer["direction"] == "min"
+    assert marks(answer) == {
+        ("low", "all"): "best",
+        ("even", "all"): "tied",
+        ("low", "full"): "best",
+        ("even", "full"): "tied",
+        ("low", "empty_shelf"): None,
+        ("even", "empty_shelf"): "best",
+    }
+
+
+def test_a_value_within_tie_within_of_the_best_is_tied(full):
+    root, *_ = full
+    add_full(root, tie_within=0.2)
+    assert marks(ml.segments(project=root)) == {
+        ("low", "all"): "best",
+        ("even", "all"): "tied",  # 1.265 is within a fifth of 1.095.
+        ("low", "full"): "best",
+        ("even", "full"): "tied",
+        ("low", "empty_shelf"): None,
+        ("even", "empty_shelf"): "best",
+    }
+
+
+def test_a_metric_without_a_direction_has_no_mark(full):
+    root, *_ = full
+    answer = ml.segments(project=root, metric="bias")
+    assert answer["direction"] is None
+    assert set(marks(answer).values()) == {None}
+    assert answer["entries"][0]["all"]["value"] == near(-0.2)
+
+
+def test_the_higher_value_is_best_and_an_undefined_one_is_not_marked(blocks):
+    add_full(blocks, metrics={**BOARD["metrics"], "auxiliary": ["bias", "wape", "r2"]})
+    ran(blocks, "low", "even")
+    answer = ml.segments(project=blocks, metric="r2")
+    assert answer["direction"] == "max"
+    low, even = answer["entries"]
+    assert low["all"]["value"] > even["all"]["value"]
+    assert (low["all"]["best"], even["all"]["best"]) == (True, False)
+    # r2 of one row is not defined.
+    for row in (low, even):
+        assert row["segments"]["empty_shelf"] == cell(None, 1)
+
+
+def test_an_entry_opened_has_every_metric_in_every_segment(full):
+    root, low, even = full
+    answer = ml.segments(project=root, entry=["even", low])
+
+    def part(rows, actual, predicted, rmse, bias, wape):
+        metrics = {"rmse": near(rmse), "bias": near(bias), "wape": near(wape)}
+        return {"rows": rows, "actual": actual, "predicted": predicted, "metrics": metrics}
+
+    counted_even = part(5, 20.0, 20.0, (8 / 5) ** 0.5, 0.0, 0.2)
+    counted_low = part(5, 20.0, 16.0, (6 / 5) ** 0.5, -0.2, 0.2)
+    assert answer == {
+        "leaderboard": "units",
+        "version": 1,
+        "definition": segment_definition(FULL.items()),
+        "metrics": ["rmse", "bias", "wape"],
+        "segments": FULL,
+        "entries": [
+            {
+                **head(2, even, "even"),
+                "all": counted_even,
+                "segments": {
+                    "empty_shelf": part(1, 2.0, 2.0, 0.0, 0.0, 0.0),
+                    "full": counted_even,
+                },
+            },
+            {
+                **head(1, low, "low"),
+                "all": counted_low,
+                "segments": {
+                    "empty_shelf": part(1, 2.0, 9.0, 7.0, 3.5, 3.5),
+                    "full": counted_low,
+                },
+            },
+        ],
+        "not_scored": [],
+    }
+
+
+def test_a_name_is_the_best_ranked_entry_of_its_config(blocks):
+    (first,) = ran(blocks, "low")
+    write(blocks, "low", config("low", trainer={"seed": 2}))
+    (second,) = ran(blocks, "low")
+    add_full(blocks)
+    ranked = [row["run_id"] for row in ml.leaderboard(project=blocks)["entries"]]
+    assert sorted(ranked) == sorted([first, second])
+    answer = ml.segments(project=blocks, entry=["low"])
+    assert [row["run_id"] for row in answer["entries"]] == ranked[:1]
+    answer = ml.segments(project=blocks, entry=ranked[1])
+    assert [row["run_id"] for row in answer["entries"]] == ranked[1:]
+
+
+def test_an_entry_that_cannot_be_scored_is_listed_and_the_others_are_shown(full):
+    root, low, even = full
+    drop_predictions(opened(root)[1], low)
+    missing = [{"run_id": low, "name": "low", "reason": NO_PREDICTIONS}]
+    answer = ml.segments(project=root)
+    assert answer["not_scored"] == missing
+    assert [row["run_id"] for row in answer["entries"]] == [even]
+    assert set(marks(answer).values()) == {"best"}
+    answer = ml.segments(project=root, entry=["low", "even"])
+    assert answer["not_scored"] == missing
+    assert [row["run_id"] for row in answer["entries"]] == [even]
+    # An entry that was not asked for is not listed.
+    assert ml.segments(project=root, entry=["even"])["not_scored"] == []
+
+
+def test_a_metric_of_the_project_takes_its_direction_from_the_ranking(full, monkeypatch):
+    root, *_ = full
+    ml.segments(project=root)
+
+    def unknown(*args):
+        raise RegistryError("a metric of the project")
+
+    monkeypatch.setattr(module, "metric_definitions", unknown)
+    assert ml.segments(project=root)["direction"] == "min"  # The primary metric.
+    assert ml.segments(project=root, metric="wape")["direction"] is None
+
+
+def refused(root, **kwargs):
+    with pytest.raises(ValueError) as caught:
+        ml.segments(project=root, **kwargs)
+    return str(caught.value)
+
+
+def test_the_old_shape_of_file_has_no_segments(shop):
+    write(shop, "leaderboard.yaml", {"name": "units", "version": 1, "reference": "even"})
+    assert refused(shop) == "Segments are set in a leaderboard file with a metrics block"
+
+
+def test_a_file_without_segments_is_refused(blocks):
+    plain = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(blocks, "leaderboard.yaml", {**plain, "gates": []})
+    assert refused(blocks) == "The leaderboard units has no segments. Add segments to its file"
+
+
+def test_a_metric_or_an_entry_that_is_not_there_is_refused_with_those_that_are(full):
+    root, *_ = full
+    assert refused(root, metric="mae") == (
+        "The leaderboard units does not list the metric 'mae'. It lists: rmse, bias, wape"
+    )
+    assert refused(root, entry=["low", "boxes"]) == (
+        "No ranked entry is named 'boxes'. The ranked entries are: low, even"
+    )
+    assert refused(root, metric="rmse", entry=["low"]) == (
+        "Leave out metric or entry: an opened entry has every metric"
+    )
+
+
+def test_the_command_prints_the_same_answer_as_json(full, capsys):
+    root, *_ = full
+    for options, kwargs in (
+        ([], {}),
+        (["units", "--metric", "wape"], {"name": "units", "metric": "wape"}),
+        (["--entry", "low", "--entry", "even"], {"entry": ["low", "even"]}),
+    ):
+        assert cli.main(["segments", "--project", str(root), *options]) == 0
+        printed = capsys.readouterr().out
+        assert "NaN" not in printed
+        assert json.loads(printed) == ml.segments(project=root, **kwargs)
+    assert cli.main(["segments", "--project", str(root), "--metric", "mae"]) == 2
+    assert "It lists: rmse, bias, wape" in capsys.readouterr().err

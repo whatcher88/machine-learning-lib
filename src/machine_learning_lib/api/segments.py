@@ -1,4 +1,4 @@
-"""Score the saved predictions of runs in the segments that their leaderboard has today.
+"""Show a leaderboard by segment, and score the saved predictions of runs for it.
 
 Nothing trains and no run changes. Only reports by segment are added beside the runs. The
 package of a project is never imported, because the command line may not be able to.
@@ -12,6 +12,7 @@ from dataclasses import replace
 import pandas as pd
 from pydantic import TypeAdapter
 
+from ..backends.planning import board_spec
 from ..config import Project
 from ..config._board import _rows_file
 from ..evaluation import (
@@ -22,12 +23,15 @@ from ..evaluation import (
     segment_definition,
 )
 from ..evaluation._operating_point import SELECT
-from ..evaluation.definitions import bind, definitions_for
+from ..evaluation.definitions import bind, definitions_for, metric_definitions
 from ..evaluation.entry import segment_reason
 from ..registry import Registry, RegistryError
 from ..results import ResultStore
 from ..tasks.aggregation import summarize_segments
 from ..types import BoardSpec, ComponentSpec
+from .experiments import leaderboard
+from .locations import result_store
+from .projects import _project
 
 
 class _NotScored(Exception):
@@ -150,3 +154,142 @@ def _score_run(run, board: BoardSpec, registry: Registry, read: dict) -> pd.Data
         return score(predictions)
     threshold = run.table("operating_points").at[0, "threshold"]
     return score(predictions, None if pd.isna(threshold) else float(threshold))
+
+
+def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
+    """Show the ranked entries of a leaderboard by segment, or open the named ones.
+
+    Without entry, give one metric of every ranked entry: the primary one, or metric.
+    With entry, a list of run IDs or config names, give every metric of those entries.
+    Saved predictions that have no scores in the segments of the file are scored first.
+    """
+    if metric is not None and entry is not None:
+        raise ValueError("Leave out metric or entry: an opened entry has every metric")
+    handle = _project(project)
+    name = name or handle.board_name()
+    if not name:
+        raise ValueError("Name a leaderboard, or add leaderboard.yaml to the folder of the model")
+    board_spec(handle, name)  # Refuses a name that is not of a leaderboard here.
+    board = handle.blocks(name)
+    if board is None:
+        raise ValueError("Segments are set in a leaderboard file with a metrics block")
+    if not board.segments:
+        raise ValueError(f"The leaderboard {name} has no segments. Add segments to its file")
+    if metric is not None and metric not in board.names:
+        raise ValueError(
+            f"The leaderboard {name} does not list the metric {metric!r}. "
+            f"It lists: {', '.join(board.names)}"
+        )
+
+    body = leaderboard(name, project=handle)
+    ranked = [row for row in body["entries"] if row["rank"] is not None]
+    if entry is None:
+        wanted = ranked
+    else:
+        names = [entry] if isinstance(entry, str) else entry
+        wanted = [_ranked_entry(ranked, asked) for asked in names]
+
+    store = result_store(handle)
+    run_ids = [row["run_id"] for row in ranked]
+    reasons = ensure_reports(handle, store, name, run_ids)
+    definition = segment_definition(board.segments.items())
+    report = store.segment_scores(run_ids, definition)
+    reports = {}
+    for found in report.itertuples():
+        part = reports.setdefault(found.run_id, {}).setdefault(
+            found.segment,
+            {
+                "rows": found.rows,
+                "actual": found.actual,
+                "predicted": found.predicted,
+                "metrics": {},
+            },
+        )
+        part["metrics"][found.metric] = found.value
+
+    head = ("rank", "run_id", "name", "kind")
+    scored = [row for row in wanted if row["run_id"] in reports]
+    not_scored = [
+        {
+            "run_id": row["run_id"],
+            "name": row["name"],
+            "reason": reasons.get(row["run_id"], "not scored yet"),
+        }
+        for row in wanted
+        if row["run_id"] not in reports
+    ]
+    top = {"leaderboard": board.name, "version": board.version, "definition": definition}
+    top.update(segments=dict(board.segments), not_scored=not_scored)
+
+    if entry is not None:
+        entries = []
+        for row in scored:
+            parts = reports[row["run_id"]]
+            for part in parts.values():
+                part["metrics"] = {key: part["metrics"].get(key) for key in board.names}
+            entries.append({
+                **{key: row[key] for key in head},
+                "all": parts[None],
+                "segments": {segment: parts[segment] for segment in board.segments},
+            })
+        return {**top, "metrics": list(board.names), "entries": entries}
+
+    metric = metric or board.metrics.primary
+    direction = _direction(metric, body["decisions"])
+    entries = []
+    for row in scored:
+        cells = {
+            segment: {
+                "value": part["metrics"].get(metric),
+                "rows": part["rows"],
+                "best": False,
+                "tied": False,
+            }
+            for segment, part in reports[row["run_id"]].items()
+        }
+        entries.append({
+            **{key: row[key] for key in head},
+            "all": cells[None],
+            "segments": {segment: cells[segment] for segment in board.segments},
+        })
+    if direction:
+        _mark([row["all"] for row in entries], direction, board.tie_within)
+        for segment in board.segments:
+            _mark([row["segments"][segment] for row in entries], direction, board.tie_within)
+    return {**top, "metric": metric, "direction": direction, "entries": entries}
+
+
+def _ranked_entry(ranked: list[dict], asked: str) -> dict:
+    """The entry with this run ID, or the best ranked one of the config of this name."""
+    for key in ("run_id", "name"):
+        for row in ranked:
+            if row[key] == asked:
+                return row
+    if not ranked:
+        raise ValueError(f"No ranked entry is named {asked!r}. Run a config to get one")
+    names = ", ".join(dict.fromkeys(row["name"] for row in ranked))
+    raise ValueError(f"No ranked entry is named {asked!r}. The ranked entries are: {names}")
+
+
+def _direction(metric: str, decisions) -> str | None:
+    """min or max, or None for a metric that has no better side."""
+    try:
+        found = metric_definitions((ComponentSpec(metric),), Registry())
+    except RegistryError:
+        # A metric of the project. The ranking knows it for the primary and the tie-breaks.
+        return dict(decisions).get(metric)
+    return found[metric]["direction"]
+
+
+def _mark(cells: list[dict], direction: str, tie_within: float | None) -> None:
+    """Mark the best value of a column, and the others that the rule of judge ties with it."""
+    values = [cell["value"] for cell in cells if cell["value"] is not None]
+    if not values:
+        return
+    best = min(values) if direction == "min" else max(values)
+    gap = (tie_within or 0) * abs(best)
+    first = next(cell for cell in cells if cell["value"] == best)
+    first["best"] = True
+    for cell in cells:
+        value = cell["value"]
+        cell["tied"] = cell is not first and value is not None and abs(value - best) <= gap
