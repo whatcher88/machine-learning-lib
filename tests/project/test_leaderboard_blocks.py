@@ -6,6 +6,7 @@ import re
 from dataclasses import replace
 from types import SimpleNamespace
 
+import duckdb
 import pandas as pd
 import pytest
 import yaml
@@ -385,6 +386,7 @@ def test_an_older_version_is_read_by_its_own_checks(shop):
     assert found["rules"] == {"checks": {"mae": {"max": 1.0}}} and "metrics" not in found
     (row,) = found["entries"]
     assert row["failed_checks"] == ["mae"] and "failed_gates" not in row
+    assert not {"name", "kind", "segments"} & set(row)
 
 def test_a_run_on_the_validation_rows_is_not_reserved(blocks):
     # even is the reference of the leaderboard. Today freeze refuses its plan when it is not scored on test.
@@ -674,6 +676,8 @@ def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
     before = ml.run("low", project=shop)
     assert before.metrics == {"test/rmse": pytest.approx((55 / 6) ** 0.5), "test/mae": pytest.approx(11 / 6)}
     assert before.headline.comparability_key == "65ec390d1acb2fc3f30989c2d7feef6e9f6d73a8c0c78e2bf07b04a2c5333632"
+    (row,) = ml.leaderboard(project=shop)["entries"]
+    assert not {"name", "kind", "segments", "failed_gates"} & set(row)
 
     write(shop, "leaderboard.yaml", {**BOARD, "version": 2})
     for name in ("low", "even"):
@@ -693,13 +697,12 @@ def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
     assert found["version"] == 2 and set(rows) == {"low", "even"}
     assert (rows["low"]["rank"], rows["even"]["rank"]) == (1, 2) and found["baseline_run_id"] == even.run_id
     assert low.headline.comparability_key == even.headline.comparability_key == found["comparability_key"]
-    # low is first and fails the gate. It keeps its place and says why.
-    assert rows["low"]["failed_gates"] == [{"metric": "bias", "value": pytest.approx(-0.2), "min": -0.1, "max": 0.1}]
+    # low is first and fails both gates. It keeps its place and says why.
+    assert rows["low"]["failed_gates"] == [LOW_BIAS, LOW_SHELF]
     assert rows["even"]["failed_gates"] == [] and rows["even"]["tied_for_first"] is False
     roles = [("rmse", "primary"), ("bias", "auxiliary"), ("wape", "auxiliary")]
     assert found["metrics"] == [{"name": name, "role": role} for name, role in roles]
-    waiting = {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5, "status": "not scored yet"}
-    assert found["rules"] == {"gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, waiting], "tie_within": 0.01}
+    assert found["rules"] == {"gates": BOARD["gates"], "tie_within": 0.01}
 
 
 def segment_rows(table):
@@ -808,3 +811,77 @@ def test_a_segment_can_read_the_answer(blocks):
     sold = segment_rows(result.tables["segments"])["segment", "sold", "rmse"]
     # t1, t3, t4 and t5 sold, also t5, which where leaves out of the metrics.
     assert (sold.rows, sold.actual, sold.predicted) == (4, 22.0, 25.0)
+
+
+# What low fails of BOARD: its bias on the rows that count, and on the empty shelf.
+LOW_BIAS = {"metric": "bias", "value": pytest.approx(-0.2), "min": -0.1, "max": 0.1}
+LOW_SHELF = {"metric": "bias", "segment": "empty_shelf", "value": pytest.approx(3.5), "min": -0.5, "max": 0.5}
+
+
+def test_a_gate_on_a_segment_reads_the_saved_scores(blocks):
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    board = ml.leaderboard(project=blocks)
+    low, even = board["entries"]  # low ranks first: it has the lower rmse on the rows that count
+    assert (low["name"], low["kind"], low["rank"], low["segments"]) == ("low", "saved forecast", 1, "scored")
+    assert low["failed_gates"] == [LOW_BIAS, LOW_SHELF]
+    assert even["failed_gates"] == [] and even["segments"] == "scored"
+    assert all("status" not in gate for gate in board["rules"]["gates"])
+    # The file gets one more segment: no run has a report of it yet.
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": {**BOARD["segments"], "full": "stock >= 5"}})
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert low["segments"] == even["segments"] == "not scored yet"
+    assert low["failed_gates"] == [LOW_BIAS]
+    # A file without segments says nothing of them.
+    plain = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(blocks, "leaderboard.yaml", {**plain, "gates": BOARD["gates"][:1]})
+    low, _ = ml.leaderboard(project=blocks)["entries"]
+    assert low["name"] == "low" and "segments" not in low
+
+
+def test_an_entry_that_fails_a_gate_on_a_segment_is_not_in_the_tie(blocks):
+    # No gate on the rows that count, and both are within half of the best.
+    write(blocks, "leaderboard.yaml", {**BOARD, "gates": BOARD["gates"][1:], "tie_within": 0.5})
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert low["failed_gates"] == [LOW_SHELF]
+    assert (low["tied_for_first"], even["tied_for_first"]) == (False, False)
+    # Without the gate they are a tie.
+    write(blocks, "leaderboard.yaml", {**BOARD, "gates": [], "tie_within": 0.5})
+    assert [row["tied_for_first"] for row in ml.leaderboard(project=blocks)["entries"]] == [True, True]
+
+
+def test_the_kind_of_an_entry_comes_from_its_plan(blocks):
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    project = open_project(blocks)
+    store = ResultStore(project.results_path, project.marker.project_name)
+    changes = {
+        "low": {"pipeline": {"estimator": {"name": "linear_regression"}}},
+        "even": {"entry": {"kind": "package", "name": "shelf"}},
+    }
+    with store._connection(write=True) as db:
+        for template, change in changes.items():
+            db.execute(
+                "UPDATE runs SET plan=json_merge_patch(plan, ?) WHERE template=?",
+                [json.dumps(change), template],
+            )
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert (low["name"], low["kind"]) == ("low", "model")
+    assert (even["name"], even["kind"]) == ("even", "package")
+
+
+def test_reports_that_cannot_be_read_do_not_break_the_ranking(blocks, monkeypatch, caplog):
+    ml.run("low", project=blocks)
+    ml.run("even", project=blocks)
+
+    def broken(*args):
+        raise duckdb.BinderException("no such column")
+
+    monkeypatch.setattr(ResultStore, "segment_scores", broken)
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert (low["rank"], even["rank"]) == (1, 2)
+    assert low["segments"] == even["segments"] == "not scored yet"
+    assert low["failed_gates"] == [LOW_BIAS]
+    assert "no such column" in caplog.text

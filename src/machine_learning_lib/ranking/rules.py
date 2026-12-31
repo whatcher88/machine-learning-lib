@@ -26,18 +26,23 @@ class Range(BaseModel):
         )
 
 
-def judge(spec, metric: str, ranked: list[dict]) -> list[dict]:
+def judge(
+    spec, metric: str, ranked: list[dict], *, barred: list[bool] | None = None
+) -> list[dict]:
     """Take the metrics of the ranked runs, best first, and say what the rules say of each.
 
     A tie is measured from the best run that passes every check, so a run that fails one is
     never part of it. Without checks or tie_within, that part of the answer is left out.
+    barred has one true or false per run, and a barred run is left out as one that fails is.
     """
     failed = [
         [name for name, limits in spec.checks.items() if not limits.allows(row.get(f"test/{name}"))]
         for row in ranked
     ]
+    barred = [False] * len(ranked) if barred is None else barred
     scores = [
-        None if fails else row[f"test/{metric}"] for row, fails in zip(ranked, failed, strict=True)
+        None if fails or out else row[f"test/{metric}"]
+        for row, fails, out in zip(ranked, failed, barred, strict=True)
     ]
     best = next((score for score in scores if score is not None), None)
     gap = 0 if best is None else (spec.tie_within or 0) * abs(best)

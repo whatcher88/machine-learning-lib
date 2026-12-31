@@ -399,6 +399,20 @@ class ResultStore:
         with self._connection() as db:
             return _segments.read(db, run_ids, definition)
 
+    def entry_origins(self, run_ids: Sequence[str]) -> dict[str, tuple[str | None, str | None]]:
+        """The kind of entry and the estimator that the plan of each run names, if it does."""
+        with self._connection() as db:
+            # A plan can hold every scored key, so only the two names are read.
+            rows = db.execute(
+                """
+                SELECT run_id, json_extract_string(plan, '$.entry.kind'),
+                    json_extract_string(plan, '$.pipeline.estimator.name')
+                FROM runs WHERE list_contains(?::VARCHAR[], run_id)
+            """,
+                [list(run_ids)],
+            ).fetchall()
+        return {run_id: (kind, estimator) for run_id, kind, estimator in rows}
+
     def trusted_digest(self, run_id: str) -> str:
         return self.get_run(run_id).artifacts["model"].sha256
 

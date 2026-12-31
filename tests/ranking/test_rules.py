@@ -48,6 +48,18 @@ def test_a_run_does_not_tie_with_itself():
     assert [r["tied_for_first"] for r in judged(run(1.0, total=0.5))] == [False]
 
 
+def test_a_barred_run_is_not_part_of_the_tie():
+    spec = LeaderboardSpec.model_validate({**BOARD, "tie_within": 0.01})
+    runs = [run(2.0), run(2.01), run(2.028)]
+    plain = judge(spec, "rmse", runs)
+    assert judge(spec, "rmse", runs, barred=None) == plain
+    assert judge(spec, "rmse", runs, barred=[False] * 3) == plain
+    assert [r["tied_for_first"] for r in plain] == [True, True, False]
+    # The best is now the second run, and the third is close to it.
+    moved = judge(spec, "rmse", runs, barred=[True, False, False])
+    assert [r["tied_for_first"] for r in moved] == [False, True, True]
+
+
 def test_a_board_without_rules_says_nothing():
     spec = LeaderboardSpec.model_validate(BOARD)
     assert judge(spec, "rmse", [run(1.0)]) == [{}]

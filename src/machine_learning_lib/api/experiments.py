@@ -1,14 +1,20 @@
 """Project-scoped results, standings and reports for Python and the JSON CLI."""
 
 import json
+import logging
 from dataclasses import asdict
+
+import pandas as pd
 
 from .. import ranking, tracking
 from ..backends.planning import board_spec
 from ..backends.publication import publish_saved, tracker_for
+from ..evaluation import segment_definition
 from ..results import _experiments
 from .locations import result_store
 from .projects import _project
+
+_log = logging.getLogger(__name__)
 
 
 def db_status(*, project=None):
@@ -101,6 +107,48 @@ def compare_runs(baseline_run_id, run_id, *, project=None, segments=False):
     return body
 
 
+def _read_entries(blocks, store, ranked) -> list[bool]:
+    """Say of each ranked entry what a file with blocks shows of it.
+
+    Return, for each, whether a gate on a segment bars it from the tie.
+    """
+    run_ids = [row["run_id"] for row in ranked]
+    origins = store.entry_origins(run_ids)
+    for row in ranked:
+        kind, estimator = origins[row["run_id"]]
+        row["name"] = row["template"]
+        row["kind"] = kind or ("saved forecast" if estimator == "finished_forecast" else "model")
+    if blocks.segments:
+        try:
+            report = store.segment_scores(run_ids, segment_definition(blocks.segments.items()))
+        except Exception as exc:  # The ranking is shown without them.
+            _log.warning("The scores by segment could not be read: %s", exc)
+            report = pd.DataFrame(columns=["run_id", "segment", "metric", "value"])
+        _read_segment_scores(blocks, report, ranked)
+    return [bool(row.get("failed_segment_gates")) for row in ranked]
+
+
+def _read_segment_scores(blocks, report, ranked):
+    """Say whether each entry is in the report, and which gates on a segment it fails."""
+    scored = set(report["run_id"])
+    values = {(row.run_id, row.segment, row.metric): row.value for row in report.itertuples()}
+    gates = [gate for gate in blocks.gates if gate.segment is not None]
+    for row in ranked:
+        known = row["run_id"] in scored
+        row["segments"] = "scored" if known else "not scored yet"
+        row["failed_segment_gates"] = [
+            {
+                "metric": gate.metric,
+                "segment": gate.segment,
+                "value": value,
+                "min": gate.min,
+                "max": gate.max,
+            }
+            for gate in (gates if known else ())
+            if not gate.allows(value := values.get((row["run_id"], gate.segment, gate.metric)))
+        ]
+
+
 def _read_blocks(blocks, body, ranked):
     """Show a judged ranking by the blocks of its file: the metrics by role and the gates."""
     # Only the gates without a segment are checks, so only they can be among the failed ones.
@@ -114,7 +162,7 @@ def _read_blocks(blocks, body, ranked):
                 "max": gates[metric].max,
             }
             for metric in row.pop("failed_checks", [])
-        ]
+        ] + row.pop("failed_segment_gates", [])
     roles = blocks.metrics
     body["metrics"] = [
         {"name": roles.primary, "role": "primary"},
@@ -122,9 +170,6 @@ def _read_blocks(blocks, body, ranked):
         *({"name": metric, "role": "auxiliary"} for metric in roles.auxiliary),
     ]
     shown = [gate.model_dump(exclude_none=True) for gate in blocks.gates]
-    for gate in shown:
-        if "segment" in gate:
-            gate["status"] = "not scored yet"
     rules = {"gates": shown, "tie_within": blocks.tie_within, "notes": blocks.notes}
     body["rules"] = {key: rule for key, rule in rules.items() if rule} or None
 
@@ -186,7 +231,10 @@ def leaderboard(
         rules = saved if saved.version == version else spec
         blocks = handle.blocks(name)
     ranked = [row for row in body["entries"] if row["rank"] is not None]
-    judged = ranking.judge(rules, board.decisions[0][0], [row["metrics"] for row in ranked])
+    current = blocks if blocks and blocks.version == version else None
+    barred = _read_entries(current, store, ranked) if current else None
+    metrics = [row["metrics"] for row in ranked]
+    judged = ranking.judge(rules, board.decisions[0][0], metrics, barred=barred)
     for row, answer in zip(ranked, judged, strict=True):
         row.update(answer)
     body.update(
@@ -195,8 +243,8 @@ def leaderboard(
         budget=spec.budget.model_dump(),
         last_sync=tracking.db_status(store)["last_sync"],
     )
-    if blocks and blocks.version == version:
-        _read_blocks(blocks, body, ranked)
+    if current:
+        _read_blocks(current, body, ranked)
     with store._connection() as db:
         groups = {
             run_id: rest
