@@ -166,7 +166,7 @@ def error(actual, predicted): return 0.
         (
             "metric",
             '@register.metric("bad", input="value", direction="up")\ndef bad(a, b): pass',
-            "direction",
+            "bad: expected a metric function with input; direction, if given, is min or max",
         ),
     ],
 )

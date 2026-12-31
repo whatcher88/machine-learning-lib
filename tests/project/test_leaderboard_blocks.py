@@ -190,6 +190,21 @@ def test_a_shared_leaderboard_measures_the_configs_that_name_it(blocks):
     request = project.plan("low", files={source["uri"]: local}).request
     assert (request.board.name, request.board.uri) == ("units", local)
 
+def test_a_shared_leaderboard_has_the_name_of_its_file(blocks):
+    (blocks / "leaderboard.yaml").unlink()
+    (blocks / "leaderboards").mkdir()
+    path = blocks / "leaderboards/sales.yaml"
+    write(blocks, "leaderboards/sales.yaml", BOARD)
+    message = f"{path}: name = 'units': Leaderboard name differs from its filename"
+    for enabled in (True, False):
+        write(blocks, "low", config("low", leaderboard={"name": "sales", "enabled": enabled}))
+        with pytest.raises(ConfigError, match=re.escape(message)):
+            open_project(blocks).plan("low")
+    # The one of a model folder has any name.
+    write(blocks, "leaderboard.yaml", BOARD)
+    write(blocks, "low", config("low"))
+    assert open_project(blocks).plan("low").request.board.name == "units"
+
 @pytest.mark.parametrize(
     ("outputs", "history"),
     [
@@ -301,6 +316,26 @@ def test_a_run_on_the_validation_rows_is_not_reserved(blocks):
     assert plan["leaderboard"] == {"name": "units", "enabled": True, "version": 1}
     assert result.headline is None and evidence == ()
 
+def test_asking_to_rank_a_run_on_the_validation_rows_is_refused(blocks):
+    def bound(override=None, **train):
+        write(blocks, "low", config("low", tasks={"train": {"score_on": "validation", **train}}))
+        project = open_project(blocks)
+        resolution = project.plan("low")
+        plan = resolution.execution_plan(task_dataset(project, resolution.request))
+        bind_board(project, resolution, plan, None, override)
+        return plan["log_to_leaderboard"]
+
+    reason = "A run scored on validation is never ranked in the leaderboard units"
+    message = f"--leaderboard (log_to_leaderboard=True): {reason}"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        bound(True)
+    message = f"{blocks / 'configs/low.yaml'}: tasks.train.log_to_leaderboard = True: {reason}"
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        bound(log_to_leaderboard=True)
+    # The caller decides over the config, and the default asks for nothing.
+    assert bound(False, log_to_leaderboard=True) is False
+    assert bound(log_to_leaderboard=False) is bound() is False
+
 def test_a_plan_without_a_board_is_the_plan_of_before(shop):
     board = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
     write(shop, "leaderboard.yaml", {**board, "checks": {"mae": {"max": 1.0}}})
@@ -339,6 +374,29 @@ def test_a_config_with_another_key_than_the_leaderboard_is_refused(blocks):
     body["dataset"].update(key=["id"], source={**SOURCE, "uri": "low.parquet"})
     write(blocks, "low", body)
     with pytest.raises(ValueError, match=r"6 are not on it.*key is \['id'\].*\['row_id'\]"):
+        scored(blocks, "low")
+
+@pytest.mark.parametrize("key", [["row_id"], ["shelf", "row_id"]])
+def test_keys_of_another_type_than_those_of_the_leaderboard_are_named(blocks, key):
+    rows = ROWS.assign(shelf=1, row_id=[str(n) for n in range(11)])
+    rows.to_parquet(blocks / "rows.parquet", index=False)
+    rows.assign(row_id=range(11)).to_parquet(blocks / "low.parquet", index=False)
+    write(blocks, "leaderboard.yaml", {**BOARD, "dataset": {**BOARD["dataset"], "key": key}})
+    body = config("low")
+    body["dataset"].update(key=key, source={**SOURCE, "uri": "low.parquet"})
+    write(blocks, "low", body)
+    message = (
+        "low has 6 test rows and the leaderboard units has 6: 6 rows of the leaderboard are missing "
+        "and 6 are not on it. The key row_id has whole numbers in the config and text in the "
+        "leaderboard, so store it with one type. Check dataset.filters"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        scored(blocks, "low")
+    # Whole and decimal numbers match, so their type is not the reason of a difference.
+    rows.assign(row_id=range(11)).to_parquet(blocks / "rows.parquet", index=False)
+    moved = rows.assign(row_id=[n + 0.0 for n in range(10)] + [99.0])
+    moved.to_parquet(blocks / "low.parquet", index=False)
+    with pytest.raises(ValueError, match="1 rows of .* 1 are not on it. Check dataset.filters"):
         scored(blocks, "low")
 
 def test_a_run_and_its_replay_read_the_rows_of_the_leaderboard_from_s3(blocks, monkeypatch):

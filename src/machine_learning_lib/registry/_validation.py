@@ -92,7 +92,7 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
             or options.get("direction") not in ("min", "max", None)
         ):
             raise RegistryError(
-                f"{path}: expected a metric function with input, and any direction as min or max"
+                f"{path}: expected a metric function with input; direction, if given, is min or max"
             )
         _bind(symbol, None, None)
         return

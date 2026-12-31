@@ -135,9 +135,15 @@ class Project:
             return None
         data, _ = read_yaml(path)
         try:
-            return read_blocks(data)
+            board = read_blocks(data)
         except ValueError as exc:
             raise ConfigError(f"{path}: {exc}") from exc
+        if board and path != self.board_file and board.name != name:
+            # The same rule as in board_spec.
+            raise _board_error(
+                path, "name", board.name, "Leaderboard name differs from its filename"
+            )
+        return board
 
     def board_uri(self, model: str) -> str | None:
         """Return the S3 file that the leaderboard of a config names as its source."""

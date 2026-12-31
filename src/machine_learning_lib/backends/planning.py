@@ -3,7 +3,9 @@
 from dataclasses import replace
 from pathlib import Path
 
-from ..config._yaml import read_yaml
+from pandas.api.types import infer_dtype
+
+from ..config._yaml import ConfigError, read_yaml
 from ..data import FoldDataset, load_dataset
 from ..evaluation.entry import board_rows, counted_rows, where_columns
 from ..ranking import freeze, leaderboard_spec, resolve_logging
@@ -31,6 +33,34 @@ def task_dataset(project, request, frame=None, replay=None):
     return on_board(dataset, request)
 
 
+_KEY_TYPES = {
+    "string": "text",
+    "integer": "whole numbers",
+    "floating": "decimal numbers",
+    "date": "dates",
+    "datetime": "times",
+}
+
+
+def _key_types(entry, board) -> str:
+    """Say which key columns have values of two types, so that none of them can match."""
+    reasons = []
+    for name in board.names:
+        # As plain objects, so that a categorical column is read by its values.
+        kinds = [
+            infer_dtype(keys.get_level_values(name).to_numpy(object)) for keys in (entry, board)
+        ]
+        # A whole number and a decimal one can be equal.
+        if kinds[0] == kinds[1] or set(kinds) <= {"integer", "floating"}:
+            continue
+        ours, theirs = (_KEY_TYPES.get(kind, f"{kind} values") for kind in kinds)
+        reasons.append(
+            f"The key {name} has {ours} in the config and {theirs} in the leaderboard, "
+            "so store it with one type. "
+        )
+    return "".join(reasons)
+
+
 def on_board(dataset, request):
     """Put the scoring batch on the rows of the leaderboard, in its order and with its answer.
 
@@ -48,11 +78,12 @@ def on_board(dataset, request):
     missing = sum(position < 0 for position in found)
     extra = len(batch.keys) - (len(rows) - missing)
     if missing or extra:
+        types = _key_types(batch.keys, rows.index) if same_key else ""
         reason = (
             f"{request.model_name} has {len(batch.keys)} {split} rows and the leaderboard "
             f"{board.name} has {len(rows)}: {missing} rows of the leaderboard are missing and "
-            f"{extra} are not on it. Check dataset.filters, trainer.filters.eval and the {split} "
-            "rows of the config"
+            f"{extra} are not on it. {types}Check dataset.filters, trainer.filters.eval "
+            f"and the {split} rows of the config"
         )
         if not same_key:
             reason += f". Its key is {names} and the key of the leaderboard is {list(board.key)}"
@@ -116,7 +147,17 @@ def bind_board(project, resolution, plan, frame, override, files=None):
     spec = board_spec(project, board.name)
     plan["leaderboard"]["version"] = spec.version
     if resolution.request.board and plan["options"]["score_on"] != "test":
-        plan["log_to_leaderboard"] = False  # A leaderboard ranks scores on its test rows.
+        # A leaderboard ranks scores on its test rows. Only refuse a run that asks for a place.
+        if enabled and (override or resolution.task_logging):
+            asked = "--leaderboard (log_to_leaderboard=True)"
+            if not override:
+                key = f"tasks.{plan['task']}.log_to_leaderboard"
+                asked = f"{resolution.sources[key]}: {key} = True"
+            raise ConfigError(
+                f"{asked}: A run scored on validation is never ranked in the leaderboard "
+                f"{board.name}. Remove it, or score the run on test"
+            )
+        plan["log_to_leaderboard"] = False
         return
     if plan["task"] == "train" and plan["model_name"] == spec.reference:
         baseline = plan
