@@ -778,3 +778,33 @@ def test_a_caller_can_leave_the_segments_of_the_leaderboard_out(blocks):
     assert "segments" in ctx.evaluate(batch, predictions).tables
     plain = ctx.evaluate(batch, predictions, include_segments=False)
     assert "segments" not in plain.tables and plain.scalars["rmse"] == pytest.approx(1.2**0.5)
+
+
+@pytest.mark.parametrize(("where", "squared"), [("stock > 0", 1.6), (None, 8 / 6)])
+def test_a_run_goes_on_without_segments_whose_column_is_gone(blocks, where, squared):
+    metrics = {"primary": "rmse", "where": where}
+    board = {**BOARD, "metrics": metrics, "segments": {"high": "low > 4"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+    project = open_project(blocks)
+    # even is the reference, so nothing checks the file again after this plan.
+    resolution = project.plan("even", request_id="even")
+    ROWS.drop(columns=["low"]).to_parquet(blocks / "rows.parquet", index=False)
+    with pytest.warns(UserWarning) as caught:
+        data = task_dataset(project, resolution.request)
+        plan = resolution.execution_plan(data)
+        bind_board(project, resolution, plan, None, None)
+        result, _ = execute_task(project, resolution.request, data, plan)
+    (warning,) = caught
+    message = str(warning.message)
+    assert message.startswith("The segments of units will not be scored: segments.high: ")
+    assert "'low'" in message
+    assert result.metrics["test/rmse"] == pytest.approx(squared**0.5)
+    assert "segments" not in result.tables
+
+
+def test_a_segment_can_read_the_answer(blocks):
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": {"sold": "units > 0"}, "gates": []})
+    _, result, _ = scored(blocks, "low")
+    sold = segment_rows(result.tables["segments"])["segment", "sold", "rmse"]
+    # t1, t3, t4 and t5 sold, also t5, which where leaves out of the metrics.
+    assert (sold.rows, sold.actual, sold.predicted) == (4, 22.0, 25.0)

@@ -158,7 +158,9 @@ class LocalTaskContext:
                 f"This model answers for {schema.positive_class!r}"
             )
         check_labels(schema, batch)
-        if not include_segments:
+        # on_board has warned when it could not read the columns of the segments.
+        skipped = batch.context is not None and batch.context.attrs.get("segments_skipped")
+        if skipped or not include_segments:
             board = replace(board, segments=())
         rows = batch.y.to_frame(board.label)
         if batch.context is not None:

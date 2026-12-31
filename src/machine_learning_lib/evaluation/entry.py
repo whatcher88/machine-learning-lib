@@ -176,6 +176,12 @@ def segment_columns(board: BoardSpec) -> tuple[str, ...]:
     return tuple(sorted(validate_segments(_dimension(board), board_schema(board.uri))))
 
 
+def segment_reason(exc: Exception) -> str:
+    """Say why segments were not scored, in the words of a leaderboard file."""
+    # The shared code names a condition by its path in a config, not in this file.
+    return str(exc).replace("evaluation.segments.segment.", "segments.", 1)
+
+
 def _in_order(predictions: Predictions, positions: np.ndarray, index: pd.Index) -> Predictions:
     """Take the predictions at the positions, with the classes in sorted order."""
 
@@ -291,7 +297,8 @@ def score_entry(
             )
         except Exception as exc:
             # The segments decide no ranking, so a problem in them does not cost the metrics.
-            # The shared code names a condition by its path in a config, not in this file.
-            reason = str(exc).replace("evaluation.segments.segment.", "segments.", 1)
-            warnings.warn(f"The segments of {board.name} were not scored: {reason}", stacklevel=2)
+            warnings.warn(
+                f"The segments of {board.name} were not scored: {segment_reason(exc)}",
+                stacklevel=2,
+            )
     return Report(report.scalars, tables, counts, report.undefined)
