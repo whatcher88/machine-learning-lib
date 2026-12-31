@@ -160,7 +160,7 @@ def build_wheel(
     excluded = {
         cache, root / ".git", root / "dist", root / "build", project / "mlproject.yaml",
         (project / templates_dir).resolve(), project / "leaderboards", project / "data",
-        project / "dataset.duckdb",
+        project / "dataset.duckdb", project / "leaderboard.yaml",
     }
     if project != root and project.is_relative_to(root):
         excluded.add(project.parent if project.parent.name == "projects" else project)

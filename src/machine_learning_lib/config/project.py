@@ -14,7 +14,7 @@ from ..registry import Registry, RegistryError
 from ..types import ResolvedRequest, TaskOptions
 from ._identity import Resolution
 from ._resolve import Selection
-from ._schema import Marker, Source, Template
+from ._schema import Leaderboard, Marker, Source, Template
 from ._yaml import ConfigError, Document, load_template, read_yaml
 
 
@@ -51,6 +51,41 @@ class Project:
     @property
     def leaderboards(self) -> Path:
         return (self.settings_root / self.marker.leaderboards).resolve()
+
+    @property
+    def board_file(self) -> Path:
+        """The leaderboard that a model folder holds for all of its configs."""
+        return self.root / "leaderboard.yaml"
+
+    def board_name(self) -> str | None:
+        """Return the name of the leaderboard of this folder, or None without its file."""
+        if not self.board_file.is_file():
+            return None
+        name = read_yaml(self.board_file)[0].get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{self.board_file}: expected a name")
+        return name.strip()
+
+    def board_path(self, name: str | None) -> Path:
+        """Return the file of a leaderboard: the one of this folder, or a shared one."""
+        if self.board_file.is_file():
+            return self.board_file
+        return self.leaderboards / f"{name}.yaml"
+
+    def _membership(self, doc: Document, declared: Leaderboard | None) -> Leaderboard | None:
+        """Put every config of a folder on the leaderboard of that folder."""
+        name = self.board_name()
+        if name is None:
+            if declared is None or declared.name:
+                return declared
+            if not declared.enabled:
+                return None  # A trial that stays out of a ranking needs no leaderboard.
+            hint = "Name a leaderboard, or add leaderboard.yaml to the folder of the model"
+            raise doc.error("leaderboard.name", "<missing>", hint)
+        if declared and declared.name not in (None, name):
+            reason = f"The leaderboard of this folder is {name}"
+            raise doc.error("leaderboard.name", declared.name, reason)
+        return Leaderboard(name=name, enabled=declared.enabled if declared else True)
 
     @property
     def results_path(self) -> Path:
@@ -194,8 +229,9 @@ class Project:
 
     def reference(self, model: str) -> str | None:
         """Return the config that the leaderboard of this one compares against."""
-        name = _mapping(self._document(model).data, "leaderboard").get("name")
-        path = self.leaderboards / f"{name}.yaml"
+        declared = _mapping(self._document(model).data, "leaderboard").get("name")
+        name = self.board_name() or declared
+        path = self.board_path(name)
         return read_yaml(path)[0].get("reference") if name and path.is_file() else None
 
     def is_prepared(self, model: str) -> bool:
@@ -307,7 +343,7 @@ class Project:
             doc.sources,
             doc.parent_digests,
             selection.entries,
-            template.leaderboard,
+            self._membership(doc, template.leaderboard),
             metric_definitions(metrics, self.registry),
             task_logging=template.tasks.get(task, {}).get("log_to_leaderboard"),
         )

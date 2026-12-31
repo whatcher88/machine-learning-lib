@@ -171,7 +171,7 @@ def _attach_findings(runs, reports):
         run["findings"] = [{**f, "superseded": f["finding_id"] in replaced} for f in own]
 
 
-def arrange(rows: list[dict], *, rules: dict[str, dict] | None = None) -> list[dict]:
+def arrange(rows: list[dict], *, rules: dict | None = None) -> list[dict]:
     """Return one ranking per leaderboard version. Rules has the file of each leaderboard."""
     reports = [row for row in rows if row["record"]["task"] == "report"]
     outcomes = {
@@ -191,4 +191,10 @@ def arrange(rows: list[dict], *, rules: dict[str, dict] | None = None) -> list[d
         groups[record["project_name"], name, version, kind].append(run)
     # Newest version of each leaderboard first. Runs without a leaderboard go last.
     order = sorted(groups, key=lambda k: (k[1] is None, k[1] or "", k[0], -(k[2] or 0), k[3] or ""))
-    return [_board(key, groups[key], (rules or {}).get(key[1], {}), outcomes) for key in order]
+    rules = rules or {}
+
+    def found(key):
+        # The file of a model folder wins over a shared file with the same name.
+        return rules.get((key[0], key[1])) or rules.get(key[1], {})
+
+    return [_board(key, groups[key], found(key), outcomes) for key in order]

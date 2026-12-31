@@ -23,6 +23,8 @@ def test_cache_tracks_package_inputs_not_recipes(example_project, example_reques
     (example_project / "templates/base.yaml").write_text("problem: changed")
     (example_project / "mlproject.yaml").write_text("profiles: {}")
     (example_project / "dataset.duckdb").write_bytes(b"prepared rows")
+    # The leaderboard of a model folder is edited often, and no model code reads it.
+    (example_project / "leaderboard.yaml").write_text("name: units\nversion: 2\n")
     assert build_wheel(example_project, package, cache_dir=cache) == first
     assert len(builds) == 1
 

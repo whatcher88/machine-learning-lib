@@ -29,7 +29,8 @@ def dashboard(*, project=None, wandb=None, output=None, client=None) -> dict:
     """Read a W&B project and write one HTML page. Neither W&B nor the local runs change.
 
     Without wandb, use the tracking section of mlproject.yaml. The page then covers every
-    model that shares that file and its W&B project.
+    model that shares that file and its W&B project. A model with its own W&B project gets
+    its own page, in its folder.
     """
     client = client or WandbTracker().client
     if wandb is not None:

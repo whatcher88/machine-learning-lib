@@ -99,7 +99,7 @@ It reads only runs that this library sent. It counts the other runs in the W&B p
 
 Reading W&B needs the `wandb` extra and its usual credentials. They are used only in the first step and are never in the page. The command changes nothing in W&B or in the local results.
 
-By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.html` next to the results database. Several models can share one W&B project and one page.
+By default it reads the W&B project in `mlproject.yaml` and writes `dashboard.html` next to the results database. Several models can share one W&B project and one page. When the settings name no W&B project, each model folder has its own, and its page is written in that folder. The page also reads the `leaderboard.yaml` of each model folder.
 
 ## What each page shows
 
