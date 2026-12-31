@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from keyword import iskeyword
 from math import isfinite
+from os import PathLike
+from pathlib import Path
 from types import MappingProxyType, TracebackType
 
 import numpy as np
@@ -32,7 +34,7 @@ def _read_join(join, names: tuple[str, ...]) -> tuple[str, dict]:
     return join["formula"], dict(join.get("parameters") or {})
 
 
-def _check_model(name: str, model) -> None:
+def _check_name(name: str) -> None:
     if (
         not isinstance(name, str)
         or not name.isidentifier()
@@ -43,6 +45,9 @@ def _check_model(name: str, model) -> None:
             f"Rename the model {name!r}. A formula reads a model by its name, so it must be "
             f"one word, and not one of {sorted(_RESERVED)}"
         )
+
+
+def _check_output(name: str, model) -> None:
     output = getattr(model, "output_schema", None)
     if output is None:
         raise ValueError(f"The model {name!r} is not fitted")
@@ -58,8 +63,10 @@ def _check_model(name: str, model) -> None:
 class Package:
     """Several models and the formula that joins them, with the predict of one model.
 
-    A model is a fitted pipeline or what load returns. The table that predict returns
-    has one column for each model, with its main number, and value for the forecast.
+    A model is a fitted pipeline, what load returns, or a reference that load accepts.
+    The package opens a reference itself, in its own process unless isolated is false,
+    and closes it. The table that predict returns has one column for each model, with
+    its main number, and value for the forecast.
     """
 
     def __init__(
@@ -68,13 +75,16 @@ class Package:
         models: Mapping[str, object],
         join: str | Mapping[str, object] | None = None,
         rows_per_part: int = 200_000,
+        project=None,
+        isolated: bool = True,
+        cache_dir: Path | None = None,
     ):
         if type(rows_per_part) is not int or rows_per_part < 1:
             raise ValueError("rows_per_part must be a whole number of 1 or more")
         if not models:
             raise ValueError("A package needs at least one model")
-        for name, model in models.items():
-            _check_model(name, model)
+        for name in models:
+            _check_name(name)
         source, parameters = _read_join(join, tuple(models))
         for name, number in parameters.items():
             if name in models:
@@ -91,7 +101,21 @@ class Package:
             raise ValueError(f"The formula {formula.source!r} does not use {unused}")
         if not any(name in models for name in formula.names):
             raise ValueError(f"The formula {formula.source!r} uses no model")
-        self._models = dict(models)
+        # Everything that needs no model is checked by now, so a typo opens no process.
+        self._opened = []
+        self._models = {}
+        try:
+            for name, model in models.items():
+                if isinstance(model, (str, PathLike)):
+                    from ..api.results import load
+
+                    model = load(model, project=project, isolated=isolated, cache_dir=cache_dir)
+                    self._opened.append(model)
+                _check_output(name, model)
+                self._models[name] = model
+        except BaseException:
+            self.close()
+            raise
         self.formula = formula
         self.parameters = MappingProxyType({k: float(v) for k, v in parameters.items()})
         self._rows_per_part = rows_per_part
@@ -152,7 +176,9 @@ class Package:
         return Predictions(numbers.assign(value=value))
 
     def close(self) -> None:
-        """A package leaves open the models that it was given."""
+        """Close the models that the package opened. It leaves open the ones it was given."""
+        for model in self._opened:
+            model.close()
 
     def __enter__(self):
         return self

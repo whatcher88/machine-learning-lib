@@ -183,3 +183,35 @@ pd.testing.assert_frame_equal(updated.fields, tuned.predict(validation.X).fields
 `ml.save_pipeline(result.pipeline, path)` is equivalent. Keep the returned SHA-256 in an independent trusted record. A checksum computed from an incoming file does not establish its origin. Loading checks the trusted digest, archive manifest, active runtime, class identities, schema and serializer versions before returning the fitted pipeline. Only load models from a trusted producer. Some codecs deserialize Python objects.
 
 Standalone files support built-in prediction stages in a matching installed environment. A file saved with an earlier wheel requires that exact installation, even if both wheels have the same version and archive format. Custom training samplers and metrics stay outside the file. Saving a predictor with a local custom stage raises an error before writing. For portable custom prediction code, export the component in a project package, train through the managed workflow and use `project.load` with the retained wheel. The existing `ml.load` and managed run trust rules are unchanged.
+
+## Join saved models in a package
+
+A package joins the numbers of several models with a formula and returns one table. Give it fitted pipelines, or references to saved models that `ml.load` accepts.
+
+```python
+with ml.Package(
+    models={"chance": "duckdb://results/RUN_A/model", "units": "duckdb://results/RUN_B/model"},
+    join="chance * max(units, 1)",
+) as package:
+    out = package.predict(rows)
+
+print(out.fields)      # One column for each model, then value.
+print(out.value)       # The forecast: the formula worked out on each row.
+print(package.inputs)  # The input columns that the rows must have.
+```
+
+A join with named numbers is a mapping. `ml.Package(models=..., join={"formula": "where(chance < sells_from, 0, units)", "parameters": {"sells_from": 0.4}})` reads `sells_from` from the parameters. A package of one model needs no join.
+
+| A formula can use | Example |
+|---|---|
+| The name of a model, for its main number | `units` |
+| Numbers and `+ - * /` | `chance * units` |
+| A floor or a cap | `max(units, 1)`, `min(units, 50)` |
+| A choice, with one comparison | `where(chance < 0.4, 0, units)` |
+| A named number, set under `parameters` | `sells_from` |
+
+- **Each column is the main number of a model.** That is the probability of a binary model, the value of a regression and the likeliest class of a multiclass model, whose classes must be numbers.
+- **A row without a number stops the run.** The package raises `ValueError` when a model or the formula gives a value that is not finite. A missing forecast never counts as zero.
+- **A model given by reference opens in its own process** and is closed with the package. Pass `isolated=False` to open it in the current process, which then needs the model's exact packages. A model given as an object stays open.
+
+A formula is read as text and nothing in it runs as code. Package files, `ml package` and `ml evaluate` come in the next steps.
