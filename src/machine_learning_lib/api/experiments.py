@@ -101,6 +101,34 @@ def compare_runs(baseline_run_id, run_id, *, project=None, segments=False):
     return body
 
 
+def _read_blocks(blocks, body, ranked):
+    """Show a judged ranking by the blocks of its file: the metrics by role and the gates."""
+    # Only the gates without a segment are checks, so only they can be among the failed ones.
+    gates = {gate.metric: gate for gate in blocks.gates if gate.segment is None}
+    for row in ranked:
+        row["failed_gates"] = [
+            {
+                "metric": metric,
+                "value": row["metrics"].get(f"test/{metric}"),
+                "min": gates[metric].min,
+                "max": gates[metric].max,
+            }
+            for metric in row.pop("failed_checks", [])
+        ]
+    roles = blocks.metrics
+    body["metrics"] = [
+        {"name": roles.primary, "role": "primary"},
+        *({"name": metric, "role": "tie_break"} for metric in roles.tie_break),
+        *({"name": metric, "role": "auxiliary"} for metric in roles.auxiliary),
+    ]
+    shown = [gate.model_dump(exclude_none=True) for gate in blocks.gates]
+    for gate in shown:
+        if "segment" in gate:
+            gate["status"] = "not scored yet"
+    rules = {"gates": shown, "tie_within": blocks.tie_within, "notes": blocks.notes}
+    body["rules"] = {key: rule for key, rule in rules.items() if rule} or None
+
+
 def leaderboard(
     name=None,
     *,
@@ -152,10 +180,11 @@ def leaderboard(
             )
     body = asdict(board)
     # The file can change how to read the ranking of its own version. Others keep what was saved.
-    rules = spec
+    rules, blocks = spec, None
     if own == name if own is not None else handle.board_path(name).is_file():
         saved = board_spec(handle, name)
         rules = saved if saved.version == version else spec
+        blocks = handle.blocks(name)
     ranked = [row for row in body["entries"] if row["rank"] is not None]
     judged = ranking.judge(rules, board.decisions[0][0], [row["metrics"] for row in ranked])
     for row, answer in zip(ranked, judged, strict=True):
@@ -166,6 +195,8 @@ def leaderboard(
         budget=spec.budget.model_dump(),
         last_sync=tracking.db_status(store)["last_sync"],
     )
+    if blocks and blocks.version == version:
+        _read_blocks(blocks, body, ranked)
     with store._connection() as db:
         groups = {
             run_id: rest

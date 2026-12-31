@@ -423,3 +423,37 @@ def test_a_model_that_answers_for_another_class_is_refused_when_it_is_scored(blo
     message = "The leaderboard units measures the positive class 1. This model answers for 0"
     with pytest.raises(ValueError, match=re.escape(message)):
         evaluate(0)
+
+
+def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
+    write(shop, "leaderboard.yaml", {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"})
+    write(shop, "low", config("low", **OLD))
+    before = ml.run("low", project=shop)
+    assert before.metrics == {"test/rmse": pytest.approx((55 / 6) ** 0.5), "test/mae": pytest.approx(11 / 6)}
+    assert before.headline.comparability_key == "65ec390d1acb2fc3f30989c2d7feef6e9f6d73a8c0c78e2bf07b04a2c5333632"
+
+    write(shop, "leaderboard.yaml", {**BOARD, "version": 2})
+    for name in ("low", "even"):
+        write(shop, name, config(name))
+    write(shop, "check", config("low", model_name="check", tasks={"train": {"score_on": "validation"}}))
+    low, even, check = (ml.run(name, project=shop) for name in ("low", "even", "check"))
+    assert low.metrics == RANKED
+    assert even.metrics == {"test/rmse": pytest.approx(1.6**0.5), "test/bias": pytest.approx(0.0), "test/wape": pytest.approx(0.2)}
+    # Three validation rows. low says 1, 3 and 0 for 2, 4 and 0.
+    scores = {"rmse": (2 / 3) ** 0.5, "bias": -1 / 3, "wape": 1 / 3}
+    assert check.metrics == {f"validation/{name}": pytest.approx(value) for name, value in scores.items()}
+    assert low.table("predictions").index.tolist() == ["t1", "t2", "t3", "t4", "t5", "t6"]
+    assert low.diagnostics["training_history"]["status"] == "unavailable" and check.headline is None
+
+    found = ml.leaderboard(project=shop)
+    rows = {row["template"]: row for row in found["entries"]}
+    assert found["version"] == 2 and set(rows) == {"low", "even"}
+    assert (rows["low"]["rank"], rows["even"]["rank"]) == (1, 2) and found["baseline_run_id"] == even.run_id
+    assert low.headline.comparability_key == even.headline.comparability_key == found["comparability_key"]
+    # low is first and fails the gate. It keeps its place and says why.
+    assert rows["low"]["failed_gates"] == [{"metric": "bias", "value": pytest.approx(-0.2), "min": -0.1, "max": 0.1}]
+    assert rows["even"]["failed_gates"] == [] and rows["even"]["tied_for_first"] is False
+    roles = [("rmse", "primary"), ("bias", "auxiliary"), ("wape", "auxiliary")]
+    assert found["metrics"] == [{"name": name, "role": role} for name, role in roles]
+    waiting = {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5, "status": "not scored yet"}
+    assert found["rules"] == {"gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, waiting], "tie_within": 0.01}
