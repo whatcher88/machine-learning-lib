@@ -125,26 +125,37 @@ def test_a_run_without_segments_saves_no_report(store, example_request, caplog):
     assert not has_table(store) and not caplog.records
 
 
-def test_no_run_table_can_take_the_name_of_the_reports(store, example_request):
-    result = TaskResult(metrics={}, tables={"Segment_Scores": segments_table()})
-    with pytest.raises(ValueError, match="segment_scores"):
+@pytest.mark.parametrize("names", [["model"], ["units", "Units"], [""]])
+def test_a_refused_result_table_keeps_the_message_it_had(store, example_request, names):
+    result = TaskResult(metrics={}, tables={name: segments_table() for name in names})
+    with pytest.raises(ValueError) as refused:
         store.persist("a", example_request, result)
+    assert str(refused.value) == "Expected unique named result tables distinct from model"
 
 
-def test_an_older_table_of_that_name_is_left_alone(
-    store, example_request, example_result, caplog
-):
-    store.persist("old", example_request, example_result)
+@pytest.mark.parametrize("name", ["segment_scores", "Segment_Scores"])
+def test_no_run_table_can_take_the_name_of_the_reports(store, example_request, name):
+    result = TaskResult(metrics={}, tables={name: segments_table()})
+    with pytest.raises(ValueError) as refused:
+        store.persist("a", example_request, result)
+    assert str(refused.value) == (
+        "A result table cannot be named segment_scores: "
+        "the store keeps the scores by segment under that name"
+    )
+
+
+def test_an_older_table_of_that_name_is_left_alone(blocks, caplog):  # noqa: F811
+    store = ResultStore(blocks / ".ml/results.duckdb", "shop")
     # An older library let a task name a table of its own segment_scores.
     with store._connection(write=True) as db:
-        db.execute("CREATE VIEW segment_scores AS SELECT 'old' AS run_id")
-    assert store.segment_scores(["old"], DEFINITION).empty
-    result = replace(example_result, tables={"segments": segments_table()})
-    request = replace(example_request, request_id="new")
-    assert store.persist("new", request, result, plan=PLAN).status == "completed"
-    assert "The scores by segment of run new were not saved: " in caplog.text
+        db.execute("CREATE VIEW Segment_Scores AS SELECT 'old' AS run_id")
+    run = ml.run("low", project=blocks)
+    assert run.status == "completed" and len(run.table("segments")) == 6
+    message = f"The scores by segment of run {run.run_id} were not saved: "
+    assert message in caplog.text
+    assert store.segment_scores([run.run_id, "old"], DEFINITION).empty
     with pytest.raises(ValueError, match="segment_scores"):
-        store.save_segment_scores("new", segments_table())
+        store.save_segment_scores(run.run_id, segments_table())
 
 
 def check_scores(store, run_id):

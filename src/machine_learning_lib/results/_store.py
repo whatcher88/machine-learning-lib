@@ -49,15 +49,16 @@ def _prepare(result: TaskResult, archive: bytes | None):
     for key, value in result.metrics.items():
         if not key or not math.isfinite(value):
             raise ValueError(f"Invalid metric {key!r}")
-    names = {k.casefold() for k in result.tables}
     if (
         "model" in result.tables
-        or _segments.TABLE in names
-        or len(names) != len(result.tables)
+        or len({k.casefold() for k in result.tables}) != len(result.tables)
         or not all(result.tables)
     ):
+        raise ValueError("Expected unique named result tables distinct from model")
+    if _segments.TABLE in {k.casefold() for k in result.tables}:
         raise ValueError(
-            f"Expected unique named result tables distinct from model and {_segments.TABLE}"
+            f"A result table cannot be named {_segments.TABLE}: "
+            "the store keeps the scores by segment under that name"
         )
     tables = {key: Table.prepare(frame) for key, frame in result.tables.items()}
     outputs = {
