@@ -42,8 +42,12 @@ def read_archive(db, run_id: str) -> bytes:
 
 
 def write_archive(db, data: bytes, digest: str, chunk_size: int) -> int:
+    # The bytes of a model can already be there through a run or through a saved package.
     existing = db.execute(
-        "SELECT size_bytes, chunk_count FROM artifacts WHERE sha256=? AND output_key='model' LIMIT 1",
+        """
+        SELECT size_bytes, chunk_count FROM artifacts
+        WHERE sha256=? AND (output_key='model' OR origin='package') LIMIT 1
+    """,
         [digest],
     ).fetchone()
     if existing:

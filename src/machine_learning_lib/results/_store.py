@@ -13,7 +13,7 @@ import pandas as pd
 
 from ..config._identity import _without_credentials
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
-from . import _artifacts, _experiments, _receipts, _tables
+from . import _artifacts, _experiments, _packages, _receipts, _tables
 from ._attempts import RunAssignment
 from ._database import connection
 from ._tables import Table, canonical, digest
@@ -411,6 +411,30 @@ class ResultStore:
     def read_archive(self, run_id: str) -> bytes:
         with self._connection() as db:
             return _artifacts.read_archive(db, run_id)
+
+    def save_package(
+        self, name: str, document: bytes, archives: dict[str, bytes]
+    ) -> tuple[int, str, bool]:
+        """Save a package document and its model archives, each under its SHA-256.
+
+        Return the version, the SHA-256 of the document and whether a version was added.
+        A document equal to the newest version adds nothing.
+        """
+        with self._connection(write=True) as db:
+            return _packages.save(db, name, document, archives, self.chunk_size)
+
+    def read_package(self, name: str) -> tuple[int, bytes, dict[str, bytes]]:
+        """The newest version of a package: its number, its document and its archives."""
+        if not self.path.is_file():
+            raise KeyError(f"No saved package {name!r}")
+        with self._connection() as db:
+            return _packages.read(db, name)
+
+    def has_package(self, name: str) -> bool:
+        if not self.path.is_file():
+            return False
+        with self._connection() as db:
+            return _packages.newest(db, name) is not None
 
     def export_model(self, run_id: str, path: Path) -> Path:
         data = self.read_archive(run_id)
