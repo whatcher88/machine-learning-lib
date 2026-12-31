@@ -719,6 +719,22 @@ def test_a_metric_or_an_entry_that_is_not_there_is_refused_with_those_that_are(f
     )
 
 
+@pytest.mark.parametrize("kwargs", [{}, {"metric": "bias"}, {"entry": ["low"]}])
+def test_a_leaderboard_that_nothing_ran_on_says_what_to_do(blocks, kwargs):
+    reason = "No run of units version {} yet. Run a config to get one"
+    assert refused(blocks, **kwargs) == reason.format(1)
+    handle, store = opened(blocks)
+    assert not store.path.exists()
+    # ml leaderboard keeps the errors that it had.
+    with pytest.raises(FileNotFoundError):
+        ml.leaderboard(project=blocks)
+    ran(blocks, "low")
+    add_full(blocks, version=2)
+    assert refused(blocks, **kwargs) == reason.format(2)
+    with pytest.raises(KeyError, match="Unknown leaderboard 'units' version 2"):
+        ml.leaderboard(project=blocks)
+
+
 def test_the_command_prints_the_same_answer_as_json(full, capsys):
     root, *_ = full
     # A segment without rows has undefined values, which must be printed as null.

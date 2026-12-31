@@ -28,6 +28,7 @@ from ..evaluation import (
 from ..evaluation._operating_point import SELECT
 from ..evaluation.definitions import bind, definitions_for
 from ..evaluation.entry import segment_reason
+from ..ranking import load_reference
 from ..ranking.rules import within_tie
 from ..registry import Registry, RegistryError
 from ..results import ResultStore
@@ -236,6 +237,15 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
             f"It lists: {', '.join(board.names)}"
         )
 
+    store = result_store(handle)
+    try:
+        with store._connection() as db:
+            load_reference(db, name, board.version)
+    except (FileNotFoundError, KeyError) as exc:
+        # There is no results file, or nothing in it is of this version of the leaderboard.
+        raise ValueError(
+            f"No run of {name} version {board.version} yet. Run a config to get one"
+        ) from exc
     body = leaderboard(name, project=handle)
     ranked = [row for row in body["entries"] if row["rank"] is not None]
     if entry is None:
@@ -247,7 +257,6 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
         # An entry that is named twice is opened once, where it was first named.
         wanted = list({row["run_id"]: row for row in found}.values())
 
-    store = result_store(handle)
     run_ids = [row["run_id"] for row in ranked]
     reasons = ensure_reports(handle, store, name, run_ids)
     definition = segment_definition(board.segments.items())
