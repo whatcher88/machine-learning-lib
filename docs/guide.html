@@ -1384,7 +1384,7 @@ for scores in ([0.8, 0.4], [0.6, 0.5]):
 </tbody></table></div>
 <p>The first model puts more probability on each observed outcome. Both probability losses fall. To judge the inventory forecast, we still need to know <em>how many</em> items the buyer took home. Moving the <code>0.30</code> cutoff only changes <code>label</code>. All three scores above read <code>probability</code>.</p>
 
-<h3>All 14 built-in metrics</h3>
+<h3>All 16 built-in metrics</h3>
 <p>Choose a score that reads the field your pipeline produces. Use <code>min</code> when lower is better and <code>max</code> when higher is better.</p>
 <div class="block"><table>
 <thead><tr><th>Question</th><th>Metric and direction</th><th>How to read it</th></tr></thead>
@@ -1396,6 +1396,7 @@ for scores in ([0.8, 0.4], [0.6, 0.5]):
 <tr><td>How good is the full class distribution?</td><td><code>log_loss</code> min<br><code>multiclass_brier_score</code> min</td><td>With <code>probabilities</code>, log loss scores the chance assigned to the true class. Multiclass Brier sums squared errors over classes before averaging rows.</td></tr>
 <tr><td>How far off is a numeric prediction?</td><td><code>mae</code> min<br><code>mse</code> min<br><code>rmse</code> min</td><td>Compare <code>value</code> with the model target. MAE averages absolute errors. MSE squares them, giving larger misses more weight. RMSE takes the square root to restore the target’s units.</td></tr>
 <tr><td>How large is each miss relative to the actual quantity?</td><td><code>mape</code> min</td><td>Averages absolute errors in <code>value</code> as fractions of actual quantities. A zero target with positive weight makes it undefined, a problem for sessions without a sale.</td></tr>
+<tr><td>How far off are the totals?</td><td><code>bias</code> no direction<br><code>wape</code> min</td><td><code>bias</code> is the sum of <code>value</code> divided by the sum of the target, minus one. It has no better side, so it cannot be an objective. <code>wape</code> is the sum of the absolute errors divided by the sum of the target. Both are undefined when the target adds up to zero or less, and neither takes scoring weights.</td></tr>
 <tr><td>Do we beat a constant forecast?</td><td><code>r2</code> max</td><td>Compares squared error in <code>value</code> with predicting the mean target. Zero matches the mean, negative is worse, and a constant target makes the score undefined.</td></tr>
 </tbody></table></div>
 <p><strong>Watch the target.</strong> The storefront’s label is <code>converted</code>. Built-in <code>mae</code> would compare forecast units with that binary flag. The project’s <code>unit_errors</code> evaluator reaches into <code>context.units</code> for the actual quantity. Built-in <code>accuracy</code> expects a class matrix. To score the binary cutoff directly, register a <a href="#registry/metric">metric that reads label</a>.</p>

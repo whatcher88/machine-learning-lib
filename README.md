@@ -215,7 +215,7 @@ ml runs --experiment-id EXPERIMENT_ID --json
 
 ## Compare experiments on a leaderboard
 
-Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population. A model folder can also hold its own `leaderboard.yaml`. Then every config of the folder is on it and `ml leaderboard` needs no name. See the [competition rules](docs/experiments.md#competition-rules).
+Use the same writable example project. The [search template](tests/fixtures/example/templates/example.search.yaml) declares a validation grid. The [units leaderboard](tests/fixtures/example/leaderboards/units.yaml) pins the reference recipe and the shared test population. A model folder can also hold its own `leaderboard.yaml`. Then every config of the folder is on it and `ml leaderboard` needs no name. If the file has a `metrics` block, read the metrics and the gates there, not in the config. See the [competition rules](docs/experiments.md#competition-rules).
 
 ```sh
 ml run example.search --agent baseline --request-id units-train --json

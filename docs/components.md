@@ -32,7 +32,7 @@ A decorator attaches an immutable declaration to the original class or function 
 | `estimators` | `@register.estimator("sales_net")` | Estimator or network adapter |
 | `calibrators` | `@register.calibrator("sale_probability")` | Probability calibrator |
 | `postprocessors` | `@register.postprocessor("unit_bias")` | Fixed or learned output transform |
-| `metrics` | `@register.metric("units_mae", input="value", direction="min")` | Scalar function |
+| `metrics` | `@register.metric("units_mae", input="value", direction="min")` | Scalar function. Without `direction` it is only shown, and cannot be the objective or a tie-break |
 | `evaluators` | `@register.evaluator("forecast_metrics")` | Evaluator returning a report. A score with the direction `None` is only shown |
 | `trainers` | `@register.trainer("weighted_fit")` | One fit policy |
 | `tasks` | `@register.task("backtest")` | Task with an output contract |
