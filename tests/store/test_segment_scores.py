@@ -4,11 +4,11 @@ from dataclasses import replace
 
 import pandas as pd
 import pytest
-from boards import BOARD, OLD, config, scored, write
+from boards import BOARD, DEFINITION, OLD, PAIRS, config, scored, segments_table, write
 
 import machine_learning_lib as ml
 from machine_learning_lib.config import open_project
-from machine_learning_lib.evaluation import entry, segment_definition
+from machine_learning_lib.evaluation import entry
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._database import _MIGRATIONS
 from machine_learning_lib.results._segments import by_run
@@ -19,27 +19,12 @@ COLUMNS = [
     "run_id", "definition", "segment", "rows", "actual", "predicted", "metric", "value",
     "status", "reason", "created_at",
 ]
-PAIRS = [["empty_shelf", "stock <= 0"]]
-DEFINITION = segment_definition(PAIRS)
 PLAN = {"board": {"segments": PAIRS}}
 
 
 @pytest.fixture
 def store(tmp_path):
     return ResultStore(tmp_path / ".ml/results.duckdb", "example")
-
-
-def segments_table(definition=DEFINITION, value=7.0):
-    """The rows that count and one segment whose metric is undefined."""
-    whole = {"dimension": "all", "label": "all", "rows": 5, "actual": 20.0, "predicted": 16.0}
-    shelf = {"dimension": "segment", "label": "empty_shelf", "rows": 0}
-    shelf |= {"actual": float("nan"), "predicted": None}
-    return pd.DataFrame(
-        [
-            {**whole, "metric": "rmse", "value": value, "status": "ok", "reason": None},
-            {**shelf, "metric": "rmse", "value": None, "status": "undefined", "reason": "no rows"},
-        ]
-    ).assign(definition_digest=definition, split="test", point_id="train")
 
 
 def has_table(store):
@@ -64,6 +49,22 @@ def test_a_read_of_no_report_creates_nothing(store, example_request, example_res
     found = store.segment_scores(["a"], "d")
     assert found.empty and list(found) == COLUMNS
     assert not has_table(store)
+
+
+def test_the_saved_reports_are_named_by_run_and_definition(
+    store, example_request, example_result
+):
+    assert store.segment_reports() == [] and store.segment_reports("a") == []
+    assert not store.path.exists()
+    store.persist("a", example_request, example_result)
+    assert store.segment_reports() == []
+    assert not has_table(store)
+    store.save_segment_scores("b", segments_table())
+    store.save_segment_scores("a", segments_table("other"))
+    store.save_segment_scores("a", segments_table())
+    first = [("a", DEFINITION), ("a", "other")]
+    assert store.segment_reports() == [*first, ("b", DEFINITION)]
+    assert store.segment_reports("a") == first
 
 
 def test_a_report_is_read_back_and_a_second_save_replaces_it(store):

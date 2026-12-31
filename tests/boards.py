@@ -1,4 +1,4 @@
-"""A shop of made-up rows and a leaderboard with blocks, shared by several test files.
+"""A shop of made-up rows, a leaderboard with blocks and a report, shared by several test files.
 
 conftest.py offers the fixtures shop and blocks to every test.
 """
@@ -12,6 +12,7 @@ import yaml
 from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
 from machine_learning_lib.config import open_project
+from machine_learning_lib.evaluation import segment_definition
 
 SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
 # Two rows to train on, three of validation and six of test. low and even are finished forecasts.
@@ -28,6 +29,9 @@ ROWS = pd.DataFrame(
 SOURCE = {"uri": "rows.parquet", "train": "part == 'train'", "validation": "part == 'validation'", "test": "part == 'test'"}
 OLD = {"trainer": {"seed": 1, "strategy": {"optimize": "rmse"}}, "evaluation": {"metrics": [{"name": "rmse"}, {"name": "mae"}]}}
 
+PAIRS = [["empty_shelf", "stock <= 0"]]
+DEFINITION = segment_definition(PAIRS)
+
 def config(name, **extra):
     """A config that gives the column of its name as the forecast."""
     dataset = {"source": dict(SOURCE), "key": ["row_id"], "features": [name]}
@@ -38,6 +42,18 @@ def config(name, **extra):
 def write(root, name, body):
     path = root / (name if name.endswith(".yaml") else f"configs/{name}.yaml")
     path.write_text(yaml.safe_dump(body))
+
+def segments_table(definition=DEFINITION, value=7.0):
+    """The rows that count and one segment whose metric is undefined."""
+    whole = {"dimension": "all", "label": "all", "rows": 5, "actual": 20.0, "predicted": 16.0}
+    shelf = {"dimension": "segment", "label": "empty_shelf", "rows": 0}
+    shelf |= {"actual": float("nan"), "predicted": None}
+    return pd.DataFrame(
+        [
+            {**whole, "metric": "rmse", "value": value, "status": "ok", "reason": None},
+            {**shelf, "metric": "rmse", "value": None, "status": "undefined", "reason": "no rows"},
+        ]
+    ).assign(definition_digest=definition, split="test", point_id="train")
 
 @pytest.fixture
 def shop(tmp_path, monkeypatch):

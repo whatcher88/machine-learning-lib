@@ -138,6 +138,17 @@ def read(db, run_ids: Sequence[str], definition: str) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(_COLUMNS), dtype=object)
 
 
+def reports(db, run_id: str | None = None) -> list[tuple[str, str]]:
+    """The run and the definition of every report, or of those of one run."""
+    if _table_type(db) != "BASE TABLE":
+        return []
+    return db.execute(
+        f"SELECT DISTINCT run_id, definition FROM {TABLE} "
+        "WHERE ?::VARCHAR IS NULL OR run_id=? ORDER BY run_id, definition",
+        [run_id, run_id],
+    ).fetchall()
+
+
 def by_run(report: pd.DataFrame) -> dict[str, dict]:
     """The scores of each run of a report of read.
 

@@ -87,7 +87,9 @@ def _matches_summary(record, summary, project):
 
 def _record(remote):
     try:
-        return json.loads(remote.config["record"])
+        # A report is kept under its own key, which a library from before them does not read.
+        key = "record" if "record" in remote.config else "segments"
+        return json.loads(remote.config[key])
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -242,7 +244,8 @@ class WandbTracker:
         run_id = record["run_id"]
         summary = _summary(record)
         # As text, because W&B drops empty mappings and the record must come back intact.
-        config = {"record": canonical(record)}
+        key = "segments" if record["task"] == "segments" else "record"
+        config = {key: canonical(record)}
         if settings:
             config["settings"] = settings
         run = self._open.pop(run_id, None)

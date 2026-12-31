@@ -2,8 +2,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
+from boards import segments_table
 
 from machine_learning_lib.results import ResultStore, _experiments
+from machine_learning_lib.results._tables import canonical
 from machine_learning_lib.tracking import (
     db_status,
     never_sent,
@@ -13,6 +15,7 @@ from machine_learning_lib.tracking import (
     reconcile,
     tracking_state,
 )
+from machine_learning_lib.tracking.records import segments_id, segments_record
 
 
 def test_one_publication_per_shared_attempt(
@@ -246,3 +249,85 @@ def test_never_sent_names_what_to_publish(store, persist, tracker):
     publish(store, tracker, "baseline", finding_id=key)
     publish_experiment(store, tracker, "study")
     assert never_sent(store) == empty
+
+
+def test_a_report_by_segment_is_sent_once_and_rebuilds_the_same(store, persist, tracker):
+    persist("baseline")
+    table = segments_table()
+    definition = table["definition_digest"].iloc[0]
+    store.save_segment_scores("baseline", table)
+    record = segments_record(store, "baseline", definition)
+    assert record["run_id"] == segments_id(store, "baseline", definition) != "baseline"
+    assert (record["task"], record["source_run_id"], record["definition"]) == ("segments", "baseline", definition)
+    assert record["scores"]["all"] == {"rows": 5, "actual": 20.0, "predicted": 16.0, "metrics": {"rmse": 7.0}}
+    assert record["scores"]["segments"]["empty_shelf"]["metrics"] == {"rmse": None}
+    assert (record["leaderboard"], record["template"]) == ("units", "example.baseline")
+    receipt = publish(store, tracker, "baseline", definition=definition)
+    assert receipt["status"] == "confirmed"
+    assert (receipt["source_run_id"], receipt["definition"]) == ("baseline", definition)
+    # Saved again, the rows get a new time and the record is the same, byte for byte.
+    store.save_segment_scores("baseline", table)
+    assert canonical(segments_record(store, "baseline", definition)) == canonical(record)
+    assert publish(store, tracker, "baseline", definition=definition)["status"] == "confirmed"
+    assert tracker.writes == [("example", record["run_id"])]
+    assert reconcile(store, tracker, "baseline", definition=definition)["status"] == "confirmed"
+    # Other scores under the same ID are a dispute, and W&B keeps the first.
+    store.save_segment_scores("baseline", segments_table(value=8.0))
+    assert publish(store, tracker, "baseline", definition=definition)["status"] == "disputed"
+    with pytest.raises(KeyError, match="baseline"):
+        segments_record(store, "baseline", "no such definition")
+    with pytest.raises(ValueError, match="not both"):
+        publish(store, tracker, "baseline", finding_id="x", definition=definition)
+
+
+def test_an_imported_run_gives_the_same_record_of_its_report(
+    store, tmp_path, example_request, example_result
+):
+    plan = {"leaderboard": {"name": "units", "enabled": True}}
+    store.persist("remote", example_request, example_result, plan=plan)
+    other = ResultStore(tmp_path / "other.duckdb", "example")
+    other.import_run(
+        "remote", example_request, example_result, plan=plan, manifest=store.get_manifest("remote")
+    )
+    table = segments_table()
+    definition = table["definition_digest"].iloc[0]
+    for target in (store, other):
+        target.save_segment_scores("remote", table)
+    assert canonical(segments_record(other, "remote", definition)) == canonical(
+        segments_record(store, "remote", definition)
+    )
+
+
+def test_a_report_is_sent_without_details(store, persist, tracker, monkeypatch):
+    persist("baseline")
+    table = segments_table()
+    store.save_segment_scores("baseline", table)
+    given = []
+    write = tracker.write
+
+    def detailed(record, **details):
+        given.append(details)
+        write(record)
+
+    monkeypatch.setattr(tracker, "takes_details", True, raising=False)
+    monkeypatch.setattr(tracker, "write", detailed)
+    definition = table["definition_digest"].iloc[0]
+    assert publish(store, tracker, "baseline", definition=definition)["status"] == "confirmed"
+    assert given == [{}]
+
+
+def test_a_report_that_is_not_sent_names_the_run_to_publish(
+    store, persist, tracker, monkeypatch, caplog
+):
+    persist("baseline")
+    table = segments_table()
+    store.save_segment_scores("baseline", table)
+
+    def offline(record):
+        raise ConnectionError("private details")
+
+    monkeypatch.setattr(tracker, "write", offline)
+    definition = table["definition_digest"].iloc[0]
+    pending = publish(store, tracker, "baseline", definition=definition)
+    assert pending["status"] == "pending" and pending_publications(store) == [pending]
+    assert caplog.messages[-1].endswith("Retry with: ml publish baseline")

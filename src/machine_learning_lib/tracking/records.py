@@ -5,6 +5,7 @@ from datetime import UTC
 
 from ..config._identity import _without_credentials
 from ..results import ResultStore
+from ..results._segments import by_run
 from ..results._tables import digest
 
 _LOCAL = {"artifacts", "failure", "resources"}
@@ -91,6 +92,33 @@ def report_id(store: ResultStore, run_id: str, finding_id: str) -> str:
 
 def outcome_id(store: ResultStore, experiment_id: str) -> str:
     return "experiment-" + digest([store.project_name, experiment_id])
+
+
+def segments_id(store: ResultStore, run_id: str, definition: str) -> str:
+    return "segments-" + digest([store.project_name, run_id, definition])
+
+
+def segments_record(store: ResultStore, run_id: str, definition: str) -> dict:
+    """Describe the scores by segment of a run under one definition. It holds no time."""
+    plan = store.get_plan(run_id)
+    scores = by_run(store.segment_scores([run_id], definition))
+    if run_id not in scores:
+        raise KeyError(f"Run {run_id!r} has no report of the definition {definition!r}")
+    return {
+        "project_name": store.project_name,
+        "template": store.get_run(run_id).template,
+        "task": "segments",
+        "run_id": segments_id(store, run_id, definition),
+        "source_run_id": run_id,
+        "definition": definition,
+        "scores": scores[run_id],
+        "leaderboard": (plan.get("leaderboard") or {}).get("name"),
+        "status": "completed",
+        "log_to_leaderboard": False,
+        "headline": None,
+        "metrics": {},
+        "selected_point": None,
+    }
 
 
 def publication_record(

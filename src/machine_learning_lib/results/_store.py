@@ -403,6 +403,13 @@ class ResultStore:
         with self._connection() as db:
             return _segments.read(db, run_ids, definition)
 
+    def segment_reports(self, run_id: str | None = None) -> list[tuple[str, str]]:
+        """The run and the definition of every saved report, or of those of one run."""
+        if not self.path.is_file():
+            return []
+        with self._connection() as db:
+            return _segments.reports(db, run_id)
+
     def entry_origins(self, run_ids: Sequence[str]) -> dict[str, tuple[str | None, str | None]]:
         """The kind of entry and the estimator that the plan of each run names, if it does."""
         with self._connection() as db:
