@@ -29,7 +29,6 @@ class LocalTaskContext:
         self.options = request.options
         self._dataset = dataset
         self._pipeline = None
-        self._scored = None
         self.predictor = predictor
         self._observe_test = observe_test
         self._frozen_scoring = frozen_scoring or {}
@@ -133,8 +132,19 @@ class LocalTaskContext:
         batch = self._dataset.scoring_data(split)
         if split == "test" and self._observe_test is not None:
             self._observe_test(batch)
-        self._scored = batch
         return batch
+
+    def _board_batch(self, batch):
+        """Return the rows of the leaderboard if the batch has their keys, in any order.
+
+        A task can evaluate a changed copy of its scoring batch. The answer and the rows that
+        count still come from the leaderboard. Other rows, such as those of a fold, give None.
+        """
+        if self.request.board is None:
+            return None
+        scored = self._dataset.scoring_data(self.options.score_on)
+        same = len(batch.keys) == len(scored.keys) and batch.keys.isin(scored.keys).all()
+        return scored if same else None
 
     def _score_on_board(self, schema, batch, predictions):
         """Score the rows of the leaderboard, which on_board put in the scoring batch."""
@@ -156,8 +166,8 @@ class LocalTaskContext:
 
     def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema
-        if self.request.board is not None and batch is self._scored:
-            report = self._score_on_board(schema, batch, predictions)
+        if (scored := self._board_batch(batch)) is not None:
+            report = self._score_on_board(schema, scored, predictions)
         else:
             # Without a leaderboard of blocks, or on other rows such as those of a fold.
             report = score_predictions(

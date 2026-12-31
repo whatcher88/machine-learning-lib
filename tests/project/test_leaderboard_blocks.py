@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from dataclasses import replace
 
 import pandas as pd
 import pytest
@@ -16,6 +17,7 @@ from machine_learning_lib.backends.planning import bind_board, task_dataset
 from machine_learning_lib.config import ConfigError, open_project
 from machine_learning_lib.ranking import Reference
 from machine_learning_lib.results._store import _request
+from machine_learning_lib.tasks import LocalTaskContext
 from machine_learning_lib.types import BoardSpec
 
 SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
@@ -343,3 +345,55 @@ def test_a_segments_file_for_a_run_of_a_file_of_the_old_shape_is_scored(shop):
     report = ml.run("low", segments_file="review.yaml", **replay)
     assert report.metrics == run.metrics
     assert set(report.table("segments", dimension="size").label) == {"big", "small"}
+
+def test_how_the_file_reads_the_ranking_is_not_in_the_fingerprints(blocks):
+    plain, _, _ = scored(blocks, "even")
+    changes = {"segments": {"full_shelf": "stock > 4"}, "gates": [{"metric": "wape", "max": 0.5}]}
+    changes |= {"tie_within": 0.2, "notes": "Another reading of the same ranking."}
+    write(blocks, "leaderboard.yaml", {**BOARD, **changes})
+    changed, _, _ = scored(blocks, "even")
+    assert changed["ranking_reference"]["spec"] != plain["ranking_reference"]["spec"]
+    assert prints(changed) == prints(plain) and key_of(changed) == key_of(plain)
+
+def test_a_config_cannot_choose_the_positive_class(blocks):
+    ROWS.assign(sold=[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0]).to_parquet(blocks / "rows.parquet", index=False)
+    dataset = {**BOARD["dataset"], "label": {"definition": "sold", "dtype": "int"}}
+    board = {**BOARD, "dataset": dataset, "metrics": {"primary": "auc_pr"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+
+    def label(**extra):
+        body = config("even", problem="binary", pipeline={"estimator": {"name": "logistic_regression"}})
+        body["dataset"]["label"] = {"column": "sold", "horizon_days": 0, **extra}
+        return body
+
+    write(blocks, "even", label())
+    plain, result, _ = scored(blocks, "even")
+    # The default can be said.
+    write(blocks, "even", label(positive_class=1))
+    stated, again, _ = scored(blocks, "even")
+    assert prints(stated) == prints(plain) and again.metrics == result.metrics
+    message = r"dataset\.label\.positive_class = 0: The leaderboard units measures the positive class 1"
+    write(blocks, "low", label(positive_class=0))
+    with pytest.raises(ConfigError, match=rf"low\.yaml: {message}"):
+        open_project(blocks).plan("low")
+    write(blocks, "child", {"extends": "low.yaml", "model_name": "child", "profile": "local"})
+    with pytest.raises(ConfigError, match=rf"low\.yaml: {message}"):
+        open_project(blocks).plan("child")
+
+def test_a_changed_copy_of_the_scoring_batch_is_scored_on_the_leaderboard(blocks):
+    project = open_project(blocks)
+    request = project.plan("low").request
+    ctx = LocalTaskContext(project, request, task_dataset(project, request))
+    model, _ = ctx.fit(ctx.training_data())
+    batch = ctx.scoring_data("test")
+    zeros = replace(batch, X=batch.X * 0)
+    turned = replace(batch, X=batch.X[::-1], y=batch.y[::-1], context=batch.context[::-1])
+    answers = replace(batch, y=batch.y * 0)
+    # Of the five rows that count, the answers are 4, 0, 6, 10 and 0.
+    for copy, rmse, bias in ((zeros, 30.4**0.5, -1), (turned, 1.2**0.5, -0.2), (answers, 1.2**0.5, -0.2)):
+        report = ctx.evaluate(copy, model.predict(copy.X))
+        assert report.counts == {"rows": 6, "counted_rows": 5}
+        assert (report.scalars["rmse"], report.scalars["bias"]) == pytest.approx((rmse, bias))
+    # Other rows are not those of the leaderboard.
+    other = ctx.training_data().validation
+    assert ctx.evaluate(other, model.predict(other.X)).counts == {"rows": 3}

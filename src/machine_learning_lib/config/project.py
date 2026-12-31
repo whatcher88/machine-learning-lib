@@ -436,6 +436,12 @@ class Project:
             if field in data:
                 reason = f"The leaderboard {board.name} sets the metrics and the objective"
                 raise doc.error(key, data[field], f"{reason}. Remove {key}")
+        # Scores of a class are about class 1 unless a config says another, for every label form.
+        positive = _mapping(_mapping(doc.data, "dataset"), "label").get("positive_class")
+        if positive not in (None, 1):
+            key = "dataset.label.positive_class"
+            reason = f"The leaderboard {board.name} measures the positive class 1. Remove {key}"
+            raise doc.error(key, positive, reason)
         patch = {"evaluation": {"metrics": [{"name": metric} for metric in board.names]}}
         # The schema reports a trainer that is not a mapping, so leave that one as it is.
         if isinstance(doc.data.setdefault("trainer", {}), dict):
