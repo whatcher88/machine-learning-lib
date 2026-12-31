@@ -74,7 +74,7 @@ An entry saved through `ResultStore.persist` or `import_run` gets its report sav
 - `src/machine_learning_lib/results/_segments.py` (new) and `results/_store.py`: the table `segment_scores`.
 - `src/machine_learning_lib/ranking/rules.py`, `api/experiments.py`: gates on a segment, the name and the kind of an entry.
 - `src/machine_learning_lib/api/segments.py` (new), `cli/experiments.py`, `api/__init__.py`, `machine_learning_lib/__init__.py`: `ml segments`.
-- Tests: `tests/evaluation/test_entry.py`, `tests/evaluation/test_segments.py`, `tests/project/test_leaderboard_blocks.py`, `tests/store/test_segments.py` (new), `tests/api/test_segments.py` (new), `tests/contracts/test_package_layout.py`.
+- Tests: `tests/evaluation/test_entry.py`, `tests/evaluation/test_segments.py`, `tests/project/test_leaderboard_blocks.py`, `tests/store/test_segment_scores.py` (new), `tests/api/test_segment_reports.py` (new), `tests/contracts/test_package_layout.py`.
 
 The made-up rows used below are the fixtures that exist today.
 - `tests/evaluation/test_entry.py`: test rows `t1` (units 4, stock 5, price 2), `t2` (units 0, stock empty, price 3), `t3` (units 6, stock 5, price 1), `t4` (units 10, stock 0, price 4); `FORECAST` gives t1 3, t2 9, t3 5, t4 0; the fixture `board` has `where="stock > 0"` and the metrics `rmse`, `bias`, `wape`.
@@ -204,7 +204,7 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
 **Files:**
 - Create: `src/machine_learning_lib/results/_segments.py`
 - Modify: `src/machine_learning_lib/results/_store.py` (`persist`, `import_run`, two new methods)
-- Test: `tests/store/test_segments.py` (new)
+- Test: `tests/store/test_segment_scores.py` (new)
 
 **Interfaces:**
 - Consumes: the run table `segments` of a board run, and `plan["board"]["segments"]`.
@@ -213,13 +213,13 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
 - Produces: `ResultStore.segment_scores(run_ids: Sequence[str], definition: str) -> pd.DataFrame`, with the columns above and no row for a run without a report. An empty frame when the table does not exist yet. It writes nothing.
 - Produces: `persist` and `import_run` save the report of a run in the same transaction as the run, when its plan has `board.segments` and its result has the table `segments`. A run of the old shape writes nothing there, whatever its `segments` table holds.
 
-- [ ] **Step 1: Write the failing tests** in `tests/store/test_segments.py`, with the fixtures of `tests/store/test_store.py`:
+- [ ] **Step 1: Write the failing tests** in `tests/store/test_segment_scores.py`, with the fixtures of `tests/store/test_store.py`:
   - a store with no report: `segment_scores(["a"], "d")` is empty and creates no table (`ml db schema` shows none);
   - `save_segment_scores` then `segment_scores`: the rows of the definition come back, `segment` is None for the reference group and the name for a segment, `value` None stays None; a second save of the same run and definition replaces the rows; another definition of the same run is kept beside it;
   - a board run saved through `persist` has its rows; the same run brought in through `import_run` into an empty store has them too;
   - a run of the old shape with `evaluation.segments` saves none, also when one of its dimensions is named `segment`;
   - a store written by this code still opens with `results._database.connection` as before: the store version is unchanged.
-- [ ] **Step 2: Run** `tests/store/test_segments.py -q`. Expected: fail, `ResultStore` has no `segment_scores`.
+- [ ] **Step 2: Run** `tests/store/test_segment_scores.py -q`. Expected: fail, `ResultStore` has no `segment_scores`.
 - [ ] **Step 3: Implement** `results/_segments.py` with `save(db, run_id, table)` and `read(db, run_ids, definition)`, and call `save` from `persist` and `import_run`. A fold run saves its summarized table (the mean).
 - [ ] **Step 4: Run** `tests/store tests/project/test_leaderboard_blocks.py tests/cloud -q`. Expected: all pass.
 - [ ] **Step 5: Commit** with the message `Save the scores by segment of a run beside it`.
@@ -270,7 +270,7 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
 **Files:**
 - Modify: `src/machine_learning_lib/evaluation/entry.py` (`saved_predictions`)
 - Create: `src/machine_learning_lib/api/segments.py` (`ensure_reports`)
-- Test: `tests/evaluation/test_entry.py`, `tests/api/test_segments.py` (new)
+- Test: `tests/evaluation/test_entry.py`, `tests/api/test_segment_reports.py` (new)
 
 **Interfaces:**
 - Consumes: `score_entry`, `board_rows`, `segment_columns`, `segment_definition`, `ResultStore.segment_scores`, `save_segment_scores`, `get_plan`, `get_run(...).table("predictions")`.
@@ -284,7 +284,7 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
   - A run with one fit and a metric that selects a threshold: the threshold is the one of its `operating_points` table.
   - A warning or an error of `score_entry` for one run is the reason of that run. The others are still scored.
 
-- [ ] **Step 1: Write the failing tests.** In `tests/evaluation/test_entry.py`: `saved_predictions` on a regression table (only `value`), a binary one (`probability`), and a class matrix with whole-number classes and with true/false classes; each scores through `score_entry` to the numbers that the same `Predictions` built by hand gives. In `tests/api/test_segments.py`, with the fixtures `shop` and `blocks` of `tests/project/test_leaderboard_blocks.py` (import them, or move them to a `conftest.py` of `tests/` if two files need them):
+- [ ] **Step 1: Write the failing tests.** In `tests/evaluation/test_entry.py`: `saved_predictions` on a regression table (only `value`), a binary one (`probability`), and a class matrix with whole-number classes and with true/false classes; each scores through `score_entry` to the numbers that the same `Predictions` built by hand gives. In `tests/api/test_segment_reports.py`, with the fixtures `shop` and `blocks` of `tests/project/test_leaderboard_blocks.py` (import them, or move them to a `conftest.py` of `tests/` if two files need them):
   - `low` and `even` are run on `BOARD`; the file gets `full: stock >= 5`; `ensure_reports` returns `{}` and the store has, for the new definition, `full` with rmse `sqrt(6/5)` for `low` and `sqrt(8/5)` for `even`, and `empty_shelf` as before; the metrics and the tables of the two runs are byte for byte what they were;
   - a second call scores nothing: patch `score_entry` to raise and call again;
   - a run whose predictions table is gone, a board with a metric of the project (use the example project of `tests/`, or a hand-built plan), and a fold run: each gives its reason, and a healthy run beside it is scored.
@@ -298,7 +298,7 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
 **Files:**
 - Modify: `src/machine_learning_lib/api/segments.py` (`segments`), `src/machine_learning_lib/api/__init__.py`, `src/machine_learning_lib/__init__.py`
 - Modify: `src/machine_learning_lib/cli/experiments.py` (`COMMANDS`, `arguments`)
-- Test: `tests/api/test_segments.py`, `tests/contracts/test_package_layout.py`
+- Test: `tests/api/test_segment_reports.py`, `tests/contracts/test_package_layout.py`
 
 **Interfaces:**
 - Consumes: `leaderboard(...)` of Task 4 for the ranked entries, `ensure_reports`, `ResultStore.segment_scores`.
@@ -336,8 +336,8 @@ def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
   An entry is named by its run ID, or by its config name, which means the best ranked entry of that config.
 - Produces these refusals, each a `ValueError` that the command prints: a leaderboard of the old shape (`"Segments are set in a leaderboard file with a metrics block"`); a file without `segments`; a `metric` that the leaderboard does not list, with the list; an `entry` that is not ranked, with the names that are; `metric` together with `entry`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/api/test_segments.py`, on the two runs of Task 5 after the file got `full`: the two answers above, with `pytest.approx` for the values; `metric="bias"` gives `direction` None and no mark; `entry=["even", "low"]` keeps that order; an entry by run ID; the five refusals; the command line (`cli.main(["segments", "--project", ..., "--entry", "low"])` with `capsys`, as `tests/project/test_folder_leaderboard.py` does) prints the same answer as JSON, with no NaN. After the call, `ml.leaderboard` shows `segments: scored` for both entries.
-- [ ] **Step 2: Run** `tests/api/test_segments.py tests/contracts -q`. Expected: fail, `ml` has no `segments`.
+- [ ] **Step 1: Write the failing tests** in `tests/api/test_segment_reports.py`, on the two runs of Task 5 after the file got `full`: the two answers above, with `pytest.approx` for the values; `metric="bias"` gives `direction` None and no mark; `entry=["even", "low"]` keeps that order; an entry by run ID; the five refusals; the command line (`cli.main(["segments", "--project", ..., "--entry", "low"])` with `capsys`, as `tests/project/test_folder_leaderboard.py` does) prints the same answer as JSON, with no NaN. After the call, `ml.leaderboard` shows `segments: scored` for both entries.
+- [ ] **Step 2: Run** `tests/api/test_segment_reports.py tests/contracts -q`. Expected: fail, `ml` has no `segments`.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `tests/api tests/contracts tests/project -q`. Expected: all pass.
 - [ ] **Step 5: Commit** with the message `Show a leaderboard by segment, and one entry opened`.
