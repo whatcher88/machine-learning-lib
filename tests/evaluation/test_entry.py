@@ -173,3 +173,22 @@ def test_the_order_of_the_classes_of_an_entry_changes_no_score(tmp_path):
     # In sorted order t1 is a hit and t2 is not.
     assert scores([0, 1, 2])["accuracy"] == pytest.approx(2 / 3)
     assert scores([2, 1, 0]) == scores([1, 2, 0]) == scores([0, 1, 2])
+
+
+def test_a_repeated_key_is_refused_before_the_keys_are_matched(board):
+    rows = board_rows(board, "test", columns=())
+    twice = pd.concat([FORECAST, FORECAST.loc[["t1"]]])
+    # The entry also lacks t4, and the repeated key is what it says.
+    for entry in (twice, twice.drop("t4")):
+        with pytest.raises(ValueError, match="Expected unique row keys"):
+            score_entry(board, rows, entry)
+    with pytest.raises(ValueError, match="Expected unique row keys"):
+        score_entry(board, pd.concat([rows, rows.loc[["t1"]]]), FORECAST)
+    # Both counts stay right when some keys match and others do not.
+    other = FORECAST.rename(index={"t4": "t9"}).drop("t3")
+    message = (
+        "The entry has 3 rows and the leaderboard has 4: 2 rows of the leaderboard have no "
+        "prediction and 1 predictions are not on it"
+    )
+    with pytest.raises(ValueError, match=message):
+        score_entry(board, rows, other)

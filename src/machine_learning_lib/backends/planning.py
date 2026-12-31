@@ -57,7 +57,7 @@ def on_board(dataset, request):
         if not same_key:
             reason += f". Its key is {names} and the key of the leaderboard is {list(board.key)}"
         raise ValueError(reason)
-    if counted_rows(board.where, rows).empty:
+    if not counted_rows(board.where, rows).any():
         raise ValueError(
             f"The leaderboard {board.name} counts none of its {split} rows: "
             f"metrics.where = {board.where!r}. Change the condition or the rows"

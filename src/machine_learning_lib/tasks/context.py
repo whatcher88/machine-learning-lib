@@ -143,7 +143,8 @@ class LocalTaskContext:
         if self.request.board is None:
             return None
         scored = self._dataset.scoring_data(self.options.score_on)
-        same = len(batch.keys) == len(scored.keys) and batch.keys.isin(scored.keys).all()
+        same = len(batch.keys) == len(scored.keys)
+        same = same and (scored.keys.get_indexer(batch.keys) >= 0).all()
         return scored if same else None
 
     def _score_on_board(self, schema, batch, predictions):

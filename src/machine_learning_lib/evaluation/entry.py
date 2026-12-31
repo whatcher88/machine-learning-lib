@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
 from ..data.dataset import _typed_target
@@ -127,11 +128,11 @@ def where_columns(where: str | None, frame: pd.DataFrame | None) -> list[str]:
     return sorted(_condition(where, frame).columns)
 
 
-def counted_rows(where: str | None, rows: pd.DataFrame) -> pd.DataFrame:
-    """The rows that count for the metrics. One for which the condition is unknown does not."""
+def counted_rows(where: str | None, rows: pd.DataFrame) -> np.ndarray:
+    """Mark the rows that count for the metrics. One with an unknown condition does not."""
     if where is None:
-        return rows
-    return rows[_condition(where, rows).evaluate(rows).fillna(False).to_numpy(bool)]
+        return np.ones(len(rows), dtype=bool)
+    return _condition(where, rows).evaluate(rows).fillna(False).to_numpy(bool)
 
 
 def score_entry(
@@ -147,26 +148,33 @@ def score_entry(
     if not isinstance(predictions, Predictions):
         predictions = Predictions(fields=predictions)
     keys = predictions.keys
-    absent = int((~rows.index.isin(keys)).sum())
-    extra = int((~keys.isin(rows.index)).sum())
+    # Predictions has checked that no key is repeated. One lookup serves the check and the order.
+    found = keys.get_indexer(rows.index)
+    absent = int((found < 0).sum())
+    extra = len(keys) - len(np.unique(found[found >= 0]))
     if absent or extra:
         raise ValueError(
             f"The entry has {len(keys)} rows and the leaderboard has {len(rows)}: "
             f"{absent} rows of the leaderboard have no prediction and "
             f"{extra} predictions are not on it"
         )
-    counted = counted_rows(board.where, rows)
+    mask = counted_rows(board.where, rows)
+    counted, found = rows[mask], found[mask]
     counts = {"rows": len(rows), "counted_rows": len(counted)}
     if counted.empty:
         return Report({}, counts=counts, undefined=dict.fromkeys(board.metrics, "no rows"))
+
+    def in_order(frame):
+        return frame.iloc[found].set_axis(counted.index)
+
     probabilities = predictions.probabilities
     if probabilities is not None:
         # The first of two classes with the same chance wins, so their order cannot be the config's.
         classes = sorted(probabilities, key=lambda label: (isinstance(label, str), label))
-        probabilities = probabilities.loc[counted.index, classes]
+        probabilities = in_order(probabilities[classes])
     report = evaluate(
         Batch(X=counted[[]], y=counted[board.label]),
-        Predictions(predictions.fields.loc[counted.index], probabilities),
+        Predictions(in_order(predictions.fields), probabilities),
         tuple(ComponentSpec(name) for name in board.metrics),
         registry=registry,
         positive_class=positive_class,
