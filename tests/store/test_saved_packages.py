@@ -40,7 +40,7 @@ def test_an_edited_package_adds_a_version_and_keeps_the_old_one(store):
     store.save_package("c", b'{"v":1}', keyed(shared, old))
     assert store.save_package("c", b'{"v":2}', keyed(shared, new))[:1] == (2,)
     assert store.read_package("c") == (2, b'{"v":2}', keyed(shared, new))
-    kept = "SELECT count(*) FROM artifacts WHERE run_id = 'package/c/1'"
+    kept = "SELECT count(*) FROM artifacts WHERE starts_with(run_id, 'package/c/1')"
     assert count(store, kept) == 3
     # Going back to the first content is a new version too, so the newest is always the last saved.
     assert store.save_package("c", b'{"v":1}', keyed(shared, old))[:1] == (3,)
@@ -75,6 +75,15 @@ def test_the_same_archive_is_stored_once_in_either_order(
     assert store.trusted_digest("train-1") == digest
     chunks = "SELECT count(*) FROM artifact_chunks WHERE sha256 = ? AND chunk_no = 0"
     assert count(store, chunks, digest) == 1
+
+
+def test_an_older_library_finds_the_bytes_that_a_package_stored(store, sample_archive):
+    """Before packages, the store looked for stored bytes only in rows whose key is model."""
+    digest = sha256(sample_archive).hexdigest()
+    store.save_package("c", b"{}", {digest: sample_archive})
+    older_lookup = "SELECT count(*) FROM artifacts WHERE sha256 = ? AND output_key = 'model'"
+    assert count(store, older_lookup, digest) == 1
+    assert not store.is_trusted(digest)
 
 
 def test_a_package_does_not_change_the_version_of_the_store(store):

@@ -1,7 +1,9 @@
 """Saved packages, kept in the artifact tables that the store already has.
 
-A package has no run. Its rows use the run ID package/NAME/VERSION, which no run has,
-so a reader that goes through a run never sees them, and the store keeps its version.
+A package has no run. Its rows use run IDs that start with package/NAME/VERSION, which
+no run has, so a reader that goes through a run never sees them, and the store keeps
+its version. The row of a model has the key model, as the model of a run has, so that
+a library from before packages also finds bytes that are already stored.
 """
 
 from collections.abc import Mapping
@@ -12,8 +14,9 @@ from . import _artifacts
 _ORIGIN = "package"
 
 
-def _run_id(name: str, version: int | str = "") -> str:
-    return f"package/{name}/{version}"
+def _run_id(name: str, version: int | str = "", model: str | None = None) -> str:
+    """The document of a version, or with model one of its archives."""
+    return f"package/{name}/{version}" + ("" if model is None else f"/{model}")
 
 
 def newest(db, name: str) -> tuple[int, str, int, int] | None:
@@ -43,13 +46,16 @@ def save(
     if latest and latest[1] == digest:
         return latest[0], digest, False
     version = latest[0] + 1 if latest else 1
-    outputs = [("package", "json", digest, document)]
-    outputs += [(f"model/{key}", "tar.gz", key, data) for key, data in archives.items()]
-    for key, kind, fingerprint, data in outputs:
+    outputs = [(_run_id(name, version), "package", "json", digest, document)]
+    outputs += [
+        (_run_id(name, version, key), "model", "tar.gz", key, data)
+        for key, data in archives.items()
+    ]
+    for run_id, key, kind, fingerprint, data in outputs:
         count = _artifacts.write_archive(db, data, fingerprint, chunk_size)
         db.execute(
             "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [_run_id(name, version), key, kind, fingerprint, len(data), count, _ORIGIN],
+            [run_id, key, kind, fingerprint, len(data), count, _ORIGIN],
         )
     return version, digest, True
 
@@ -63,8 +69,8 @@ def read(db, name: str) -> tuple[int, bytes, dict[str, bytes]]:
     rows = db.execute(
         """
         SELECT sha256, size_bytes, chunk_count FROM artifacts
-        WHERE run_id = ? AND output_key != 'package'
+        WHERE output_key = 'model' AND starts_with(run_id, ?)
     """,
-        [_run_id(name, version)],
+        [_run_id(name, version, "")],
     ).fetchall()
     return version, document, {row[0]: b"".join(_artifacts._chunks(db, *row)) for row in rows}

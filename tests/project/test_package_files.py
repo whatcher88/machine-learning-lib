@@ -3,7 +3,11 @@
 import pytest
 
 from machine_learning_lib.config import ConfigError
-from machine_learning_lib.config.packages import package_names, read_package_file
+from machine_learning_lib.config.packages import (
+    is_package_name,
+    package_names,
+    read_package_file,
+)
 
 
 def write(project, name, text):
@@ -76,3 +80,13 @@ def test_a_missing_package_file_lists_the_ones_that_exist(project):
 
 def test_a_project_without_packages_has_none(project):
     assert package_names(project) == []
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("c", True), ("c-no-cutoffs", True), ("b.v2", True), ("2026_c", True),
+    ("./c", False), ("../c", False), ("folder/c", False), ("c.tar.gz", False),
+    ("c.yaml", False), ("c.json", False), ("duckdb://results/c/model", False),
+    ("s3://bucket/c", False), ("a b", False), ("", False), (None, False),
+])
+def test_only_one_plain_word_is_the_name_of_a_package(name, expected):
+    assert is_package_name(name) is expected

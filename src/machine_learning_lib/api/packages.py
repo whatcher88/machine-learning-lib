@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..artifacts import verify_archive
+from ..config import ConfigError
 from ..config.packages import read_package_file
 from ..runtime import load_verified
 from ..runtime.package import Package, read_join
@@ -48,12 +49,21 @@ def package(
     """
     handle = _project(project)
     file = read_package_file(handle, name)
-    formula, parameters = read_join(tuple(file.models), file.join)
+    try:
+        formula, parameters = read_join(tuple(file.models), file.join)
+    except ValueError as exc:
+        raise ConfigError(f"{file.path}: {exc}") from exc
     join = {"formula": formula.source, "parameters": parameters}
     archives, models = {}, []
     for model, reference in file.models.items():
-        location, owner = model_location(reference, handle)
-        archive = resolve_archive(location, owner, read_object=read_object)
+        try:
+            location, owner = model_location(reference, handle)
+            archive = resolve_archive(location, owner, read_object=read_object)
+        except (KeyError, OSError, ValueError) as exc:
+            raise ConfigError(
+                f"{file.path}: the model {model!r} is not a saved model that this project "
+                f"can open. Its reference is {reference!r}: {exc}"
+            ) from exc
         is_run = isinstance(location, str) and location.startswith("duckdb:")
         archives[model] = archive
         models.append(
@@ -65,7 +75,10 @@ def package(
                 "run": urlsplit(location).path.split("/")[1] if is_run else None,
             }
         )
-    _open(archives, join, isolated=isolated, cache_dir=cache_dir).close()
+    try:
+        _open(archives, join, isolated=isolated, cache_dir=cache_dir).close()
+    except ValueError as exc:
+        raise ConfigError(f"{file.path}: {exc}") from exc
     # The models are a list because their order is the order of the columns.
     document = json.dumps(
         {"schema_version": 1, "name": name, "models": models, "join": join},

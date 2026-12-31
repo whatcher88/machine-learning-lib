@@ -20,7 +20,7 @@
 - The results database keeps its schema version. Add no table, no column and no migration, so a store written here still opens with the library on `main`.
 - A model copied into a package is not thereby trusted as a model of that project: `ResultStore.is_trusted` must stay false for it.
 - Touch nothing that the leaderboard design owns: `ranking/`, `evaluation/`, `tasks/`, the leaderboard file and the views. Do not edit `config/_schema.py`.
-- Never write under `/Users/whatcher/github/pcfactory`. Tests use the example project of this repo.
+- Never write in the folders of the retail project. Tests use the example project of this repo.
 - Keep private project names out of code, tests and docs. Say "the retail project".
 - Use the shared words: metric, gate, entry, and the dataset of the leaderboard.
 - Run tests with `python -W error -m pytest`. Give every new test file a name that no other test file has.
