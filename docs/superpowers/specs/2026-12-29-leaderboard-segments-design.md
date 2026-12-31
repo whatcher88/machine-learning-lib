@@ -98,12 +98,13 @@ notes: |
   they are: `source` with `uri`, `test` and `validation`, and the key and the label when the
   rows are not a prepared snapshot. It has no `features` and no `context`. Left out, `test` and
   `validation` are the partitions that the snapshot itself assigns.
-- **The inputs of a model are not in this file.** William asked on 31 December why they were
-  there, and they were taken out: a leaderboard says how a forecast is measured, and which
-  inputs a model needs is about how the forecast is made. A config is linked to the leaderboard of its folder and, through it,
-  to the dataset, so a package can forecast on those rows. A model that needs inputs that
-  the dataset does not have names its own table in its own config, as a model config does
-  today with `dataset.source`. The leaderboard only checks the row keys of the forecast.
+- **Only this block names data.** The scoring reads the row key, the answer and the columns
+  of the conditions. The other columns of the table are inputs of models. A package, or a
+  model of another folder, forecasts on this table with `ml evaluate`, so the table holds the
+  inputs it needs. There is no second table: not in this file, not in a package and not in
+  a flag of a command. An entry made with `ml run` keeps the dataset of its own config, as
+  today. The leaderboard reads the answer and the conditions from its own table and checks
+  that the entry has exactly its row keys.
 - **A run that goes to SageMaker takes its leaderboard with it.** The plan is written to the
   job's folder as `plan.json` today, with the name, the version and the frozen rules of the
   leaderboard. In the new shape it also carries the metrics and the address of the dataset.
@@ -251,6 +252,6 @@ page parts, in the style of the existing tables.
 ## Asked of PC Factory, not part of this work
 
 One table for each leaderboard: the row key, the answer, the columns of the conditions, and the
-rows of the test and of the validation. It can also hold inputs of the models. A model with
-inputs of its own keeps them in its own dataset, on the same rows. The dates of the test and of
-the validation, the dates that stay reserved, the steps and the reruns are in the plan page.
+rows of the test and of the validation, and the inputs of the models that enter with
+`ml evaluate`. The dates of the test and of the validation, the dates that stay reserved, the
+steps and the reruns are in the plan page.
