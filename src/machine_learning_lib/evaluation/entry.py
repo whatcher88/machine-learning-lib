@@ -20,7 +20,7 @@ from ..types import Batch, BoardSpec, ComponentSpec, Predictions, Report
 from ._operating_point import SELECT
 from .definitions import bind, definitions_for
 from .scoring import _score, evaluate
-from .segments import _schema, segment_table, validate_segments
+from .segments import _schema, _slice, segment_table, validate_segments
 
 
 @contextmanager
@@ -202,11 +202,12 @@ def _sums(batch: Batch, predictions: Predictions) -> dict[str, float | None]:
 
 
 def _segments(
-    board, rows, predictions, reference, report, registry, positive_class, threshold
+    board, rows, predictions, mask, report, registry, positive_class, threshold
 ) -> pd.DataFrame:
     """Score every segment on all the rows that meet its condition, also those where leaves out.
 
-    reference has the rows that count with their predictions, and report has their metrics.
+    The predictions are in the order of rows. mask marks the rows that count, and report has
+    their metrics.
     """
     metrics = tuple(bind(ComponentSpec(name), registry) for name in board.metrics)
     definitions = definitions_for(metrics)
@@ -214,13 +215,17 @@ def _segments(
     def score(batch, selected):
         return _score(batch, selected, metrics, positive_class, threshold)
 
+    # The key is in the index too, where pandas can give it a wider type than its column has.
+    context = rows.drop(columns=[name for name in rows.index.names if name in rows])
+    batch = Batch(X=rows[[]], y=rows[board.label], context=context)
+    reference = _slice(batch, predictions, np.flatnonzero(mask))
     if any("policy" in definition for definition in definitions.values()):
         if "operating_points" not in report.tables:
             # No row counts, so none selects a threshold. One that the caller gave still holds.
             report = Report({}, score(*reference).tables, undefined=report.undefined)
         threshold = report.tables["operating_points"].at[0, "threshold"]
     table = segment_table(
-        Batch(X=rows[[]], y=rows[board.label], context=rows),
+        batch,
         predictions,
         _dimension(board),
         definitions,
@@ -260,14 +265,12 @@ def score_entry(
     mask = counted_rows(board.where, rows)
     counted = rows[mask]
     counts = {"rows": len(rows), "counted_rows": len(counted)}
-    batch = Batch(X=counted[[]], y=counted[board.label])
-    entry = _in_order(predictions, found[mask], counted.index)
     if counted.empty:
         report = Report({}, undefined=dict.fromkeys(board.metrics, "no rows"))
     else:
         report = evaluate(
-            batch,
-            entry,
+            Batch(X=counted[[]], y=counted[board.label]),
+            _in_order(predictions, found[mask], counted.index),
             tuple(ComponentSpec(name) for name in board.metrics),
             registry=registry,
             positive_class=positive_class,
@@ -280,7 +283,7 @@ def score_entry(
                 board,
                 rows,
                 _in_order(predictions, found, rows.index),
-                (batch, entry),
+                mask,
                 report,
                 registry or Registry(),
                 positive_class,
@@ -288,5 +291,7 @@ def score_entry(
             )
         except Exception as exc:
             # The segments decide no ranking, so a problem in them does not cost the metrics.
-            warnings.warn(f"The segments of {board.name} were not scored: {exc}", stacklevel=2)
+            # The shared code names a condition by its path in a config, not in this file.
+            reason = str(exc).replace("evaluation.segments.segment.", "segments.", 1)
+            warnings.warn(f"The segments of {board.name} were not scored: {reason}", stacklevel=2)
     return Report(report.scalars, tables, counts, report.undefined)

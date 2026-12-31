@@ -443,6 +443,16 @@ def test_a_board_without_segments_keeps_its_plan(blocks):
     request = open_project(blocks).restore_request(plan)
     assert _request(request, plan)[1] == "90c70d4a8392ae88f711e92ea1c94d4aff6e07f681e4f0fd4c294e10fce79951"
 
+def test_a_run_scores_a_segment_that_reads_a_narrow_key(blocks):
+    ROWS.assign(row_id=pd.Series(range(1, 12), dtype="int32")).to_parquet(blocks / "rows.parquet", index=False)
+    # The test rows are 6 to 11. low forecasts 8 and 9 for the units 10 and 2 of the rows 9 and 10.
+    segments = {"empty_shelf": "stock <= 0", "late": "row_id in (9, 10)"}
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": segments})
+    _, result, _ = scored(blocks, "low")
+    table = result.tables["segments"].query("metric == 'rmse'").set_index("label")
+    assert table["rows"].to_dict() == {"all": 5, "empty_shelf": 1, "late": 2}
+    assert table.loc["late", "value"] == pytest.approx(26.5**0.5)
+
 def test_the_segments_of_a_plan_come_back_in_the_request(blocks):
     project = open_project(blocks)
     resolution = project.plan("low")

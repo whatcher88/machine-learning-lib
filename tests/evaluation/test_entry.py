@@ -316,7 +316,7 @@ def test_the_segments_are_scored_on_all_the_rows_of_the_partition(board):
 def test_a_problem_in_the_segments_does_not_lose_the_metrics(board):
     board = replace(board, segments=SEGMENTS)
     rows = board_rows(board, "test", columns=())  # no price column
-    with pytest.warns(UserWarning, match="The segments of units were not scored"):
+    with pytest.warns(UserWarning, match="The segments of units were not scored: segments.dear: "):
         report = score_entry(board, rows, FORECAST)
     assert report.scalars["rmse"] == pytest.approx(1.0) and "segments" not in report.tables
 
@@ -416,3 +416,41 @@ def test_the_folds_keep_the_actual_and_average_the_predicted(board):
     without = [frame.drop(columns=["actual", "predicted"]) for frame in frames]
     expected = summarize_segments(frames).drop(columns=["actual", "predicted"])
     pd.testing.assert_frame_equal(summarize_segments(without), expected)
+
+
+@pytest.mark.parametrize("kind", ["int8", "int32", "int64"])
+@pytest.mark.parametrize("key", [("id",), ("id", "day")])
+def test_the_segments_are_scored_with_a_key_of_narrow_whole_numbers(board, tmp_path, kind, key):
+    # pandas widens a single narrow key when it becomes the index, and not the column.
+    rows = pd.DataFrame(
+        {"id": [3, 1, 2], "day": [1, 1, 2], "units": [6, 4, 0], "stock": [5, 0, 0]}
+    ).astype({"id": kind})
+    rows.to_parquet(tmp_path / "narrow.parquet", index=False)
+    board = replace(
+        board, uri=str(tmp_path / "narrow.parquet"), key=key, test="units >= 0", validation=None,
+        segments=(("empty_shelf", "stock <= 0"), ("late", "id > 1"), ("same", "id == day")),
+    )
+    table = board_rows(board, "test")
+    assert table["id"].dtype == kind
+    entry = pd.DataFrame({"value": [4.0, 1.0, 6.0]}, index=table.index)
+    found = score_entry(board, table, entry).tables["segments"].query("metric == 'rmse'")
+    assert found.set_index("label")["rows"].to_dict() == {
+        "all": 1, "empty_shelf": 2, "late": 2, "same": 2
+    }
+    assert found.set_index("label").loc["late", "value"] == pytest.approx(0.5**0.5)
+
+
+def test_classes_without_an_order_do_not_hide_that_no_row_counts(sold):
+    # A number and a tuple cannot be compared, so these classes cannot be sorted.
+    matrix = pd.DataFrame(0.5, index=CHANCE.index, columns=pd.Index([1, (2, 3)], dtype=object))
+    entry = Predictions(CHANCE, matrix)
+    board = replace(sold, where="sold > 1", auxiliary=("accuracy",))
+    rows = board_rows(board, "test", columns=())
+    report = score_entry(board, rows, entry)
+    assert report.scalars == {} and report.tables == {}
+    assert report.undefined == dict.fromkeys(("brier_score", "accuracy"), "no rows")
+    assert report.counts == {"rows": 4, "counted_rows": 0}
+    # With segments, the classes cost only the segments.
+    with pytest.warns(UserWarning, match="The segments of sold were not scored"):
+        report = score_entry(replace(board, segments=(("s", "sold == 1"),)), rows, entry)
+    assert set(report.undefined.values()) == {"no rows"} and report.tables == {}
