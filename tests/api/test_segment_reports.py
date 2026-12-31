@@ -15,7 +15,6 @@ from machine_learning_lib.api.segments import ensure_reports
 from machine_learning_lib.config import open_project
 from machine_learning_lib.data import parquet
 from machine_learning_lib.evaluation import entry, segment_definition
-from machine_learning_lib.registry import RegistryError
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.types import BoardSpec, TaskResult
 
@@ -575,16 +574,89 @@ def test_an_entry_that_cannot_be_scored_is_listed_and_the_others_are_shown(full)
     assert ml.segments(project=root, entry=["even"])["not_scored"] == []
 
 
-def test_a_metric_of_the_project_takes_its_direction_from_the_ranking(full, monkeypatch):
-    root, *_ = full
-    ml.segments(project=root)
+SQUARED = """
+from machine_learning_lib import register
 
-    def unknown(*args):
-        raise RegistryError("a metric of the project")
+@register.metric("squared_miss", input="value", direction="min")
+def squared_miss(actual, predicted):
+    return float(((predicted - actual) ** 2).sum())
+"""
 
-    monkeypatch.setattr(module, "metric_definitions", unknown)
-    assert ml.segments(project=root)["direction"] == "min"  # The primary metric.
+
+def add_metric_of_the_project(root):
+    """Give the shop a package with one metric."""
+    folder = root / "src/shop_scores_ml/metrics"
+    folder.mkdir(parents=True)
+    (folder.parent / "__init__.py").write_text("")
+    (folder / "__init__.py").write_text(SQUARED)
+    (root / "pyproject.toml").write_text(
+        '[build-system]\nrequires=["hatchling>=1.27"]\nbuild-backend="hatchling.build"\n'
+        '[project]\nname="shop_scores_ml"\nversion="1.0.0"\n'
+        'dependencies=["machine-learning-lib"]\n'
+    )
+    with (root / "mlproject.yaml").open("a") as stream:
+        stream.write("components: {package: shop_scores_ml}\n")
+
+
+def test_an_auxiliary_metric_of_the_project_is_marked(blocks):
+    add_metric_of_the_project(blocks)
+    auxiliary = ["bias", "wape", "squared_miss"]
+    add_full(blocks, metrics={**BOARD["metrics"], "auxiliary": auxiliary})
+    ran(blocks, "low", "even")
+    answer = ml.segments(project=blocks, metric="squared_miss")
+    assert answer["direction"] == "min" and answer["not_scored"] == []
+    assert [row["all"]["value"] for row in answer["entries"]] == [near(6.0), near(8.0)]
+    assert marks(answer) == {
+        ("low", "all"): "best",
+        ("even", "all"): None,
+        ("low", "full"): "best",
+        ("even", "full"): None,
+        ("low", "empty_shelf"): None,
+        ("even", "empty_shelf"): "best",
+    }
+
+
+def test_the_direction_is_the_one_of_a_ranked_run_that_has_the_metric(full):
+    root, low, even = full
+    store = opened(root)[1]
+    set_plan(store, low, {"metric_definitions": {"wape": None}})
+    assert ml.segments(project=root, metric="wape")["direction"] == "min"
+    set_plan(store, even, {"metric_definitions": {"wape": None}})
     assert ml.segments(project=root, metric="wape")["direction"] is None
+
+
+def test_a_metric_added_after_the_runs_was_not_measured(full):
+    root, low, even = full
+    add_full(root, metrics={**BOARD["metrics"], "auxiliary": ["bias", "wape", "mae"]})
+    reason = "the run did not measure mae"
+    answer = ml.segments(project=root, metric="mae")
+    assert answer["entries"] == [] and answer["direction"] is None
+    assert answer["not_scored"] == [
+        {"run_id": low, "name": "low", "reason": reason},
+        {"run_id": even, "name": "even", "reason": reason},
+    ]
+    answer = ml.segments(project=root, entry=["low", "even"])
+    assert answer["metrics"] == ["rmse", "bias", "wape", "mae"] and answer["not_scored"] == []
+    for row in answer["entries"]:
+        for part in (row["all"], *row["segments"].values()):
+            assert set(part["metrics"]) == {"rmse", "bias", "wape"}
+
+
+def test_a_segment_without_rows_has_no_value_and_no_mark(blocks):
+    add_full(blocks, segments={**FULL, "none": "stock > 100"})
+    ran(blocks, "low", "even")
+    for row in ml.segments(project=blocks)["entries"]:
+        assert row["segments"]["none"] == cell(None, 0)
+    for row in ml.segments(project=blocks, entry=["low", "even"])["entries"]:
+        part = row["segments"]["none"]
+        assert part["rows"] == 0
+        assert part["metrics"] == {"rmse": None, "bias": None, "wape": None}
+
+
+def test_an_entry_named_twice_is_opened_once(full):
+    root, low, even = full
+    answer = ml.segments(project=root, entry=["even", "low", "even", low])
+    assert [row["run_id"] for row in answer["entries"]] == [even, low]
 
 
 def refused(root, **kwargs):
@@ -619,6 +691,8 @@ def test_a_metric_or_an_entry_that_is_not_there_is_refused_with_those_that_are(f
 
 def test_the_command_prints_the_same_answer_as_json(full, capsys):
     root, *_ = full
+    # A segment without rows has undefined values, which must be printed as null.
+    add_full(root, segments={**FULL, "none": "stock > 100"})
     for options, kwargs in (
         ([], {}),
         (["units", "--metric", "wape"], {"name": "units", "metric": "wape"}),
@@ -626,7 +700,7 @@ def test_the_command_prints_the_same_answer_as_json(full, capsys):
     ):
         assert cli.main(["segments", "--project", str(root), *options]) == 0
         printed = capsys.readouterr().out
-        assert "NaN" not in printed
+        assert "NaN" not in printed and "null" in printed
         assert json.loads(printed) == ml.segments(project=root, **kwargs)
     assert cli.main(["segments", "--project", str(root), "--metric", "mae"]) == 2
     assert "It lists: rmse, bias, wape" in capsys.readouterr().err

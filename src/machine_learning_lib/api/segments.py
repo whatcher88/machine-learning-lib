@@ -26,8 +26,9 @@ from ..evaluation import (
     segment_definition,
 )
 from ..evaluation._operating_point import SELECT
-from ..evaluation.definitions import bind, definitions_for, metric_definitions
+from ..evaluation.definitions import bind, definitions_for
 from ..evaluation.entry import segment_reason
+from ..ranking.rules import within_tie
 from ..registry import Registry, RegistryError
 from ..results import ResultStore
 from ..tasks.aggregation import summarize_segments
@@ -212,8 +213,9 @@ def _score_run(run, board: BoardSpec, registry: Registry, read: dict) -> pd.Data
 def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
     """Show the ranked entries of a leaderboard by segment, or open the named ones.
 
-    Without entry, give one metric of every ranked entry: the primary one, or metric.
-    With entry, a list of run IDs or config names, give every metric of those entries.
+    Without entry, give one metric of every ranked entry that measured it: the primary one,
+    or metric. With entry, a list of run IDs or config names, give what each of those
+    entries measured.
     Saved predictions that have no scores in the segments of the file are scored first.
     """
     if metric is not None and entry is not None:
@@ -237,10 +239,13 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
     body = leaderboard(name, project=handle)
     ranked = [row for row in body["entries"] if row["rank"] is not None]
     if entry is None:
+        metric = metric or board.metrics.primary
         wanted = ranked
     else:
         names = [entry] if isinstance(entry, str) else entry
-        wanted = [_ranked_entry(ranked, asked) for asked in names]
+        found = [_ranked_entry(ranked, asked) for asked in names]
+        # An entry that is named twice is opened once, where it was first named.
+        wanted = list({row["run_id"]: row for row in found}.values())
 
     store = result_store(handle)
     run_ids = [row["run_id"] for row in ranked]
@@ -261,16 +266,17 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
         part["metrics"][found.metric] = found.value
 
     head = ("rank", "run_id", "name", "kind")
-    scored = [row for row in wanted if row["run_id"] in reports]
-    not_scored = [
-        {
-            "run_id": row["run_id"],
-            "name": row["name"],
-            "reason": reasons.get(row["run_id"], "not scored yet"),
-        }
-        for row in wanted
-        if row["run_id"] not in reports
-    ]
+    scored, not_scored = [], []
+    for row in wanted:
+        parts = reports.get(row["run_id"])
+        if parts is None:
+            reason = reasons.get(row["run_id"], "not scored yet")
+        elif metric and not any(metric in part["metrics"] for part in parts.values()):
+            reason = f"the run did not measure {metric}"
+        else:
+            scored.append(row)
+            continue
+        not_scored.append({"run_id": row["run_id"], "name": row["name"], "reason": reason})
     top = {"leaderboard": board.name, "version": board.version, "definition": definition}
     top.update(segments=dict(board.segments), not_scored=not_scored)
 
@@ -279,7 +285,8 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
         for row in scored:
             parts = reports[row["run_id"]]
             for part in parts.values():
-                part["metrics"] = {key: part["metrics"].get(key) for key in board.names}
+                measured = part["metrics"]
+                part["metrics"] = {key: measured[key] for key in board.names if key in measured}
             entries.append({
                 **{key: row[key] for key in head},
                 "all": parts[None],
@@ -287,8 +294,7 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
             })
         return {**top, "metrics": list(board.names), "entries": entries}
 
-    metric = metric or board.metrics.primary
-    direction = _direction(metric, body["decisions"])
+    direction = store.metric_directions(run_ids).get(metric)
     entries = []
     for row in scored:
         cells = {
@@ -324,25 +330,15 @@ def _ranked_entry(ranked: list[dict], asked: str) -> dict:
     raise ValueError(f"No ranked entry is named {asked!r}. The ranked entries are: {names}")
 
 
-def _direction(metric: str, decisions) -> str | None:
-    """min or max, or None for a metric that has no better side."""
-    try:
-        found = metric_definitions((ComponentSpec(metric),), Registry())
-    except RegistryError:
-        # A metric of the project. The ranking knows it for the primary and the tie-breaks.
-        return dict(decisions).get(metric)
-    return found[metric]["direction"]
-
-
 def _mark(cells: list[dict], direction: str, tie_within: float | None) -> None:
-    """Mark the best value of a column, and the others that the rule of judge ties with it."""
+    """Mark the best value of a column, and the others that are tied with it."""
     values = [cell["value"] for cell in cells if cell["value"] is not None]
     if not values:
         return
     best = min(values) if direction == "min" else max(values)
-    gap = (tie_within or 0) * abs(best)
     first = next(cell for cell in cells if cell["value"] == best)
     first["best"] = True
     for cell in cells:
         value = cell["value"]
-        cell["tied"] = cell is not first and value is not None and abs(value - best) <= gap
+        near = value is not None and within_tie(value, best, tie_within)
+        cell["tied"] = cell is not first and near

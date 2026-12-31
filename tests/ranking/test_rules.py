@@ -3,6 +3,7 @@
 import pytest
 
 from machine_learning_lib.ranking import LeaderboardSpec, freeze, judge
+from machine_learning_lib.ranking.rules import within_tie
 
 RULES = {
     "checks": {"total_vs_sales": {"min": -0.1, "max": 0.1}, "worst_store": {"max": 5}},
@@ -90,3 +91,9 @@ def test_rules_can_change_without_a_new_version(config, plan):
 def test_a_check_needs_a_metric_of_the_board(config, plan):
     with pytest.raises(ValueError, match="total_vs_sales"):
         freeze({**config, **RULES}, plan)
+
+
+def test_a_value_is_tied_within_a_share_of_the_best():
+    assert within_tie(1.25, 1.0, 0.25) and within_tie(-0.75, -1.0, 0.25)
+    assert not within_tie(1.26, 1.0, 0.25)
+    assert within_tie(2.0, 2.0, None) and not within_tie(2.1, 2.0, None)

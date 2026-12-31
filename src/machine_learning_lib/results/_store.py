@@ -413,6 +413,27 @@ class ResultStore:
             ).fetchall()
         return {run_id: (kind, estimator) for run_id, kind, estimator in rows}
 
+    def metric_directions(self, run_ids: Sequence[str]) -> dict[str, str | None]:
+        """min or max of each metric that the plans of the runs define, else None.
+
+        The first run of run_ids that has a metric says its direction.
+        """
+        with self._connection() as db:
+            # A plan can hold every scored key, so only the definitions are read.
+            rows = db.execute(
+                """
+                SELECT run_id, json_extract(plan, '$.metric_definitions')::VARCHAR
+                FROM runs WHERE list_contains(?::VARCHAR[], run_id)
+            """,
+                [list(run_ids)],
+            ).fetchall()
+        saved = dict(rows)
+        found = {}
+        for run_id in run_ids:
+            for name, rule in (json.loads(saved.get(run_id) or "null") or {}).items():
+                found.setdefault(name, rule.get("direction"))
+        return found
+
     def trusted_digest(self, run_id: str) -> str:
         return self.get_run(run_id).artifacts["model"].sha256
 

@@ -26,6 +26,11 @@ class Range(BaseModel):
         )
 
 
+def within_tie(value: float, best: float, tie_within: float | None) -> bool:
+    """Say whether a value is tied with the best one. Without tie_within, only an equal one is."""
+    return abs(value - best) <= (tie_within or 0) * abs(best)
+
+
 def judge(
     spec, metric: str, ranked: list[dict], *, barred: list[bool] | None = None
 ) -> list[dict]:
@@ -45,8 +50,7 @@ def judge(
         for row, fails, out in zip(ranked, failed, barred, strict=True)
     ]
     best = next((score for score in scores if score is not None), None)
-    gap = 0 if best is None else (spec.tie_within or 0) * abs(best)
-    close = [score is not None and abs(score - best) <= gap for score in scores]
+    close = [score is not None and within_tie(score, best, spec.tie_within) for score in scores]
     result = []
     for fails, near in zip(failed, close, strict=True):
         row = {"failed_checks": fails} if spec.checks else {}
