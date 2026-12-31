@@ -146,6 +146,8 @@ The worker and the importing database preserve the attempt number and parent eve
 
 For a [leaderboard file with a `metrics` block](experiments.md#a-file-with-a-metrics-block), the rows can come from two places. When the leaderboard's `dataset.source.uri` names the same file as the config's, the job uses the config's rows. Otherwise the leaderboard's must be an S3 address, which the job reads. Any other local file is refused before anything is staged. The role of the job needs to list and read that S3 address, and the image must be built with a version of the library that reads such a file.
 
+A job also scores the [segments](experiments.md#a-file-with-a-metrics-block) of that file, and its run brings its `segments` table back. An image whose library reads a `metrics` block but does not know segments ignores them: the run has its metrics and no `segments` table. [`ml segments`](experiments.md#read-the-scores-by-segment) then scores it from its saved predictions, with built-in metrics only. Rebuild the image when the leaderboard lists a metric of the project. A results database with scores by segment still opens, reads and writes with an older library, because the table is an addition and the database version is the same.
+
 The current request carries the training data and plan. Cloud `evaluate` will also need a verified frozen model. Validation rejects it until that transfer is implemented. Local evaluation remains available.
 
 All object names are relative to the profile’s bucket and prefix. Each attempt uses `projects/PROJECT/runs/RUN_ID/`.

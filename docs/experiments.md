@@ -294,8 +294,9 @@ metrics:
   primary: rmse  # Ranks the entries.
   tie_break: [mae]  # Orders entries with the same primary score.
   auxiliary: [bias, wape]  # Shown. They never rank.
-segments:  # Named parts of the rows.
+segments:  # Named parts of the rows. Every run scores them.
   low_stock: stock <= 2
+  empty_shelf: stock <= 0  # `where` leaves these rows out of the ranking.
 gates:  # The values that pass, the limits included. Give min, max or both.
   - {metric: bias, min: -0.10, max: 0.10}
   - {metric: bias, segment: low_stock, min: -0.25, max: 0.25}
@@ -313,7 +314,67 @@ The file has no `compare`, `vary` or `checks`, and one that mixes them with a `m
 
 **The entries.** Each one is scored on the rows of `dataset`, in the order of their key. So entries compare whatever their training data, inputs or estimator, as long as they have the same `problem`. When the leaderboard uses a metric of the project's own code, they also need the same version of that code. The test rows of a config must be exactly those of the leaderboard, by key. Otherwise the run is refused with both counts. A run with `score_on: validation` gets the same metrics on the validation rows and no place in the ranking, so asking for one with `--leaderboard` or `log_to_leaderboard: true` is refused. Its validation rows must be exactly those of the leaderboard too. In cross-validation and the search tasks, the validation scores of the folds use all their rows, not only those of `where`.
 
-**Gates and segments.** `ml leaderboard` adds `metrics`, with the role of each name, and shows the gates under `rules.gates`. Each ranked entry has `failed_gates`, with the `metric`, `value`, `min` and `max` of each gate that it fails. With `tie_within`, it also has `tied_for_first`, read as above with gates in place of checks. A failed gate only marks an entry. The entry keeps its place, and nothing turns a gate off for one entry. Segments and the gates on a segment are checked for errors but not scored yet: such a gate has the status `not scored yet`.
+**Gates.** `ml leaderboard` adds `metrics`, with the role of each name, and shows the gates under `rules.gates`. Each ranked entry has `failed_gates`, with the `metric`, `value`, `min` and `max` of each gate that it fails. With `tie_within`, it also has `tied_for_first`, read as above with gates in place of checks. A failed gate only marks an entry. The entry keeps its place, and nothing turns a gate off for one entry.
+
+**Segments.** A segment is a name and a condition. It holds all the rows of the scored partition (test or validation) that meet the condition, whatever `metrics.where` says. Segments can overlap. A condition that does not fit the columns is refused before any fit.
+
+Every run of the leaderboard that scores its rows also scores the segments, in the same job. The run saves them as its `segments` table: the group `all` holds the rows that count, and each segment is a group of the dimension `segment`. Each group has `rows`, `actual`, `predicted` and every metric. `actual` and `predicted` are the sums of the answer and of the forecast, or of the probability of a binary model. A run with folds saves the mean of the folds. If the segments cannot be scored, the run warns and keeps its metrics.
+
+Each ranked entry of `ml leaderboard` has a `name` (its config), a `kind` (`saved forecast` for the estimator `finished_forecast`, `model` for any other) and, when the file has segments, `segments`: `scored` or `not scored yet`. A run that another command made can have a `kind` of its own.
+
+A gate with a `segment` is read from the saved scores. An entry that fails it has the gate, with its `segment`, in `failed_gates`. It keeps its place and is left out of the tie. A gate also fails when its value is undefined, as `bias` is on a segment without rows. An entry that is `not scored yet` fails no gate on a segment. Run `ml segments` to score it.
+
+##### Read the scores by segment
+
+`ml segments` answers two questions. The first is how the ranked entries compare in each segment, for one metric: the primary one, or `--metric`.
+
+```sh
+ml segments --project FOLDER --metric rmse --json
+```
+
+This made-up answer is shortened. It has two entries and one segment:
+
+```json
+{"metric": "rmse", "direction": "min", "not_scored": [],
+ "entries": [
+  {"rank": 1, "run_id": "RUN_A", "name": "simple", "kind": "saved forecast",
+   "all": {"value": 1.095, "rows": 5, "best": true, "tied": false},
+   "segments": {"empty_shelf": {"value": 7.0, "rows": 1, "best": false, "tied": false}}},
+  {"rank": 2, "run_id": "RUN_B", "name": "production", "kind": "saved forecast",
+   "all": {"value": 1.265, "rows": 5, "best": false, "tied": false},
+   "segments": {"empty_shelf": {"value": 0.0, "rows": 1, "best": true, "tied": false}}}]}
+```
+
+A column is `all` (the rows that count) or one segment. `best` marks the best value of a column by the direction of the metric. `tied` marks the others within `tie_within` of it, or equal to it without `tie_within`. The marks do not look at gates. A metric without a direction, such as `bias`, marks nothing.
+
+The second question is what one entry measured everywhere:
+
+```sh
+ml segments --project FOLDER --entry simple --json
+```
+
+```json
+{"metrics": ["rmse", "bias", "wape"], "not_scored": [],
+ "entries": [
+  {"rank": 1, "run_id": "RUN_A", "name": "simple", "kind": "saved forecast",
+   "all": {"rows": 5, "actual": 20.0, "predicted": 16.0,
+           "metrics": {"rmse": 1.095, "bias": -0.2, "wape": 0.2}},
+   "segments": {"empty_shelf": {"rows": 1, "actual": 2.0, "predicted": 9.0,
+                                "metrics": {"rmse": 7.0, "bias": 3.5, "wape": 3.5}}}}]}
+```
+
+Name an entry by its run ID, or by its config name, which means the best ranked run of that config. Repeat `--entry` to open more. For a file in the shared `leaderboards` folder, add its name: `ml segments units`.
+
+**When the file changes.** Before it answers, `ml segments` scores every ranked entry that has no scores for the segments that the file has today. It uses the saved predictions, so nothing trains and no run changes. The new scores are saved beside the runs. An entry that cannot be scored is listed in `not_scored` with the reason:
+
+- The leaderboard lists a metric of the project's own code. Such a leaderboard is scored by segment only in a run.
+- The run saved no predictions.
+- The run is of another version of the leaderboard.
+- The rows of the dataset changed since the run. The keys differ, or the metrics on the rows that count no longer match those of the run.
+- The run has folds and a metric that selects a threshold, such as `recall_at_1pct_fpr`.
+- With `--metric`: `the run did not measure <metric>`, for a metric that was added to the file later.
+
+The rows of a version are not meant to change, and a change is not always detected. Saved scores are reused while the segments stay the same. A changed value in a column that only a segment reads is not seen. Neither is a changed answer on a row that `metrics.where` leaves out. Give a changed dataset a new version.
 
 You can edit `segments`, `gates`, `tie_within` and `notes` without a new version. Raise the version when you change `dataset` or `metrics`. A saved run can be scored again with `--task evaluate --source-run-id RUN_ID`, without a segments file, because the leaderboard sets the segments. On SageMaker, see [what a job reads](cloud.md#contracts-between-the-adapters).
 
