@@ -64,6 +64,18 @@ def test_evaluate_needs_every_name_and_one_table():
         formula.evaluate({"chance": ROWS.chance, "units": ROWS.units.iloc[::-1]})
 
 
-def test_a_division_by_zero_is_left_for_the_caller_to_judge():
-    result = parse_formula("units / (chance - chance)").evaluate(ROWS)
-    assert np.isinf(result).all()
+STOCK = pd.DataFrame({"units": [3.0, 0.0, 4.0], "stock": [0.0, 0.0, 2.0]})
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("units / stock", [np.nan, np.nan, 2]),
+    ("where(units / stock < 2, 0, units)", [np.nan, np.nan, 4]),
+    ("min(units / stock, 50)", [np.nan, np.nan, 2]),
+    ("max(units / stock, 1)", [np.nan, np.nan, 2]),
+    ("where(stock == 0, 0, units / stock)", [0, 0, 2]),
+    ("units * (1 / 0)", [np.nan, np.nan, np.nan]),
+])
+def test_a_number_that_cannot_be_worked_out_is_never_hidden(source, expected):
+    """A division by zero is missing in the result, unless where keeps it out of the row."""
+    result = parse_formula(source).evaluate(STOCK)
+    pd.testing.assert_series_equal(result, pd.Series(expected, dtype=float), check_names=False)

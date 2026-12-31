@@ -70,21 +70,27 @@ def _work_out(node: ast.expr, values: Mapping[str, np.ndarray | float]):
     if isinstance(node, ast.Name):
         return values[node.id]
     if isinstance(node, ast.Constant):
-        return float(node.value)
+        return np.float64(node.value)
     if isinstance(node, ast.UnaryOp):
         return -_work_out(node.operand, values)
     if isinstance(node, ast.BinOp):
-        return _ARITHMETIC[type(node.op)](
+        result = _ARITHMETIC[type(node.op)](
             _work_out(node.left, values), _work_out(node.right, values)
         )
-    if isinstance(node, ast.Compare):
-        return _COMPARISONS[type(node.ops[0])](
-            _work_out(node.left, values), _work_out(node.comparators[0], values)
-        )
-    items = [_work_out(item, values) for item in node.args]
+        # A division by zero is a missing number, so that min, max or where cannot hide it.
+        return np.where(np.isfinite(result), result, np.nan)
     if node.func.id == "where":
-        return np.where(*items)
-    return reduce(_FOLDS[node.func.id], items)
+        condition, chosen, otherwise = node.args
+        left = _work_out(condition.left, values)
+        right = _work_out(condition.comparators[0], values)
+        result = np.where(
+            _COMPARISONS[type(condition.ops[0])](left, right),
+            _work_out(chosen, values),
+            _work_out(otherwise, values),
+        )
+        # A comparison with a missing number is unknown, not false.
+        return np.where(np.isnan(left) | np.isnan(right), np.nan, result)
+    return reduce(_FOLDS[node.func.id], [_work_out(item, values) for item in node.args])
 
 
 @dataclass(frozen=True)
@@ -108,10 +114,10 @@ class Formula:
         numbers = {
             name: np.asarray(values[name], dtype=float)
             if isinstance(values[name], pd.Series)
-            else float(values[name])
+            else np.float64(values[name])
             for name in self.names
         }
-        # A division by zero gives a value that is not finite. The caller decides what that means.
+        # numpy would warn about a division by zero. The result says it with a missing number.
         with np.errstate(all="ignore"):
             result = np.asarray(_work_out(self.tree, numbers), dtype=float)
         return pd.Series(np.broadcast_to(result, len(index)).copy(), index=index)

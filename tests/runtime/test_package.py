@@ -285,6 +285,29 @@ def test_a_missing_number_stops_the_run(models, rows):
         divided.predict(rows)
 
 
+def test_a_division_by_zero_inside_a_formula_stops_the_run(rows):
+    package = Package(
+        models={"units": StandIn(constant("value", 3.0)), "stock": StandIn(constant("value", 0.0))},
+        join="where(units / stock < 2, 0, units)",
+    )
+    with pytest.raises(ValueError, match="value"):
+        package.predict(rows)
+
+
+def test_a_model_that_cannot_forecast_is_named(models, rows):
+    package = Package(
+        models={"chance": models["chance"], "units": models["units"]}, join="chance * units"
+    )
+    with pytest.raises(ValueError, match="'units'.*price"):
+        package.predict(rows.drop(columns="price"))
+
+    def refuses(X):
+        raise ValueError("no forecast today")
+
+    with pytest.raises(ValueError, match="'broken'.*no forecast today"):
+        Package(models={"broken": StandIn(refuses)}).predict(rows)
+
+
 def test_keys_must_come_back_in_order(rows):
     package = Package(models={"units": StandIn(lambda X: constant("value", 1.0)(X).iloc[::-1])})
     with pytest.raises(ValueError, match="units"):

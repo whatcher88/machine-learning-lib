@@ -276,7 +276,7 @@ git commit -m "Join opened models into one table of forecasts"
 - Modify: `src/machine_learning_lib/api/__init__.py` (import and `__all__`)
 - Modify: `src/machine_learning_lib/__init__.py` (`__all__` only)
 - Modify: `docs/python.md` (new last section)
-- Test: `tests/api/test_package.py`
+- Test: `tests/api/test_package_references.py`
 
 **Interfaces:**
 - Consumes: `Package` from Task 2. `machine_learning_lib.api.results.load(uri, *, project=None, isolated=False, cache_dir=None, read_object=None)`.
@@ -331,7 +331,7 @@ def test_given_models_stay_open_and_a_failed_package_closes_what_it_opened(local
 
 - [ ] **Step 2: Run the test and see it fail**
 
-Run: `python -W error -m pytest tests/api/test_package.py -q`
+Run: `python -W error -m pytest tests/api/test_package_references.py -q`
 Expected: `AttributeError` for `ml.Package`.
 
 - [ ] **Step 3: Add the references, the exports and the guide section**
@@ -353,6 +353,6 @@ Expected: all pass, with no new warnings.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/machine_learning_lib docs/python.md tests/api/test_package.py
+git add src/machine_learning_lib docs/python.md tests/api/test_package_references.py
 git commit -m "Open the models of a package by reference and export ml.Package"
 ```

@@ -137,7 +137,10 @@ class Package:
             if context is None or not set(fields) <= set(context):
                 raise ValueError(f"The model {name!r} needs the context fields {fields}")
             given = context[fields]
-        predictions = model.predict(model.input_schema.select(part), context=given)
+        try:
+            predictions = model.predict(model.input_schema.select(part), context=given)
+        except ValueError as exc:
+            raise ValueError(f"The model {name!r} could not forecast these rows: {exc}") from exc
         if not predictions.keys.equals(part.index):
             raise ValueError(f"The model {name!r} did not answer with the rows it was given")
         if model.output_schema.problem == "multiclass":

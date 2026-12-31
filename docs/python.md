@@ -210,8 +210,8 @@ A join with named numbers is a mapping. `ml.Package(models=..., join={"formula":
 | A choice, with one comparison | `where(chance < 0.4, 0, units)` |
 | A named number, set under `parameters` | `sells_from` |
 
-- **Each column is the main number of a model.** That is the probability of a binary model, the value of a regression and the likeliest class of a multiclass model, whose classes must be numbers.
-- **A row without a number stops the run.** The package raises `ValueError` when a model or the formula gives a value that is not finite. A missing forecast never counts as zero.
+- **Each column is the main number of a model.** That is the probability of a binary model, the value of a regression and the likeliest class of a multiclass model, whose classes must be numbers. Every column is a float, so class 4 shows as 4.0.
+- **A row without a number stops the run.** The package raises `ValueError` when a model or the formula gives a value that is not finite. A missing forecast never counts as zero. A division by zero counts as missing, so `min`, `max` or a comparison cannot hide it. Keep it out of a row with `where(stock == 0, 0, units / stock)`.
 - **A model given by reference opens in its own process** and is closed with the package. Pass `isolated=False` to open it in the current process, which then needs the model's exact packages. A model given as an object stays open.
 
 A formula is read as text and nothing in it runs as code. Package files, `ml package` and `ml evaluate` come in the next steps.
