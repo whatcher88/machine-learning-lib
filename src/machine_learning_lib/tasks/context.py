@@ -149,6 +149,12 @@ class LocalTaskContext:
     def _score_on_board(self, schema, batch, predictions):
         """Score the rows of the leaderboard, which on_board put in the scoring batch."""
         board = self.request.board
+        # A project's own trainer can choose the class, so the check of the config is not enough.
+        if schema.positive_class not in (None, 1):
+            raise ValueError(
+                f"The leaderboard {board.name} measures the positive class 1. "
+                f"This model answers for {schema.positive_class!r}"
+            )
         check_labels(schema, batch)
         rows = batch.y.to_frame(board.label)
         if batch.context is not None:

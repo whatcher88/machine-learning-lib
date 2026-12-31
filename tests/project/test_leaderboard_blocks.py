@@ -4,6 +4,7 @@ import json
 import os
 import re
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -18,7 +19,7 @@ from machine_learning_lib.config import ConfigError, open_project
 from machine_learning_lib.ranking import Reference
 from machine_learning_lib.results._store import _request
 from machine_learning_lib.tasks import LocalTaskContext
-from machine_learning_lib.types import BoardSpec
+from machine_learning_lib.types import BoardSpec, Predictions, PredictionSchema
 
 SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
 # Two rows to train on, three of validation and six of test. low and even are finished forecasts.
@@ -397,3 +398,28 @@ def test_a_changed_copy_of_the_scoring_batch_is_scored_on_the_leaderboard(blocks
     # Other rows are not those of the leaderboard.
     other = ctx.training_data().validation
     assert ctx.evaluate(other, model.predict(other.X)).counts == {"rows": 3}
+
+def test_a_model_that_answers_for_another_class_is_refused_when_it_is_scored(blocks):
+    # A project's own trainer can fit for another class, which the config does not show.
+    ROWS.assign(sold=[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0]).to_parquet(blocks / "rows.parquet", index=False)
+    dataset = {**BOARD["dataset"], "label": {"definition": "sold", "dtype": "int"}}
+    board = {**BOARD, "dataset": dataset, "metrics": {"primary": "auc_pr"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+    body = config("even", problem="binary", pipeline={"estimator": {"name": "logistic_regression"}})
+    body["dataset"]["label"] = dataset["label"]
+    write(blocks, "even", body)
+    project = open_project(blocks)
+    request = project.plan("even").request
+    data = task_dataset(project, request)
+
+    def evaluate(positive_class):
+        schema = PredictionSchema("binary", ("probability",), (0, 1), positive_class)
+        model = SimpleNamespace(output_schema=schema)
+        ctx = LocalTaskContext(project, request, data, predictor=model)
+        chance = pd.DataFrame({"probability": data.test.y * 1.0})
+        return ctx.evaluate(data.test, Predictions(chance)).scalars
+
+    assert evaluate(1) == evaluate(True) == {"auc_pr": 1.0}
+    message = "The leaderboard units measures the positive class 1. This model answers for 0"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        evaluate(0)
