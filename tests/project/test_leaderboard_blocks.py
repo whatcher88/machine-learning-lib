@@ -190,12 +190,21 @@ def test_a_shared_leaderboard_measures_the_configs_that_name_it(blocks):
     request = project.plan("low", files={source["uri"]: local}).request
     assert (request.board.name, request.board.uri) == ("units", local)
 
-def test_a_board_keeps_a_history_that_is_set_and_asks_none_of_an_evaluation(blocks):
-    write(blocks, "low", config("low", tasks={"train": {"outputs": {"training_history": False}}}))
+@pytest.mark.parametrize(
+    ("outputs", "history"),
+    [
+        ({}, "selected"),
+        ({"training_history": False}, "selected"),
+        ({"training_history": "selected"}, "selected"),
+        ({"training_history": "all"}, "all"),
+    ],
+)
+def test_a_run_of_a_leaderboard_always_saves_its_history(blocks, outputs, history):
+    write(blocks, "low", config("low", tasks={"train": {"outputs": outputs}}))
     project = open_project(blocks)
-    assert project.plan("low").request.options.outputs["training_history"] is False
-    outputs = project.plan("low", task="evaluate").request.options.outputs
-    assert outputs == {"predictions": True}
+    assert project.plan("low").request.options.outputs["training_history"] == history
+    # An evaluation fits nothing.
+    assert project.plan("low", task="evaluate").request.options.outputs == {"predictions": True}
     assert project.board_uri("low") is None
 
 DAYS = pd.to_datetime([f"2026-01-0{d}" for d in (1, 2, 3, 4, 5)] + [f"2026-02-0{d}" for d in (6, 5, 4, 3, 2, 1)]).date

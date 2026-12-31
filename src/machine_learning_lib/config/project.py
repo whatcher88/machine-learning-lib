@@ -50,10 +50,10 @@ def _board_metrics(board: "Board") -> tuple[tuple[str, str], ...]:
 
 
 def _board_outputs(options: TaskOptions, task: str) -> TaskOptions:
-    """A leaderboard scores the predictions, and a fit also keeps its history."""
+    """A leaderboard scores the predictions, and a fit always keeps its history."""
     outputs = {**options.outputs, "predictions": True}
     if task != "evaluate":  # It fits nothing.
-        outputs.setdefault("training_history", "selected")
+        outputs["training_history"] = outputs.get("training_history") or "selected"
     return replace(options, outputs=outputs)
 
 
