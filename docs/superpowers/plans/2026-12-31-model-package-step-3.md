@@ -22,7 +22,8 @@
 - A run scored on validation is never ranked. `--score-on validation` asks for no place, and `--leaderboard` together with it is refused by the message that `bind_board` gives today.
 - An entry is saved and ranked by the code of today: `ResultStore.reserve`, `ResultStore.persist` and the ledger. Add no table, no column and no migration.
 - Do not change what the leaderboard design owns: the leaderboard file and its keys, `config/_schema.py`, `config/_board.py`, `config/_identity.py`, `ranking/`, `evaluation/` and `tasks/`. If one of them must change for this step, stop and tell the session that owns it.
-- Tasks 2 and 3 edit `backends/local.py`, `backends/worker.py`, `config/project.py` and `api/experiments.py`. The leaderboard session's step 3 may edit them too, and two sessions never write the same file at once. Agree the order before Task 2 starts.
+- The order across the two designs is agreed. Pull request 39 (step 1) merges first, then pull request 41 (the scoring), then step 2. Tasks 1 and 2 start when 39 and 41 are in `main`, and they may run while the leaderboard session builds its step 3. Tasks 3 and 4 wait until that step 3 is merged, because it changes what `leaderboard()` answers. Whoever merges second puts its branch on `main` again and runs the whole suite.
+- Four files are shared with the leaderboard session: `backends/local.py`, `backends/worker.py`, `config/project.py` and `api/experiments.py`. Add functions of your own there. Do not move, rename or change the signature of anything that session wrote. That session keeps these as they are: `score_entry`, `board_rows`, `board_schema`, `Project.scoring_board`, `_board_outputs`, `task_dataset`, `on_board` and `bind_board`.
 - `ml evaluate` runs on this machine. A SageMaker profile is refused with a message. SageMaker is step 4.
 - `ml evaluate` scores the saved package, never the file. Making a package stays the job of `ml package`.
 - Never write in the folders of the retail project or in its results. Tests use the example project of this repo and small made-up rows.
@@ -55,7 +56,7 @@ One JSON object describes an entry. The parent process builds it, the plan of th
 
 - `name` is what the leaderboard shows: the package name, or the folder and the run of one model. The folder is the name of the directory of the project that owns the run. This is the name that the leaderboard spec gives to such an entry.
 - `kind` is `package` or `model`, two of the three kinds of the leaderboard spec. The third, `saved forecast`, is a run of a config.
-- The leaderboard session's step 3 shows the kind and the name of every entry. It should read them from `plan["entry"]` for these runs. Tell that session the shape before either side builds on it.
+- The leaderboard session has this shape. Its views and `ml segments --entry` read the kind and the name from `plan["entry"]`. This step adds only `models` and `join` to each row of `leaderboard()["entries"]`.
 
 ---
 
@@ -435,8 +436,9 @@ The fixture is two folders in one temporary directory, as in the real case. `exa
 
 - [ ] **Step 2: Run them and see them fail.** `ML_TEST_CACHE=<a private folder> .venv/bin/python -W error -m pytest -q tests/api/test_entry_runs.py`. Expected: every test fails, because `machine_learning_lib` has no `evaluate`.
 - [ ] **Step 3: Implement,** in this order: `saved_package` with `open_package` on it, `backends/entries.py`, `saved_entry`, the worker, `dispatch`, `evaluate`, the exports and `Project.evaluate`.
-- [ ] **Step 4: Run them and see them pass.** Then run `tests/api` and `tests/store` whole, in the background. Expected: all pass.
-- [ ] **Step 5: Commit** with the message `Enter a leaderboard with a saved package or one saved model`.
+- [ ] **Step 4: Run them and see them pass.**
+- [ ] **Step 5: Run every test,** because Tasks 3 and 4 may wait a while. `ML_TEST_CACHE=<a private folder> .venv/bin/python -W error -m pytest -q tests`, in the background. Expected: all pass.
+- [ ] **Step 6: Commit** with the message `Enter a leaderboard with a saved package or one saved model`. If the leaderboard session's step 3 is not merged yet, stop here and report. Tasks 1 and 2 stand on their own: `ml.evaluate` works from Python, and the command comes with Task 4.
 
 ---
 
@@ -485,7 +487,7 @@ Read the entries of all the rows with one query on `runs`, next to the query tha
 
 ## Check on real models, after Task 4
 
-This is run by hand and leaves nothing in the repo. It writes nothing in the retail project's folders or results. It needs two things from the session that plans the retail project: the leaderboard file of the forecast in the new shape, and its dataset with the input columns of the models. Without them the check waits, and the pull request says so.
+This is run by hand and leaves nothing in the repo. It writes nothing in the retail project's folders or results. It needs two things from the session that plans the retail project: the leaderboard file of the forecast in the new shape, and its dataset with the input columns of the models. Neither exists yet, and that session gives their paths when they do. Until then the check waits, and the pull request says so.
 
 1. Make a scratch folder outside every repo with a copy of that leaderboard file, its reference config and what that config needs, and its own empty results. Point `ML_CACHE_DIR` at a scratch cache that holds copies of the Python packages that the models were trained with.
 2. Write the package file of the two-model design, naming the two runs by the folder of the project that trained them. Run `ml package`, then `/usr/bin/time -l ml evaluate` on it.
@@ -520,7 +522,7 @@ Each one can change before the build.
 
 ## Could not verify from the code
 
-- That the reference of the retail project's forecast leaderboard is a regression. The comparison of today also hashes `problem`, and a package is always a regression, so a package only matches a leaderboard whose reference is one. The leaderboard spec does not list `problem` in the comparison key.
+- Nothing here checks the problem of the reference. The comparison of today also hashes `problem`, and a package is always a regression, so a package only matches a leaderboard whose reference is one. The session that plans the retail project says its forecast reference is a regression. The leaderboard spec does not list `problem` in the comparison key, and the leaderboard session knows.
 - The memory of one run on the real dataset. The loader holds the input columns once, `on_board` copies them once, and the plan keeps the keys of the scored rows twice. The leaderboard session lists the same doubt.
 - That nothing else reads the config name of a run as a file name. `Project.reference` and `ml validate` take a config name from the caller, not from a saved run, but the page and the W&B record were not read for this.
 - That `finished_forecast` stays a built-in estimator. The tests use it for the reference.
