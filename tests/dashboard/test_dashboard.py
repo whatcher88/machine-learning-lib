@@ -228,6 +228,54 @@ def test_one_page_covers_the_models_that_share_a_settings_file(client, add, tmp_
         assert page_data(body["path"])["boards"][0]["baseline_run_id"] == "one"
 
 
+def test_a_folder_with_its_own_wandb_project_writes_its_own_page(client, add, tmp_path):
+    add("one", 1.0)
+    settings = SHARED.replace("first: {project_name: first}", "first: {project_name: shop}")
+    (tmp_path / "mlproject.yaml").write_text(
+        settings + "tracking: {provider: wandb, entity: team}\n"
+    )
+    (tmp_path / "first").mkdir()
+    body = dashboard(project=tmp_path / "first", client=client)
+    assert body["path"] == str(tmp_path / "first/.ml/dashboard.html")
+    assert not (tmp_path / ".ml").exists()
+
+
+def folder_board(notes):
+    return f"name: units\nversion: 1\nreference: base\nnotes: {notes}\n"
+
+
+def test_the_page_reads_the_leaderboard_file_of_each_folder(client, add, tmp_path, page_data):
+    """The runs of the fake W&B belong to the project example, which is the first folder here."""
+    add("one", 1.0)
+    settings = SHARED.replace("first: {project_name: first}", "first: {project_name: example}")
+    (tmp_path / "mlproject.yaml").write_text(
+        settings + "tracking: {provider: wandb, entity: team, project: shop}\n"
+    )
+    for folder in ("first", "second", "leaderboards"):
+        (tmp_path / folder).mkdir()
+    # Two folders may use the same name. A shared file with that name loses to the folder's.
+    (tmp_path / "leaderboards/units.yaml").write_text(folder_board("Shared."))
+    (tmp_path / "first/leaderboard.yaml").write_text(folder_board("First."))
+    (tmp_path / "second/leaderboard.yaml").write_text(folder_board("Second."))
+    for folder in (tmp_path, tmp_path / "first", tmp_path / "second"):
+        body = dashboard(project=folder, client=client)
+        assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "First."
+    (tmp_path / "first/leaderboard.yaml").unlink()
+    body = dashboard(project=tmp_path / "first", client=client)
+    assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "Shared."
+
+
+def test_the_page_reads_the_file_of_a_folder_with_its_own_settings(client, add, tmp_path, page_data):
+    add("one", 1.0)
+    (tmp_path / "mlproject.yaml").write_text(
+        "project_name: example\nprofiles: {local: {backend: local}}\n"
+        "tracking: {provider: wandb, entity: team, project: shop}\n"
+    )
+    (tmp_path / "leaderboard.yaml").write_text(folder_board("Alone."))
+    body = dashboard(project=tmp_path, client=client)
+    assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "Alone."
+
+
 def test_missing_or_malformed_source_is_explained(client, tmp_path):
     (tmp_path / "mlproject.yaml").write_text(SHARED)
     with pytest.raises(ConfigError, match="add a tracking section"):
