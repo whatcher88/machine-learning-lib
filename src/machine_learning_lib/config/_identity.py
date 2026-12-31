@@ -189,18 +189,12 @@ class Resolution:
 
             validate_segments(self.request.segments, segment_schema(scores))
             body["segment_digest"] = segment_digest(self.request.segments)
-        required = {
-            name.removeprefix("context.")
-            for definition in self.metric_definitions.values()
-            for name in definition["inputs"]
-            if name.startswith("context.")
-        }
-        board = self.request.board
-        if board:
-            from ..evaluation.entry import where_columns
+        from ..evaluation.entry import required_columns
 
-            required.update(where_columns(board.where, scores.context))
-        required = sorted(required)
+        board = self.request.board
+        required = required_columns(
+            self.metric_definitions, board.where if board else None, scores.context
+        )
         fields = [scores.y.rename("target")]
         if scores.sample_weight is not None:
             fields.append(scores.sample_weight.rename("weight"))

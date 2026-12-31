@@ -128,6 +128,22 @@ def where_columns(where: str | None, frame: pd.DataFrame | None) -> list[str]:
     return sorted(_condition(where, frame).columns)
 
 
+def required_columns(
+    definitions: dict, where: str | None, context: pd.DataFrame | None
+) -> list[str]:
+    """The sorted context columns that the measures and the where of a leaderboard read.
+
+    The plan and the scoring hash these columns, and their two digests must be equal.
+    """
+    read = {
+        name.removeprefix("context.")
+        for definition in definitions.values()
+        for name in definition["inputs"]
+        if name.startswith("context.")
+    }
+    return sorted(read.union(where_columns(where, context)))
+
+
 def counted_rows(where: str | None, rows: pd.DataFrame) -> np.ndarray:
     """Mark the rows that count for the metrics. One with an unknown condition does not."""
     if where is None:
