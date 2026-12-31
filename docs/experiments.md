@@ -253,6 +253,8 @@ Install `python -m pip install --no-build-isolation '.[optuna]'` from the reposi
 
 The [units policy](../tests/fixtures/example/leaderboards/units.yaml) allows changes to the estimator, seed, model name and segment definitions. Keep the reference fixed. Create a separate template for a variant. Inheritance shares recipe fields. Declare the model name, profile, tasks and leaderboard on the child itself.
 
+A leaderboard file lives in one of two places. A model folder can hold its own `leaderboard.yaml`. Then every config of that folder is on it, with no line of its own, and `ml leaderboard --project FOLDER` needs no name. A config can still say `leaderboard: {enabled: false}` to stay out of the ranking. Without that file, a config names a file of the shared `leaderboards` folder with `leaderboard: {name: units}`, as the example project does. Moving a file from the shared folder to the model folder keeps its name, its version and its entries.
+
 By default, everything outside `vary` must match the reference. Set `compare: test_rows` instead to rank models that were trained on different data or with different inputs. Then only the test must match: the project, the problem, the scored rows, their answers and the measures. Leave `vary` out, because everything else may already change. The scored rows match when their keys, order, answers and context columns are equal, including the column types, so prepare every dataset from the same file of test rows.
 
 Three more fields help to read a ranking. They never change a score or a place, so you can edit them without a new version:

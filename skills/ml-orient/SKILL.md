@@ -3,7 +3,7 @@ name: ml-orient
 description: Plan a machine-learning-lib experiment from a project leaderboard, recent attempts, budget and prior findings.
 ---
 
-Read the selected ML_PROJECT guide, template and leaderboards/NAME.yaml. Check the reference, version, allowed variations, backend and budget. Use the project’s agent identifier consistently.
+Read the selected ML_PROJECT guide, template and leaderboard file. The file is leaderboard.yaml in the folder of the model, or else leaderboards/NAME.yaml. With the first one, leave NAME out of the commands below. Check the reference, version, allowed variations, backend and budget. Use the project’s agent identifier consistently.
 
 ```sh
 ml db status --json
