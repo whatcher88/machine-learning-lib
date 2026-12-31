@@ -43,7 +43,7 @@ _KEY_TYPES = {
 
 
 def _key_types(entry, board) -> str:
-    """Say which key columns have values of two types, so that none of them can match."""
+    """Say which key columns have values of two types."""
     reasons = []
     for name in board.names:
         # As plain objects, so that a categorical column is read by its values.
@@ -78,7 +78,8 @@ def on_board(dataset, request):
     missing = sum(position < 0 for position in found)
     extra = len(batch.keys) - (len(rows) - missing)
     if missing or extra:
-        types = _key_types(batch.keys, rows.index) if same_key else ""
+        # Keys of two types can still match, so the types are only the reason when none does.
+        types = _key_types(batch.keys, rows.index) if same_key and missing == len(rows) else ""
         reason = (
             f"{request.model_name} has {len(batch.keys)} {split} rows and the leaderboard "
             f"{board.name} has {len(rows)}: {missing} rows of the leaderboard are missing and "

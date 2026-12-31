@@ -478,6 +478,26 @@ def test_keys_of_another_type_than_those_of_the_leaderboard_are_named(blocks, ke
     with pytest.raises(ValueError, match="1 rows of .* 1 are not on it. Check dataset.filters"):
         scored(blocks, "low")
 
+def test_keys_of_two_types_that_match_are_not_blamed_for_a_missing_row(blocks):
+    days = pd.date_range("2026-01-01", periods=11)
+    ROWS.assign(row_id=days.date).to_parquet(blocks / "rows.parquet", index=False)
+    ROWS.assign(row_id=days).to_parquet(blocks / "low.parquet", index=False)
+    body = config("low")
+    body["dataset"]["source"] = {**SOURCE, "uri": "low.parquet"}
+    write(blocks, "low", body)
+    # Every midnight is a date of the leaderboard.
+    plan, _, _ = scored(blocks, "low")
+    assert len(plan["scored_keys"]) == 6
+    ROWS.assign(row_id=days)[:-1].to_parquet(blocks / "low.parquet", index=False)
+    message = (
+        "low has 5 test rows and the leaderboard units has 6: 1 rows of the leaderboard are missing "
+        "and 0 are not on it. Check dataset.filters, trainer.filters.eval and the test rows of the "
+        "config"
+    )
+    with pytest.raises(ValueError) as caught:
+        scored(blocks, "low")
+    assert str(caught.value) == message
+
 def test_a_run_and_its_replay_read_the_rows_of_the_leaderboard_from_s3(blocks, monkeypatch):
     uri = "s3://example/board/rows.parquet"
     source = {**BOARD["dataset"]["source"], "uri": uri}
