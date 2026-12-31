@@ -29,9 +29,10 @@ from ..evaluation._operating_point import SELECT
 from ..evaluation.definitions import bind, definitions_for
 from ..evaluation.entry import segment_reason
 from ..ranking import load_reference
-from ..ranking.rules import within_tie
+from ..ranking.rules import by_segment, measured, opened
 from ..registry import Registry, RegistryError
 from ..results import ResultStore
+from ..results._segments import by_run
 from ..tasks.aggregation import summarize_segments
 from ..types import BoardSpec, ComponentSpec
 from .experiments import leaderboard
@@ -260,27 +261,15 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
     run_ids = [row["run_id"] for row in ranked]
     reasons = ensure_reports(handle, store, name, run_ids)
     definition = segment_definition(board.segments.items())
-    report = store.segment_scores(run_ids, definition)
-    reports = {}
-    for found in report.itertuples():
-        part = reports.setdefault(found.run_id, {}).setdefault(
-            found.segment,
-            {
-                "rows": found.rows,
-                "actual": found.actual,
-                "predicted": found.predicted,
-                "metrics": {},
-            },
-        )
-        part["metrics"][found.metric] = found.value
+    reports = by_run(store.segment_scores(run_ids, definition))
 
     head = ("rank", "run_id", "name", "kind")
     scored, not_scored = [], []
     for row in wanted:
-        parts = reports.get(row["run_id"])
-        if parts is None:
+        scores = reports.get(row["run_id"])
+        if scores is None:
             reason = reasons.get(row["run_id"], "not scored yet")
-        elif metric and not any(metric in part["metrics"] for part in parts.values()):
+        elif metric and not measured(scores, metric):
             reason = f"the run did not measure {metric}"
         else:
             scored.append(row)
@@ -290,40 +279,27 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
     top.update(segments=dict(board.segments), not_scored=not_scored)
 
     if entry is not None:
-        entries = []
-        for row in scored:
-            parts = reports[row["run_id"]]
-            for part in parts.values():
-                measured = part["metrics"]
-                part["metrics"] = {key: measured[key] for key in board.names if key in measured}
-            entries.append({
+        entries = [
+            {
                 **{key: row[key] for key in head},
-                "all": parts[None],
-                "segments": {segment: parts[segment] for segment in board.segments},
-            })
+                **opened(reports[row["run_id"]], board.names, board.segments),
+            }
+            for row in scored
+        ]
         return {**top, "metrics": list(board.names), "entries": entries}
 
     direction = store.metric_directions(run_ids).get(metric)
-    entries = []
-    for row in scored:
-        cells = {
-            segment: {
-                "value": part["metrics"].get(metric),
-                "rows": part["rows"],
-                "best": False,
-                "tied": False,
-            }
-            for segment, part in reports[row["run_id"]].items()
-        }
-        entries.append({
-            **{key: row[key] for key in head},
-            "all": cells[None],
-            "segments": {segment: cells[segment] for segment in board.segments},
-        })
-    if direction:
-        _mark([row["all"] for row in entries], direction, board.tie_within)
-        for segment in board.segments:
-            _mark([row["segments"][segment] for row in entries], direction, board.tie_within)
+    cells = by_segment(
+        [reports[row["run_id"]] for row in scored],
+        metric,
+        board.segments,
+        direction,
+        board.tie_within,
+    )
+    entries = [
+        {**{key: row[key] for key in head}, **found}
+        for row, found in zip(scored, cells, strict=True)
+    ]
     return {**top, "metric": metric, "direction": direction, "entries": entries}
 
 
@@ -337,17 +313,3 @@ def _ranked_entry(ranked: list[dict], asked: str) -> dict:
         raise ValueError(f"No ranked entry is named {asked!r}. Run a config to get one")
     names = ", ".join(dict.fromkeys(row["name"] for row in ranked))
     raise ValueError(f"No ranked entry is named {asked!r}. The ranked entries are: {names}")
-
-
-def _mark(cells: list[dict], direction: str, tie_within: float | None) -> None:
-    """Mark the best value of a column, and the others that are tied with it."""
-    values = [cell["value"] for cell in cells if cell["value"] is not None]
-    if not values:
-        return
-    best = min(values) if direction == "min" else max(values)
-    first = next(cell for cell in cells if cell["value"] == best)
-    first["best"] = True
-    for cell in cells:
-        value = cell["value"]
-        near = value is not None and within_tie(value, best, tie_within)
-        cell["tied"] = cell is not first and near

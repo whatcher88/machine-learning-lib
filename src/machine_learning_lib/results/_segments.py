@@ -136,3 +136,19 @@ def read(db, run_ids: Sequence[str], definition: str) -> pd.DataFrame:
         ).fetchall()
     # Objects keep None where a number is absent, rather than NaN.
     return pd.DataFrame(rows, columns=list(_COLUMNS), dtype=object)
+
+
+def by_run(report: pd.DataFrame) -> dict[str, dict]:
+    """The scores of each run of a report of read.
+
+    They are the rows that count, under all, and those of each segment, under segments.
+    """
+    runs = {}
+    for row in report.itertuples():
+        part = runs.setdefault(row.run_id, {}).setdefault(
+            row.segment,
+            {"rows": row.rows, "actual": row.actual, "predicted": row.predicted, "metrics": {}},
+        )
+        part["metrics"][row.metric] = row.value
+    # The rows that count are the part without a segment.
+    return {run_id: {"all": parts.pop(None), "segments": parts} for run_id, parts in runs.items()}

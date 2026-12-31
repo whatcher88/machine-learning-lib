@@ -11,6 +11,7 @@ from machine_learning_lib.config import open_project
 from machine_learning_lib.evaluation import entry, segment_definition
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._database import _MIGRATIONS
+from machine_learning_lib.results._segments import by_run
 from machine_learning_lib.tracking.local_source import LocalSource
 from machine_learning_lib.types import TaskResult
 
@@ -85,6 +86,16 @@ def test_a_report_is_read_back_and_a_second_save_replaces_it(store):
     both = store.segment_scores(["b", "a", "absent"], DEFINITION)
     assert sorted(both["run_id"]) == ["a", "a", "b", "b"]
     assert store.segment_scores([], DEFINITION).empty
+
+
+def test_the_reports_that_are_read_are_given_by_run(store):
+    store.save_segment_scores("a", segments_table())
+    whole = {"rows": 5, "actual": 20.0, "predicted": 16.0, "metrics": {"rmse": 7.0}}
+    shelf = {"rows": 0, "actual": None, "predicted": None, "metrics": {"rmse": None}}
+    assert by_run(store.segment_scores(["a"], DEFINITION)) == {
+        "a": {"all": whole, "segments": {"empty_shelf": shelf}}
+    }
+    assert by_run(store.segment_scores(["absent"], DEFINITION)) == {}
 
 
 @pytest.mark.parametrize(

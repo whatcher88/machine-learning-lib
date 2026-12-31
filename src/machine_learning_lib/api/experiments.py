@@ -10,6 +10,7 @@ from .. import ranking, tracking
 from ..backends.planning import board_spec
 from ..backends.publication import publish_saved, tracker_for
 from ..evaluation import segment_definition
+from ..ranking.rules import failed_segment_gates
 from ..results import _experiments
 from .locations import result_store
 from .projects import _project
@@ -131,22 +132,15 @@ def _read_entries(blocks, store, ranked) -> list[bool]:
 def _read_segment_scores(blocks, report, ranked):
     """Say whether each entry is in the report, and which gates on a segment it fails."""
     scored = set(report["run_id"])
-    values = {(row.run_id, row.segment, row.metric): row.value for row in report.itertuples()}
-    gates = [gate for gate in blocks.gates if gate.segment is not None]
+    values = {}
+    for row in report.itertuples():
+        values.setdefault(row.run_id, {})[row.segment, row.metric] = row.value
     for row in ranked:
         known = row["run_id"] in scored
         row["segments"] = "scored" if known else "not scored yet"
-        row["failed_segment_gates"] = [
-            {
-                "metric": gate.metric,
-                "segment": gate.segment,
-                "value": value,
-                "min": gate.min,
-                "max": gate.max,
-            }
-            for gate in (gates if known else ())
-            if not gate.allows(value := values.get((row["run_id"], gate.segment, gate.metric)))
-        ]
+        row["failed_segment_gates"] = (
+            failed_segment_gates(blocks.gates, values[row["run_id"]]) if known else []
+        )
 
 
 def _read_blocks(blocks, body, ranked):
