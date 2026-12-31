@@ -241,6 +241,39 @@ def test_other_rows_than_those_of_the_leaderboard_are_refused(blocks):
     with pytest.raises(ValueError, match="low has 5 test rows and the leaderboard units has 6"):
         scored(blocks, "low")
 
+@pytest.mark.parametrize("split", ["test", "validation"])
+def test_a_leaderboard_that_counts_no_scored_row_is_refused_before_any_fit(blocks, split):
+    # Rows of the other partition meet the condition.
+    where = "stock > 4" if split == "validation" else "stock == 1"
+    write(blocks, "leaderboard.yaml", {**BOARD, "metrics": {**BOARD["metrics"], "where": where}})
+    write(blocks, "low", config("low", tasks={"train": {"score_on": split}}))
+    project = open_project(blocks)
+    message = f"The leaderboard units counts none of its {split} rows: metrics.where = {where!r}"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        task_dataset(project, project.plan("low").request)
+
+@pytest.mark.parametrize(
+    ("block", "metrics"),
+    [
+        ("metrics.primary = 'rmse'", {"primary": "rmse"}),
+        ("metrics.tie_break = 'mae'", {"primary": "brier_score", "tie_break": ["mae"]}),
+        ("metrics.auxiliary = 'bias'", {"primary": "brier_score", "auxiliary": ["bias"]}),
+    ],
+)
+@pytest.mark.parametrize("prepared", [False, True])
+def test_a_metric_of_numbers_cannot_measure_a_true_or_false_answer(blocks, block, metrics, prepared):
+    rows = ROWS.assign(sold=ROWS["units"] > 0)
+    dataset = {**BOARD["dataset"], "label": {"definition": "sold", "dtype": "bool"}}
+    if prepared:  # The file says nothing of the answer. The rows do.
+        rows = ROWS.rename(columns={"part": "partition"}).assign(label=ROWS["units"] > 0)
+        dataset = {"source": {"uri": "rows.parquet"}}
+    rows.to_parquet(blocks / "rows.parquet", index=False)
+    write(blocks, "leaderboard.yaml", {**BOARD, "dataset": dataset, "metrics": metrics, "gates": []})
+    with pytest.raises(ConfigError) as caught:
+        open_project(blocks).scoring_board("binary")
+    message = "This metric compares numbers, so dataset.label.dtype must be int or float, not bool"
+    assert str(caught.value) == f"{blocks / 'leaderboard.yaml'}: {block}: {message}"
+
 def test_folds_get_the_metrics_on_their_own_rows(blocks):
     body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
     body["dataset"]["source"] = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}

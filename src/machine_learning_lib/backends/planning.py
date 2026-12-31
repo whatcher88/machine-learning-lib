@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..config._yaml import read_yaml
 from ..data import FoldDataset, load_dataset
-from ..evaluation.entry import board_rows, where_columns
+from ..evaluation.entry import board_rows, counted_rows, where_columns
 from ..ranking import freeze, leaderboard_spec, resolve_logging
 from ..tasks.experiments import experiment_dataset
 from ..types import Batch
@@ -57,6 +57,11 @@ def on_board(dataset, request):
         if not same_key:
             reason += f". Its key is {names} and the key of the leaderboard is {list(board.key)}"
         raise ValueError(reason)
+    if counted_rows(board.where, rows).empty:
+        raise ValueError(
+            f"The leaderboard {board.name} counts none of its {split} rows: "
+            f"metrics.where = {board.where!r}. Change the condition or the rows"
+        )
 
     def in_order(frame):
         return None if frame is None else frame.iloc[found].set_axis(rows.index)

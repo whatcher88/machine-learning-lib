@@ -39,6 +39,16 @@ def _board_error(path: Path, block: str, value: object, reason: str) -> ConfigEr
     return ConfigError(f"{path}: {block} = {value!r}: {reason}")
 
 
+def _board_metrics(board: "Board") -> tuple[tuple[str, str], ...]:
+    """Every metric of a leaderboard after the block that lists it."""
+    listed = board.metrics
+    return (
+        ("metrics.primary", listed.primary),
+        *(("metrics.tie_break", name) for name in listed.tie_break),
+        *(("metrics.auxiliary", name) for name in listed.auxiliary),
+    )
+
+
 def _board_outputs(options: TaskOptions, task: str) -> TaskOptions:
     """A leaderboard scores the predictions, and a fit also keeps its history."""
     outputs = {**options.outputs, "predictions": True}
@@ -149,6 +159,7 @@ class Project:
         self._check_board_metrics(path, board)
         rows = self._board_rows_file(path, board.dataset.source.uri, files)
         dataset = self._board_dataset(path, board, rows, problem)
+        self._check_board_answer(path, board, dataset["label_dtype"])
         self._check_board_columns(path, board, rows, dataset)
         return BoardSpec(
             name=board.name,
@@ -163,29 +174,36 @@ class Project:
 
     def _check_board_metrics(self, path: Path, board: "Board") -> None:
         """Every metric is a plain one, and those that rank have a better side."""
-        for block, names, ranks in (
-            ("metrics.primary", (board.metrics.primary,), True),
-            ("metrics.tie_break", board.metrics.tie_break, True),
-            ("metrics.auxiliary", board.metrics.auxiliary, False),
-        ):
-            for name in names:
-                try:
-                    entry = self.registry.lookup("evaluation", name)
-                except RegistryError as exc:
-                    raise _board_error(path, block, name, str(exc)) from exc
-                if name in GIVE_WAY and not entry.path.startswith("machine_learning_lib."):
-                    reason = (
-                        f"This project defines its own {name} in {entry.path}, and a leaderboard "
-                        "measures every entry with the built-in one. Rename the metric of the "
-                        "project, or use another name in the leaderboard"
-                    )
-                    raise _board_error(path, block, name, reason)
-                if entry.kind != "metric" or entry.options["input"].startswith("context."):
-                    reason = "A leaderboard takes a plain metric that reads no context column"
-                    raise _board_error(path, block, name, reason)
-                if ranks and entry.options.get("direction") is None:
-                    reason = "This metric has no better side, so it cannot decide a ranking"
-                    raise _board_error(path, block, name, reason)
+        for block, name in _board_metrics(board):
+            try:
+                entry = self.registry.lookup("evaluation", name)
+            except RegistryError as exc:
+                raise _board_error(path, block, name, str(exc)) from exc
+            if name in GIVE_WAY and not entry.path.startswith("machine_learning_lib."):
+                reason = (
+                    f"This project defines its own {name} in {entry.path}, and a leaderboard "
+                    "measures every entry with the built-in one. Rename the metric of the "
+                    "project, or use another name in the leaderboard"
+                )
+                raise _board_error(path, block, name, reason)
+            if entry.kind != "metric" or entry.options["input"].startswith("context."):
+                reason = "A leaderboard takes a plain metric that reads no context column"
+                raise _board_error(path, block, name, reason)
+            if block != "metrics.auxiliary" and entry.options.get("direction") is None:
+                reason = "This metric has no better side, so it cannot decide a ranking"
+                raise _board_error(path, block, name, reason)
+
+    def _check_board_answer(self, path: Path, board: "Board", dtype: str) -> None:
+        """A forecast is a number, so it cannot be compared with a true or false answer."""
+        if dtype != "bool":
+            return
+        for block, name in _board_metrics(board):
+            if self.registry.lookup("evaluation", name).options["input"] == "value":
+                reason = (
+                    "This metric compares numbers, so dataset.label.dtype must be int or float, "
+                    "not bool"
+                )
+                raise _board_error(path, block, name, reason)
 
     def _board_rows_file(self, path: Path, uri: str, files: Mapping | None) -> Path:
         """Return the local file of the rows of a leaderboard."""

@@ -127,6 +127,13 @@ def where_columns(where: str | None, frame: pd.DataFrame | None) -> list[str]:
     return sorted(_condition(where, frame).columns)
 
 
+def counted_rows(where: str | None, rows: pd.DataFrame) -> pd.DataFrame:
+    """The rows that count for the metrics. One for which the condition is unknown does not."""
+    if where is None:
+        return rows
+    return rows[_condition(where, rows).evaluate(rows).fillna(False).to_numpy(bool)]
+
+
 def score_entry(
     board: BoardSpec,
     rows: pd.DataFrame,
@@ -148,10 +155,7 @@ def score_entry(
             f"{absent} rows of the leaderboard have no prediction and "
             f"{extra} predictions are not on it"
         )
-    counted = rows
-    if board.where is not None:
-        # A row for which the condition is unknown does not count.
-        counted = rows[_condition(board.where, rows).evaluate(rows).fillna(False).to_numpy(bool)]
+    counted = counted_rows(board.where, rows)
     counts = {"rows": len(rows), "counted_rows": len(counted)}
     if counted.empty:
         return Report({}, counts=counts, undefined=dict.fromkeys(board.metrics, "no rows"))
