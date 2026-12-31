@@ -192,3 +192,40 @@ def test_a_repeated_key_is_refused_before_the_keys_are_matched(board):
     )
     with pytest.raises(ValueError, match=message):
         score_entry(board, rows, other)
+
+
+def test_a_missing_or_repeated_key_in_the_rows_is_refused(board, tmp_path):
+    changes = {
+        "null row key": ["t3", None, "t2", "t4", "v1", "a1"],
+        "duplicate row keys": ["t3", "t3", "t2", "t4", "v1", "a1"],
+    }
+    for reason, keys in changes.items():
+        ROWS.assign(row_id=keys).to_parquet(tmp_path / "keys.parquet", index=False)
+        changed = replace(board, uri=str(tmp_path / "keys.parquet"))
+        with pytest.raises(ValueError, match=rf"leaderboard units has .*{reason} in .*row_id"):
+            board_rows(changed, "test")
+        # Only the scored rows matter.
+        assert board_rows(changed, "validation").index.tolist() == ["v1"]
+
+
+def test_a_key_of_two_columns_puts_the_predictions_in_order(board, tmp_path):
+    # Every value of one column is in two rows, so only the pair names a row.
+    rows = pd.DataFrame(
+        {
+            "shop": ["b", "a", "b", "a"], "day": [1, 2, 2, 1], "part": "test",
+            "units": [6, 4, 0, 10], "stock": [5, 5, 5, 0],
+        }
+    )
+    rows.to_parquet(tmp_path / "pairs.parquet", index=False)
+    pairs = replace(board, uri=str(tmp_path / "pairs.parquet"), key=("shop", "day"))
+    table = board_rows(pairs, "test", columns=())
+    assert table.index.tolist() == [("a", 1), ("a", 2), ("b", 1), ("b", 2)]
+    keys = pd.MultiIndex.from_tuples([("b", 2), ("a", 1), ("b", 1), ("a", 2)], names=pairs.key)
+    entry = pd.DataFrame({"value": [0.0, 99.0, 5.0, 3.0]}, index=keys)
+    # Three rows count: 3, 5 and 0 forecast for 4, 6 and 0.
+    report = score_entry(pairs, table, entry)
+    assert report.counts == {"rows": 4, "counted_rows": 3}
+    assert report.scalars == pytest.approx({"rmse": (2 / 3) ** 0.5, "bias": -0.2, "wape": 0.2})
+    other = entry.set_axis(pd.MultiIndex.from_tuples([*keys[:3], ("a", 9)], names=pairs.key))
+    with pytest.raises(ValueError, match="1 rows .* have no prediction and 1 predictions"):
+        score_entry(pairs, table, other)

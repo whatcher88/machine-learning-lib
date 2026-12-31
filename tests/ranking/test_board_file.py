@@ -38,6 +38,18 @@ def test_a_file_with_blocks_is_also_the_plain_rules_of_today():
         leaderboard_spec({**OLD, "gates": [{"metric": "r2", "max": 1.0}]})
 
 
+def test_the_file_can_say_the_key_and_the_answer():
+    label = {"definition": "units", "dtype": "int"}
+    data = {**FILE["dataset"], "key": ["day", "row_id"], "label": label}
+    dataset = read_blocks({**FILE, "dataset": data}).dataset
+    assert dataset.key == ("day", "row_id") and dataset.label.model_dump() == label
+    plain = read_blocks(FILE).dataset
+    assert (plain.key, plain.label, plain.source.validation) == (None, None, None)
+    for change in ({"key": []}, {"key": "row_id"}, {"label": {**label, "dtype": "text"}}):
+        with pytest.raises(ValueError, match="dataset"):
+            read_blocks({**FILE, "dataset": {**data, **change}})
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -45,7 +57,15 @@ def test_a_file_with_blocks_is_also_the_plain_rules_of_today():
         ({"vary": ["trainer.seed"]}, "vary"),
         ({"gates": [{"metric": "r2", "max": 1.0}]}, "r2"),
         ({"gates": [{"metric": "bias", "segment": "north", "max": 1.0}]}, "north"),
-        ({"gates": [{"metric": "bias"}]}, "min, max or both"),
+        ({"gates": [{"metric": "bias"}]}, "A gate needs"),
+        ({"gates": [{"metric": "bias", "min": 0.2, "max": 0.1}]}, "min of a gate is above its max"),
+        ({"dataset": {**FILE["dataset"], "keys": ["row_id"]}}, r"dataset\.keys\n\s+Extra inputs"),
+        ({"metrics": {**FILE["metrics"], "were": "stock > 0"}}, r"metrics\.were\n\s+Extra inputs"),
+        (
+            {"dataset": {"source": {"uri": "rows.parquet", "train": "part == 'train'"}}},
+            r"dataset\.source\.train\n\s+Extra inputs",
+        ),
+        ({"gates": [{"metric": "bias", "max": 1.0, "level": 1}]}, r"gates\.0\.level\n\s+Extra"),
         ({"gates": [{"metric": "bias", "max": 1.0}, {"metric": "bias", "min": 0.0}]}, "two gates"),
         ({"metrics": {"primary": "rmse", "auxiliary": ["rmse"]}, "gates": []}, "rmse"),
     ],

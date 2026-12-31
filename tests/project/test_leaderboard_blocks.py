@@ -17,6 +17,7 @@ from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
 from machine_learning_lib.config import ConfigError, open_project
 from machine_learning_lib.ranking import Reference
+from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._store import _request
 from machine_learning_lib.tasks import LocalTaskContext
 from machine_learning_lib.types import BoardSpec, Predictions, PredictionSchema
@@ -135,6 +136,31 @@ def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
     assert request.options.outputs["predictions"] is True
     assert request.options.outputs["training_history"] == "selected"
 
+def test_a_config_takes_its_tie_breaks_from_the_leaderboard(blocks):
+    metrics = {"primary": "rmse", "tie_break": ["wape", "mae"], "auxiliary": ["bias"]}
+    write(blocks, "leaderboard.yaml", {**BOARD, "metrics": metrics})
+    request = open_project(blocks).plan("low").request
+    assert (request.trainer.optimize, request.trainer.tie_break) == ("rmse", ("wape", "mae"))
+    assert [metric.name for metric in request.evaluation] == ["rmse", "wape", "mae", "bias"]
+    plan, _, _ = scored(blocks, "even")
+    assert plan["ranking_reference"]["decisions"] == [["rmse", "min"], ["wape", "min"], ["mae", "min"]]
+
+@pytest.mark.parametrize("strategy", [{"optimize": "bias"}, {"optimize": "rmse", "tie_break": ["bias"]}])
+def test_a_metric_that_is_only_shown_decides_nothing(shop, strategy):
+    metrics = [{"name": "rmse"}, {"name": "bias"}]
+    body = config("low", trainer={"seed": 1, "strategy": strategy}, evaluation={"metrics": metrics})
+    write(shop, "low", body)
+    with pytest.raises(ConfigError, match=r"low\.yaml: trainer\.strategy = 'bias': This score is only shown"):
+        open_project(shop).plan("low")
+
+def test_a_config_cannot_weigh_the_rows_of_the_leaderboard(blocks):
+    body = config("low")
+    body["dataset"]["scoring_weight_column"] = "stock"
+    write(blocks, "low", body)
+    message = "dataset.scoring_weight_column = 'stock': The leaderboard units sets the metrics"
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        open_project(blocks).plan("low")
+
 def test_a_config_cannot_say_how_it_is_measured_not_even_through_a_parent(blocks):
     for extra, key in ((OLD, "trainer.strategy"), ({"evaluation": OLD["evaluation"]}, "evaluation")):
         write(blocks, "low", config("low", **extra))
@@ -149,11 +175,15 @@ def test_a_config_cannot_say_how_it_is_measured_not_even_through_a_parent(blocks
     ("change", "message"),
     [
         ({"metrics": {"primary": "bias"}, "gates": []}, "metrics.primary.*no better side"),
+        ({"metrics": {"primary": "rmse", "tie_break": ["bias"]}, "gates": []}, "metrics.tie_break.*no better side"),
         ({"metrics": {"primary": "rmse", "auxiliary": ["unit_forecast"]}, "gates": []}, "metrics.auxiliary.*unit_forecast"),
         ({"metrics": {"primary": "rmse", "auxiliary": ["biass"]}, "gates": []}, "metrics.auxiliary.*biass"),
         ({"metrics": {**BOARD["metrics"], "where": "shelf > 0"}}, "metrics.where.*shelf"),
         ({"segments": {"empty_shelf": "stock <= 'none'"}}, "segments.empty_shelf"),
         ({"dataset": {"source": {"uri": "rows.parquet"}}}, "dataset.key"),
+        ({"dataset": {**BOARD["dataset"], "source": {"uri": "gone.parquet"}}}, r"dataset\.source\.uri = 'gone\.parquet': File not found"),
+        ({"dataset": {**BOARD["dataset"], "key": ["row_id", "day"]}}, r"dataset\.key = \['day'\]: The rows lack"),
+        ({"dataset": {**BOARD["dataset"], "label": {"definition": "sold", "dtype": "int"}}}, r"dataset\.label\.definition = 'sold': Expected one column"),
     ],
 )
 def test_the_file_is_checked_against_its_dataset_and_the_registry(blocks, change, message):
@@ -306,6 +336,55 @@ def test_folds_get_the_metrics_on_their_own_rows(blocks):
     assert {k: result.metrics[k] for k in RANKED} == RANKED and "validation/rmse" in result.metrics
     assert result.tables["folds"]["test_rows"].tolist() == [6, 6]
     assert result.diagnostics["folds"][0]["counts"] == {"rows": 6, "counted_rows": 5}
+
+def test_an_experiment_task_scores_its_chosen_point_on_the_leaderboard(blocks):
+    curve = {"cv": "cross_validation", "fractions": [0.5, 1.0], "report_at": 1.0}
+    folds = {"folds": 2, "splitter": "random"}
+    body = config("low", tasks={"cross_validation": folds, "learning_curves": curve})
+    body["dataset"]["source"] = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    write(blocks, "low", body)
+    plan, result, evidence = scored(blocks, "low", task="learning_curves")
+    assert {k: result.metrics[k] for k in RANKED} == RANKED
+    assert result.selected_point == "point_1"
+    assert plan["log_to_leaderboard"] is True and set(evidence) == {prints(plan)[1]}
+
+def test_a_changed_where_needs_a_new_version_and_a_changed_gate_does_not(blocks):
+    def reserve(name):
+        project = open_project(blocks)
+        resolution = project.plan("low", request_id=name)
+        plan = resolution.execution_plan(task_dataset(project, resolution.request))
+        bind_board(project, resolution, plan, None, None)
+        store = ResultStore(project.results_path, project.marker.project_name)
+        return store.reserve(resolution.request, {**plan, "agent": "local"})[1]
+
+    assert reserve("first")
+    write(blocks, "leaderboard.yaml", {**BOARD, "gates": [{"metric": "wape", "max": 0.3}]})
+    assert reserve("another-gate")
+    changed = {**BOARD, "metrics": {**BOARD["metrics"], "where": "stock > 1"}}
+    write(blocks, "leaderboard.yaml", changed)
+    with pytest.raises(ValueError, match="Frozen reference changed. Use a new leaderboard version"):
+        reserve("another-where")
+    write(blocks, "leaderboard.yaml", {**changed, "version": 2})
+    assert reserve("another-version")
+
+def test_an_older_version_is_read_by_its_own_checks(shop):
+    old = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(shop, "leaderboard.yaml", {**old, "checks": {"mae": {"max": 1.0}}})
+    write(shop, "low", config("low", **OLD))
+    plan, result, evidence = scored(shop, "low")
+    project = open_project(shop)
+    store = ResultStore(project.results_path, project.marker.project_name)
+    request = project.restore_request(plan)
+    plan["agent"] = "local"
+    run_id, _ = store.reserve(request, plan)
+    store.persist(
+        run_id, request, result, archive=b"model", plan=plan, scoring_fingerprints=evidence
+    )
+    write(shop, "leaderboard.yaml", {**BOARD, "version": 2})
+    found = ml.leaderboard(project=shop, version=1)
+    assert found["rules"] == {"checks": {"mae": {"max": 1.0}}} and "metrics" not in found
+    (row,) = found["entries"]
+    assert row["failed_checks"] == ["mae"] and "failed_gates" not in row
 
 def test_a_run_on_the_validation_rows_is_not_reserved(blocks):
     # even is the reference of the leaderboard. Today freeze refuses its plan when it is not scored on test.

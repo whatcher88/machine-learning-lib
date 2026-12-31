@@ -72,8 +72,8 @@ def describe(settings: dict) -> list[dict]:
     return rows
 
 
-def directions(settings: dict) -> dict[str, str]:
-    """Return min or max for each metric.
+def directions(settings: dict) -> dict[str, str | None]:
+    """Return min or max for each metric, and None for one that is only shown.
 
     Runs sent by an older version do not say it, so there only built-in metrics are known.
     """
