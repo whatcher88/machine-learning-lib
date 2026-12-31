@@ -11,6 +11,7 @@ from machine_learning_lib import Predictions
 from machine_learning_lib.evaluation import board_rows, score_entry
 from machine_learning_lib.evaluation.entry import (
     board_schema,
+    saved_predictions,
     segment_columns,
     segment_definition,
     where_columns,
@@ -454,3 +455,63 @@ def test_classes_without_an_order_do_not_hide_that_no_row_counts(sold):
     with pytest.warns(UserWarning, match="The segments of sold were not scored"):
         report = score_entry(replace(board, segments=(("s", "sold == 1"),)), rows, entry)
     assert set(report.undefined.values()) == {"no rows"} and report.tables == {}
+
+
+def stored(predictions):
+    """The predictions table that a run saves."""
+    frame = predictions.fields.copy()
+    if predictions.probabilities is not None:
+        frame = frame.join(predictions.probabilities.add_prefix("probability."))
+    return frame
+
+
+def same_report(board, rows, by_hand):
+    """Score the saved table and the predictions built by hand, and return the saved ones."""
+    saved = saved_predictions(stored(by_hand), board)
+    found, expected = score_entry(board, rows, saved), score_entry(board, rows, by_hand)
+    assert found.scalars == expected.scalars and found.scalars
+    pd.testing.assert_frame_equal(found.tables["segments"], expected.tables["segments"])
+    return saved
+
+
+def test_a_saved_table_of_a_regression_gives_the_predictions_back(board):
+    board = replace(board, segments=(("cheap", "price < 3"),))
+    saved = same_report(board, board_rows(board, "test"), Predictions(FORECAST))
+    assert saved.probabilities is None and list(saved.fields) == ["value"]
+
+
+def test_a_saved_table_of_a_binary_model_gives_the_predictions_back(sold):
+    first = (("first", "row_id in ('t1', 't2')"),)
+    board = replace(sold, primary="brier_score", auxiliary=(), segments=first)
+    rows = board_rows(board, "test")
+    fields = pd.DataFrame(
+        {"probability": [0.9, 0.2, 0.6, 0.4], "label": [True, False, True, False]},
+        index=rows.index,
+    )
+    saved = same_report(board, rows, Predictions(fields))
+    assert saved.probabilities is None and list(saved.fields) == ["probability", "label"]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "classes"),
+    [("int", [0, 1, 2]), ("float", [0.0, 1.0, 2.0]), ("bool", [False, True])],
+)
+def test_a_saved_class_matrix_has_the_classes_in_the_type_of_the_answer(
+    board, tmp_path, dtype, classes
+):
+    answers = [classes[i % len(classes)] for i in range(len(ROWS))]
+    ROWS.assign(units=answers).to_parquet(tmp_path / "classes.parquet", index=False)
+    board = replace(
+        board, uri=str(tmp_path / "classes.parquet"), label_dtype=dtype, where=None,
+        primary="log_loss", auxiliary=("accuracy",), segments=(("cheap", "price < 3"),),
+    )
+    rows = board_rows(board, "test")
+    chances = [[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.3, 0.3, 0.4], [0.6, 0.3, 0.1]]
+    if len(classes) == 2:
+        chances = [[0.8, 0.2], [0.1, 0.9], [0.3, 0.7], [0.6, 0.4]]
+    matrix = pd.DataFrame(chances, columns=classes, index=rows.index)
+    fields = pd.DataFrame({"label": [classes[0]] * len(rows)}, index=rows.index)
+    saved = same_report(board, rows, Predictions(fields, matrix))
+    assert list(saved.fields) == ["label"]
+    found = saved.probabilities.columns.tolist()
+    assert found == classes and [type(c) for c in found] == [type(c) for c in classes]

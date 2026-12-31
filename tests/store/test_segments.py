@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pandas as pd
 import pytest
-from project.test_leaderboard_blocks import BOARD, OLD, blocks, config, shop, write  # noqa: F401
+from boards import BOARD, OLD, config, write
 
 import machine_learning_lib as ml
 from machine_learning_lib.config import open_project

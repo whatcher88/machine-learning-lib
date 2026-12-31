@@ -1,7 +1,6 @@
 """A leaderboard file with blocks says how every config of its folder is measured."""
 
 import json
-import os
 import re
 from dataclasses import replace
 from types import SimpleNamespace
@@ -10,6 +9,7 @@ import duckdb
 import pandas as pd
 import pytest
 import yaml
+from boards import BOARD, OLD, ROWS, SOURCE, config, scored, write
 from pydantic import ValidationError
 
 import machine_learning_lib as ml
@@ -22,53 +22,6 @@ from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._store import _request
 from machine_learning_lib.tasks import LocalTaskContext
 from machine_learning_lib.types import BoardSpec, Predictions, PredictionSchema
-
-SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
-# Two rows to train on, three of validation and six of test. low and even are finished forecasts.
-ROWS = pd.DataFrame(
-    {
-        "row_id": ["a1", "a2", "v1", "v2", "v3", "t1", "t2", "t3", "t4", "t5", "t6"],
-        "part": ["train"] * 2 + ["validation"] * 3 + ["test"] * 6,
-        "units": [1.0, 1.0, 2.0, 4.0, 0.0, 4.0, 0.0, 6.0, 10.0, 2.0, 0.0],
-        "low": [1.0, 1.0, 1.0, 3.0, 0.0, 3.0, 0.0, 5.0, 8.0, 9.0, 0.0],
-        "even": [1.0, 1.0, 2.0, 4.0, 0.0, 6.0, 0.0, 4.0, 10.0, 2.0, 0.0],
-        "stock": [1, 1, 1, 1, 1, 5, 5, 5, 5, 0, 5],
-    }
-)
-SOURCE = {"uri": "rows.parquet", "train": "part == 'train'", "validation": "part == 'validation'", "test": "part == 'test'"}
-OLD = {"trainer": {"seed": 1, "strategy": {"optimize": "rmse"}}, "evaluation": {"metrics": [{"name": "rmse"}, {"name": "mae"}]}}
-
-def config(name, **extra):
-    """A config that gives the column of its name as the forecast."""
-    dataset = {"source": dict(SOURCE), "key": ["row_id"], "features": [name]}
-    dataset["label"] = {"definition": "units", "dtype": "float"}
-    body = {"model_name": name, "profile": "local", "problem": "regression", "dataset": dataset}
-    return {**body, "pipeline": {"estimator": {"name": "finished_forecast"}}, "trainer": {"seed": 1}, **extra}
-
-def write(root, name, body):
-    path = root / (name if name.endswith(".yaml") else f"configs/{name}.yaml")
-    path.write_text(yaml.safe_dump(body))
-
-@pytest.fixture
-def shop(tmp_path, monkeypatch):
-    monkeypatch.delenv("ML_PROJECT", raising=False)
-    monkeypatch.delenv("WANDB_API_KEY", raising=False)
-    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
-    root = tmp_path / "shop"
-    (root / "configs").mkdir(parents=True)
-    (root / "mlproject.yaml").write_text(SETTINGS)
-    ROWS.to_parquet(root / "rows.parquet", index=False)
-    return root
-
-def scored(root, model, task="train"):
-    """Plan and run one config in this process: its plan, its result and its scoring evidence."""
-    project = open_project(root)
-    resolution = project.plan(model, request_id=model, task=task)
-    data = task_dataset(project, resolution.request)
-    plan = resolution.execution_plan(data)
-    bind_board(project, resolution, plan, None, None)
-    result, evidence = execute_task(project, resolution.request, data, plan)
-    return plan, result, evidence
 
 def key_of(plan):
     return Reference.model_validate_json(json.dumps(plan["ranking_reference"])).comparability_key
@@ -103,25 +56,6 @@ def test_an_unknown_key_in_a_file_of_the_old_shape_is_refused(shop):
     write(shop, "low", config("low", **OLD))
     with pytest.raises(ValidationError, match=r"colour\n\s+Extra inputs are not permitted"):
         scored(shop, "low")
-
-BOARD = {
-    "name": "units", "version": 1, "reference": "even",
-    "dataset": {
-        "source": {"uri": "rows.parquet", "test": "part == 'test'", "validation": "part == 'validation'"},
-        "key": ["row_id"], "label": {"definition": "units", "dtype": "float"},
-    },
-    "metrics": {"where": "stock > 0", "primary": "rmse", "auxiliary": ["bias", "wape"]},
-    "segments": {"empty_shelf": "stock <= 0"},
-    "gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5}],
-    "tie_within": 0.01,
-}
-
-@pytest.fixture
-def blocks(shop):
-    write(shop, "leaderboard.yaml", BOARD)
-    for name in ("low", "even"):
-        write(shop, name, config(name))
-    return shop
 
 def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
     resolution = open_project(blocks).plan("low")

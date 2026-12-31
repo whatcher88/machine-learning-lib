@@ -245,6 +245,31 @@ def _segments(
     return table
 
 
+def _class(text: str, dtype: str):
+    """Turn the name of a class back into the type of the answer. bool("False") is true."""
+    if dtype == "bool" and text in ("True", "False"):
+        return text == "True"
+    if dtype == "float":
+        return float(text)
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
+def saved_predictions(table: pd.DataFrame, board: BoardSpec) -> Predictions:
+    """Take the predictions back from the table that a run saved of them.
+
+    The columns probability.<class> are the class matrix, and the others are the fields.
+    """
+    matrix = [name for name in table.columns if name.startswith("probability.")]
+    if not matrix:
+        return Predictions(table)
+    classes = [_class(name.removeprefix("probability."), board.label_dtype) for name in matrix]
+    probabilities = table[matrix].set_axis(pd.Index(classes), axis=1)
+    return Predictions(table.drop(columns=matrix), probabilities)
+
+
 def score_entry(
     board: BoardSpec,
     rows: pd.DataFrame,
