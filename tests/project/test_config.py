@@ -1,4 +1,5 @@
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 
 import pytest
 import yaml
@@ -9,7 +10,8 @@ from machine_learning_lib.config import (
     open_project,
     resolve,
 )
-from machine_learning_lib.types import TaskOptions
+from machine_learning_lib.data import load_dataset
+from machine_learning_lib.types import BoardSpec, TaskOptions
 
 MODEL = "example.baseline"
 
@@ -240,6 +242,20 @@ pipeline:
 """)
     with pytest.raises(ConfigError, match="override.yaml.*pipeline.estimator.parameters.C.*-3.*greater"):
         project.resolve("override")
+
+
+def test_a_saved_plan_brings_back_the_board(project):
+    board = BoardSpec(
+        name="units", version=1, uri="s3://example/rows.parquet", key=("row_id",), label="units",
+        label_dtype="float", primary="rmse", test="part == 'test'", auxiliary=("bias", "wape"),
+    )
+    resolution = project.plan(MODEL)
+    plan = resolution.execution_plan(load_dataset(resolution.request.dataset), package_digest="wheel")
+    assert project.restore_request(plan, package_digest="wheel").board is None
+    del plan["board"]  # A plan that was saved before the field.
+    assert project.restore_request(plan, package_digest="wheel").board is None
+    plan["board"] = json.loads(json.dumps(asdict(board)))
+    assert project.restore_request(plan, package_digest="wheel").board == board
 
 
 def test_plan_identity_and_scored_population(project):
