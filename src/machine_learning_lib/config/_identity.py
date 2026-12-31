@@ -59,6 +59,14 @@ def _digest(value: object) -> str:
     return sha256(canonical.encode()).hexdigest()
 
 
+def request_body(request: ResolvedRequest) -> dict:
+    """Turn a request into plain values. One without a board keeps the digests of older versions."""
+    body = asdict(request)
+    if request.board is None:
+        del body["board"]
+    return body
+
+
 @dataclass(frozen=True)
 class Resolution:
     request: ResolvedRequest
@@ -70,7 +78,7 @@ class Resolution:
     task_logging: bool | None = None
 
     def _body(self, snapshot_digest, membership_digest, package_digest) -> dict:
-        body = asdict(self.request)
+        body = request_body(self.request)
         data = body["dataset"]
         data["uri"] = str(data["uri"])
         for key in ("train_period", "test_period", "label_condition", "label_definition"):
@@ -78,6 +86,10 @@ class Resolution:
                 data[key] = _expression(data[key])
         data["filters"] = [_expression(value) for value in data["filters"]]
         data["eval_filters"] = [_expression(value) for value in data["eval_filters"]]
+        if board := body.get("board"):
+            for key in ("test", "validation", "where"):
+                if board[key]:
+                    board[key] = _expression(board[key])
         trainer = body["trainer"]
         trainer["train_filters"] = [_expression(value) for value in trainer["train_filters"]]
         body["snapshot"] = snapshot_digest
@@ -121,6 +133,9 @@ class Resolution:
         del body["request_id"]
         data = body["dataset"]
         del data["uri"]
+        board = body.get("board")
+        if board:
+            del board["uri"]
         recipe = {k: body[k] for k in ("problem", "dataset", "pipeline", "trainer", "evaluation")}
         policy = {
             "evaluation": body["evaluation"],
@@ -132,18 +147,25 @@ class Resolution:
             "score_on": self.request.options.score_on,
             "optimize": self.request.trainer.optimize,
             "direction": self.request.trainer.direction,
-            "label": (
-                {"definition": data["label_definition"], "dtype": data["label_dtype"]}
-                if data["label_definition"]
-                else data["label_condition"] or {"column": data["label_column"]}
-            ),
-            "horizon": data["horizon_days"],
-            "weights": data["scoring_weight_column"],
-            "eval_filters": data["eval_filters"],
-            "target": {
-                k: body["pipeline"][k] for k in ("units", "scale", "classes", "positive_class")
-            },
         }
+        if board:
+            # The leaderboard fixes the answer and the rows that count, whatever the config says.
+            policy["board"] = {k: board[k] for k in ("label", "label_dtype", "where")}
+        else:
+            policy |= {
+                "label": (
+                    {"definition": data["label_definition"], "dtype": data["label_dtype"]}
+                    if data["label_definition"]
+                    else data["label_condition"] or {"column": data["label_column"]}
+                ),
+                "horizon": data["horizon_days"],
+                "weights": data["scoring_weight_column"],
+                "eval_filters": data["eval_filters"],
+                "target": {
+                    k: body["pipeline"][k]
+                    for k in ("units", "scale", "classes", "positive_class")
+                },
+            }
         return {
             "recipe": _digest(recipe),
             "evaluation": _digest(policy),
@@ -167,14 +189,18 @@ class Resolution:
 
             validate_segments(self.request.segments, segment_schema(scores))
             body["segment_digest"] = segment_digest(self.request.segments)
-        required = sorted(
-            {
-                name.removeprefix("context.")
-                for definition in self.metric_definitions.values()
-                for name in definition["inputs"]
-                if name.startswith("context.")
-            }
-        )
+        required = {
+            name.removeprefix("context.")
+            for definition in self.metric_definitions.values()
+            for name in definition["inputs"]
+            if name.startswith("context.")
+        }
+        board = self.request.board
+        if board:
+            from ..evaluation.entry import where_columns
+
+            required.update(where_columns(board.where, scores.context))
+        required = sorted(required)
         fields = [scores.y.rename("target")]
         if scores.sample_weight is not None:
             fields.append(scores.sample_weight.rename("weight"))
@@ -192,8 +218,9 @@ class Resolution:
             ]
         )
         body["partitions"] = asdict(dataset.manifest)
-        # Evaluation filters run after assignment. Ranking verifies actual scored keys.
-        if self.request.options.score_on == "test" and self.request.dataset.eval_filters:
+        # Evaluation filters run after assignment, and a leaderboard has its own order of rows.
+        # Ranking verifies actual scored keys.
+        if self.request.options.score_on == "test" and (self.request.dataset.eval_filters or board):
             body["scored_keys"] = scores.keys.tolist()
         body["fingerprints"] = fingerprints
         return json.loads(json.dumps(body, default=_json_scalar, allow_nan=False))

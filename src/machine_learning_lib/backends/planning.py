@@ -1,18 +1,21 @@
 """Resolve task data and the project reference inside the isolated worker."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from ..config._yaml import read_yaml
-from ..data import load_dataset
+from ..data import FoldDataset, load_dataset
+from ..evaluation.entry import board_rows, where_columns
 from ..ranking import freeze, leaderboard_spec, resolve_logging
 from ..tasks.experiments import experiment_dataset
+from ..types import Batch
 
 
 def task_dataset(project, request, frame=None, replay=None):
     policy = request.trainer
     params = request.options.parameters
     folded = request.task == "cross_validation" or params.get("cv") == "cross_validation"
-    return load_dataset(
+    dataset = load_dataset(
         experiment_dataset(request),
         registry=project.registry,
         frame=frame,
@@ -25,6 +28,52 @@ def task_dataset(project, request, frame=None, replay=None):
         score_only=request.options.score_on if request.task == "evaluate" else None,
         replay=replay["plan"]["partitions"] if replay else None,
     )
+    return on_board(dataset, request)
+
+
+def on_board(dataset, request):
+    """Put the scoring batch on the rows of the leaderboard, in its order and with its answer.
+
+    The manifest stays the one of the model.
+    """
+    board = request.board
+    if board is None:
+        return dataset
+    split = request.options.score_on
+    batch = dataset.scoring_data(split)
+    rows = board_rows(board, split, columns=())
+    names = list(batch.keys.names)
+    same_key = names == list(board.key)
+    found = batch.keys.get_indexer(rows.index) if same_key else [-1] * len(rows)
+    missing = sum(position < 0 for position in found)
+    extra = len(batch.keys) - (len(rows) - missing)
+    if missing or extra:
+        reason = (
+            f"{request.model_name} has {len(batch.keys)} {split} rows and the leaderboard "
+            f"{board.name} has {len(rows)}: {missing} rows of the leaderboard are missing and "
+            f"{extra} are not on it. Check dataset.filters, trainer.filters.eval and the {split} "
+            "rows of the config"
+        )
+        if not same_key:
+            reason += f". Its key is {names} and the key of the leaderboard is {list(board.key)}"
+        raise ValueError(reason)
+
+    def in_order(frame):
+        return None if frame is None else frame.iloc[found].set_axis(rows.index)
+
+    context = None
+    if read := where_columns(board.where, rows):
+        context = rows[read]
+        context.attrs["types"] = rows.attrs["types"]
+    scored = Batch(
+        X=in_order(batch.X),
+        y=rows[board.label],
+        context=context,
+        inference_context=in_order(batch.inference_context),
+    )
+    if isinstance(dataset, FoldDataset):
+        return replace(dataset, test=scored)
+    return replace(dataset, batches={**dataset.batches, split: scored})
 
 
 def board_spec(project, name=None):
@@ -61,6 +110,9 @@ def bind_board(project, resolution, plan, frame, override, files=None):
         return
     spec = board_spec(project, board.name)
     plan["leaderboard"]["version"] = spec.version
+    if resolution.request.board and plan["options"]["score_on"] != "test":
+        plan["log_to_leaderboard"] = False  # A leaderboard ranks scores on its test rows.
+        return
     if plan["task"] == "train" and plan["model_name"] == spec.reference:
         baseline = plan
     else:

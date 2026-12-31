@@ -9,10 +9,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+import machine_learning_lib as ml
+from machine_learning_lib.backends import local
 from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
 from machine_learning_lib.config import ConfigError, open_project
 from machine_learning_lib.ranking import Reference
+from machine_learning_lib.results._store import _request
 from machine_learning_lib.types import BoardSpec
 
 SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
@@ -191,3 +194,129 @@ def test_a_board_keeps_a_history_that_is_set_and_asks_none_of_an_evaluation(bloc
     outputs = project.plan("low", task="evaluate").request.options.outputs
     assert outputs == {"predictions": True}
     assert project.board_uri("low") is None
+
+DAYS = pd.to_datetime([f"2026-01-0{d}" for d in (1, 2, 3, 4, 5)] + [f"2026-02-0{d}" for d in (6, 5, 4, 3, 2, 1)]).date
+RANKED = {"test/rmse": pytest.approx(1.2**0.5), "test/bias": pytest.approx(-0.2), "test/wape": pytest.approx(0.2)}
+
+def prints(plan):
+    return [plan["fingerprints"][name] for name in ("evaluation", "scoring")]
+
+def test_another_file_in_another_order_is_the_same_entry(blocks):
+    # low reads its own file, without the columns of the leaderboard, and orders its test rows by date.
+    ROWS.drop(columns=["even", "stock"]).assign(day=DAYS).to_parquet(blocks / "low.parquet", index=False)
+    body = config("low")
+    body["dataset"]["source"] = {"uri": "low.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    body["dataset"]["split"] = {"method": "time_based", "time_col": "day", "validation_start": "2026-01-03"}
+    write(blocks, "low", body)
+    low, result, evidence = scored(blocks, "low")
+    even, _, _ = scored(blocks, "even")
+    assert low["partitions"]["partitions"]["test"] == ["t6", "t5", "t4", "t3", "t2", "t1"]
+    assert low["scored_keys"] == even["scored_keys"] == ["t1", "t2", "t3", "t4", "t5", "t6"]
+    assert prints(low) == prints(even) and evidence == (prints(even)[1],) and key_of(low) == key_of(even)
+    # Five rows count. low says 3, 0, 5, 8 and 0 for 4, 0, 6, 10 and 0. t5 has no stock.
+    assert result.metrics == RANKED and result.diagnostics["counts"] == {"rows": 6, "counted_rows": 5}
+    assert result.tables["predictions"].index.tolist() == ["t1", "t2", "t3", "t4", "t5", "t6"]
+
+def test_what_the_two_fingerprints_cover(blocks):
+    plain, _, _ = scored(blocks, "even")
+    # The label of the config is not what is measured. The answer comes from the leaderboard.
+    body = config("even")
+    body["dataset"]["label"] = {"definition": "units * 1", "dtype": "float"}
+    write(blocks, "even", body)
+    relabelled, _, _ = scored(blocks, "even")
+    assert prints(relabelled) == prints(plain)
+    assert relabelled["fingerprints"]["recipe"] != plain["fingerprints"]["recipe"]
+    # A column that where reads is part of the scored rows. Here t5 gets stock.
+    ROWS.assign(stock=[1, 1, 1, 1, 1, 5, 5, 5, 5, 5, 5]).to_parquet(blocks / "rows.parquet", index=False)
+    restocked, _, _ = scored(blocks, "even")
+    assert prints(restocked)[0] == prints(plain)[0] and prints(restocked)[1] != prints(plain)[1]
+
+def test_other_rows_than_those_of_the_leaderboard_are_refused(blocks):
+    body = config("low")
+    body["dataset"]["filters"] = ["row_id != 't6'"]
+    write(blocks, "low", body)
+    with pytest.raises(ValueError, match="low has 5 test rows and the leaderboard units has 6"):
+        scored(blocks, "low")
+
+def test_folds_get_the_metrics_on_their_own_rows(blocks):
+    body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
+    body["dataset"]["source"] = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    write(blocks, "low", body)
+    _, result, _ = scored(blocks, "low", task="cross_validation")
+    assert {k: result.metrics[k] for k in RANKED} == RANKED and "validation/rmse" in result.metrics
+    assert result.tables["folds"]["test_rows"].tolist() == [6, 6]
+    assert result.diagnostics["folds"][0]["counts"] == {"rows": 6, "counted_rows": 5}
+
+def test_a_run_on_the_validation_rows_is_not_reserved(blocks):
+    # even is the reference of the leaderboard. Today freeze refuses its plan when it is not scored on test.
+    write(blocks, "even", config("even", tasks={"train": {"score_on": "validation"}}))
+    plan, result, evidence = scored(blocks, "even")
+    assert set(result.metrics) == {"validation/rmse", "validation/bias", "validation/wape"}
+    assert plan["log_to_leaderboard"] is False and "ranking_reference" not in plan
+    assert plan["leaderboard"] == {"name": "units", "enabled": True, "version": 1}
+    assert result.headline is None and evidence == ()
+
+def test_a_plan_without_a_board_is_the_plan_of_before(shop):
+    board = {"name": "units", "version": 1, "reference": "low", "compare": "test_rows"}
+    write(shop, "leaderboard.yaml", {**board, "checks": {"mae": {"max": 1.0}}})
+    write(shop, "low", config("low", **OLD))
+    plan, _, _ = scored(shop, "low")
+    assert "board" not in plan
+    assert plan["fingerprints"]["run"] == "2206cbb46fa0e99660aa9066f71aa5b1833a196c05a996a9bcdde2ca34e67a63"
+    project = open_project(shop)
+    # The store digests the request too, and a saved plan is read back without the key.
+    request = project.restore_request(plan)
+    assert request.board is None and "board" not in _request(request, None)[0]
+
+def test_the_answer_and_the_types_of_the_leaderboard_reach_the_scoring(blocks):
+    # sold is stored as 0 and 1. The leaderboard reads it as bool and the config as int.
+    rows = ROWS.assign(sold=[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0])
+    rows.to_parquet(blocks / "rows.parquet", index=False)
+    dataset = {**BOARD["dataset"], "label": {"definition": "sold", "dtype": "bool"}}
+    metrics = {"where": "sold == 1", "primary": "brier_score"}
+    write(blocks, "leaderboard.yaml", {**BOARD, "dataset": dataset, "metrics": metrics, "gates": []})
+    for name in ("low", "even"):
+        body = config(name, problem="binary", pipeline={"estimator": {"name": "logistic_regression"}})
+        body["dataset"]["label"] = {"definition": "sold", "dtype": "int"}
+        write(blocks, name, body)
+    project = open_project(blocks)
+    batch = task_dataset(project, project.plan("low").request).test
+    assert batch.y.dtype == bool and batch.sample_weight is None
+    assert list(batch.context) == ["sold"] and batch.context.attrs["types"]["sold"] == "BIGINT"
+    _, result, evidence = scored(blocks, "low")
+    assert result.diagnostics["counts"] == {"rows": 6, "counted_rows": 4} and len(evidence) == 1
+    chance = result.tables["predictions"]["probability"][["t1", "t3", "t4", "t5"]]
+    assert result.metrics == {"test/brier_score": pytest.approx(((1 - chance) ** 2).mean())}
+
+def test_a_config_with_another_key_than_the_leaderboard_is_refused(blocks):
+    ROWS.rename(columns={"row_id": "id"}).to_parquet(blocks / "low.parquet", index=False)
+    body = config("low")
+    body["dataset"].update(key=["id"], source={**SOURCE, "uri": "low.parquet"})
+    write(blocks, "low", body)
+    with pytest.raises(ValueError, match=r"6 are not on it.*key is \['id'\].*\['row_id'\]"):
+        scored(blocks, "low")
+
+def test_a_run_and_its_replay_read_the_rows_of_the_leaderboard_from_s3(blocks, monkeypatch):
+    uri = "s3://example/board/rows.parquet"
+    source = {**BOARD["dataset"]["source"], "uri": uri}
+    write(blocks, "leaderboard.yaml", {**BOARD, "dataset": {**BOARD["dataset"], "source": source}})
+    copies = [blocks / "first.parquet", blocks / "second.parquet"]
+
+    def fetch(address, *, cache_dir):
+        assert address == uri
+        copies[0].write_bytes((blocks / "rows.parquet").read_bytes())
+        return copies[0]
+
+    monkeypatch.setattr(local, "cached_file", fetch)
+    run = ml.run("low", project=blocks)
+    plan = ml.inspect_run(run.run_id, project=blocks)["plan"]
+    assert (plan["board_uri"], plan["board"]["uri"]) == (uri, str(copies[0]))
+    assert run.metrics == RANKED
+    # The copy of the training may be gone. The replay gets its own.
+    copies.pop(0).unlink()
+    again = ml.run("low", project=blocks, task="evaluate", source_run_id=run.run_id)
+    plan = ml.inspect_run(again.run_id, project=blocks)["plan"]
+    assert (plan["board_uri"], plan["board"]["uri"]) == (uri, str(copies[0]))
+    assert again.metrics == run.metrics
+    ranked = [row for row in ml.leaderboard("units", project=blocks)["entries"] if row["rank"]]
+    assert [row["run_id"] for row in ranked] == [run.run_id]

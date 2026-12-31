@@ -5,7 +5,8 @@ from functools import cached_property
 import pandas as pd
 
 from ..contracts.tasks import trainer_batches
-from ..evaluation.pipeline import score_predictions
+from ..evaluation.entry import score_entry
+from ..evaluation.pipeline import check_labels, score_predictions
 from ..pipeline import Pipeline
 from ..training import FitResult, Trainer
 from ..types import Diagnostics, TrainingData
@@ -28,6 +29,7 @@ class LocalTaskContext:
         self.options = request.options
         self._dataset = dataset
         self._pipeline = None
+        self._scored = None
         self.predictor = predictor
         self._observe_test = observe_test
         self._frozen_scoring = frozen_scoring or {}
@@ -131,21 +133,44 @@ class LocalTaskContext:
         batch = self._dataset.scoring_data(split)
         if split == "test" and self._observe_test is not None:
             self._observe_test(batch)
+        self._scored = batch
         return batch
+
+    def _score_on_board(self, schema, batch, predictions):
+        """Score the rows of the leaderboard, which on_board put in the scoring batch."""
+        board = self.request.board
+        check_labels(schema, batch)
+        rows = batch.y.to_frame(board.label)
+        if batch.context is not None:
+            rows = batch.context.assign(**{board.label: batch.y})
+            # pandas can drop them, and where is bound to the types of the file.
+            rows.attrs["types"] = batch.context.attrs["types"]
+        return score_entry(
+            board,
+            rows,
+            predictions,
+            registry=self.project.registry,
+            positive_class=schema.positive_class,
+            **self._frozen_scoring,
+        )
 
     def evaluate(self, batch, predictions, *, include_segments=True):
         schema = (self.predictor or self._pipeline).output_schema
-        report = score_predictions(
-            schema,
-            batch,
-            predictions,
-            self.request.evaluation,
-            registry=self.project.registry,
-            segments=self.request.segments
-            if include_segments and self.options.outputs.get("segments")
-            else None,
-            **self._frozen_scoring,
-        )
+        if self.request.board is not None and batch is self._scored:
+            report = self._score_on_board(schema, batch, predictions)
+        else:
+            # Without a leaderboard of blocks, or on other rows such as those of a fold.
+            report = score_predictions(
+                schema,
+                batch,
+                predictions,
+                self.request.evaluation,
+                registry=self.project.registry,
+                segments=self.request.segments
+                if include_segments and self.options.outputs.get("segments")
+                else None,
+                **self._frozen_scoring,
+            )
         objective = self.request.trainer.optimize
         if objective not in report.scalars:
             raise ValueError(f"Undefined objective {objective}: {report.undefined.get(objective)}")

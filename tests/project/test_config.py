@@ -251,8 +251,7 @@ def test_a_saved_plan_brings_back_the_board(project):
     )
     resolution = project.plan(MODEL)
     plan = resolution.execution_plan(load_dataset(resolution.request.dataset), package_digest="wheel")
-    assert project.restore_request(plan, package_digest="wheel").board is None
-    del plan["board"]  # A plan that was saved before the field.
+    assert "board" not in plan  # Like a plan that was saved before the field.
     assert project.restore_request(plan, package_digest="wheel").board is None
     plan["board"] = json.loads(json.dumps(asdict(board)))
     assert project.restore_request(plan, package_digest="wheel").board == board
