@@ -67,7 +67,7 @@ tasks:
     outputs: {predictions: true, training_history: true, feature_importance: true}
 ```
 
-In a folder whose [leaderboard file has a `metrics` block](experiments.md#a-file-with-a-metrics-block), the file sets the metrics and the objective. A config there leaves out `evaluation` and `trainer.strategy`, and every run saves its predictions.
+When a [leaderboard file has a `metrics` block](experiments.md#a-file-with-a-metrics-block), it sets the metrics and the objective of every config on it. Such a config leaves out `evaluation` and `trainer.strategy`, and every run saves its predictions and its training history.
 
 Two built-in metrics compare totals of a regression. `bias` is the total forecast divided by the total answer, minus one. It has no better side, so it cannot be an objective or a tie-break. `wape` is the sum of the absolute errors divided by the total answer, and lower is better. Both are undefined when the answer adds up to zero or less. Neither takes scoring weights.
 

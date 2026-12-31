@@ -276,7 +276,7 @@ Use `--agent` or `ML_AGENT` to distinguish competitors. The default is `local`. 
 
 #### A file with a `metrics` block
 
-A `metrics` block makes the leaderboard file say how every config of its folder is measured. A file without the block works as described above. This made-up file ranks forecasts of the units that a small shop sells:
+A `metrics` block makes the leaderboard file say how every config on it is measured. A file without the block works as described above. This made-up file ranks forecasts of the units that a small shop sells:
 
 ```yaml
 name: units
@@ -296,7 +296,7 @@ metrics:
   auxiliary: [bias, wape]  # Shown. They never rank.
 segments:  # Named parts of the rows.
   low_stock: stock <= 2
-gates:  # The values that pass. Give min, max or both.
+gates:  # The values that pass, the limits included. Give min, max or both.
   - {metric: bias, min: -0.10, max: 0.10}
   - {metric: bias, segment: low_stock, min: -0.25, max: 0.25}
 tie_within: 0.01
@@ -305,13 +305,13 @@ notes: The simplest model wins a tie.
 
 The file has no `compare`, `vary` or `checks`, and one that mixes them with a `metrics` block is refused. `budget` works as in any leaderboard file.
 
-**The rows.** Leave `key`, `label` and the `test` and `validation` conditions out when the rows were saved by [`ml task prepare`](../README.md#prepare-a-dataset-once-and-train-several-configs), which records them. The `validation` condition is needed only by runs that score validation. The key must be unique, and every scored row needs an answer. A condition compares columns with `==`, `!=`, `<`, `<=`, `>`, `>=` or `in`, and joins comparisons with `and`, `or` and `not`. A true or false column alone is also a condition.
+**The rows.** Leave `key`, `label` and the `test` and `validation` conditions out when the source is a Parquet file of rows from [`ml task prepare`](../README.md#prepare-a-dataset-once-and-train-several-configs): the one that it saved in S3, or an export of its rows. The columns of that file give them. A project without a SageMaker profile keeps its prepared rows in `dataset.duckdb`, which a leaderboard cannot name, so export them to Parquet first. For any other Parquet file, write `key`, `label` and `test`. The `validation` condition is needed only by runs that score validation. The key must be unique, and every scored row needs an answer. A condition compares columns with `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` or `not in`, finds missing values with `is None` and `is not None`, and joins comparisons with `and`, `or` and `not`. A true or false column alone is also a condition.
 
-**The metrics.** Use metrics that read the prediction and the answer. Evaluators and metrics that read a context column are refused. The primary and the tie-breaks need a better side. `bias` is the total forecast divided by the total answer, minus one. It has no better side, so put it in `auxiliary` and limit it with a gate. `wape` is the sum of the absolute errors divided by the total answer, and lower is better. Both are undefined when no row counts or the answer adds up to zero or less.
+**The metrics.** Use metrics that read the prediction and the answer. Evaluators and metrics that read a context column are refused. The primary and the tie-breaks need a better side. `bias` is the total forecast divided by the total answer, minus one. It has no better side, so put it in `auxiliary` and limit it with a gate. `wape` is the sum of the absolute errors divided by the total answer, and lower is better. Both are undefined when the answer adds up to zero or less. A run is refused before any fit when `where` leaves none of its scored rows, or when a metric that compares numbers, such as `rmse`, meets a `bool` answer.
 
 **The configs.** They leave out `evaluation`, `trainer.strategy` and `dataset.scoring_weight_column`, in the config and in every parent. Otherwise the command stops and names the leaderboard. A positive class other than 1 is refused too. This also holds for a config with `leaderboard: {enabled: false}`. Each run saves its predictions and the training history that the estimator gives, whatever the `outputs` of the config say.
 
-**The entries.** Each one is scored on the rows of `dataset`, in the order of their key. So entries compare whatever data, inputs or kind of model made them. The test rows of a config must be exactly those of the leaderboard, by key. Otherwise the run is refused with both counts. A run with `score_on: validation` gets the same metrics on the validation rows and no place in the ranking. In cross-validation and the search tasks, the validation scores of the folds use all their rows, not only those of `where`.
+**The entries.** Each one is scored on the rows of `dataset`, in the order of their key. So entries compare whatever their training data, inputs or estimator, as long as they have the same `problem`. When the leaderboard uses a metric of the project's own code, they also need the same version of that code. The test rows of a config must be exactly those of the leaderboard, by key. Otherwise the run is refused with both counts. A run with `score_on: validation` gets the same metrics on the validation rows and no place in the ranking. Its validation rows must be exactly those of the leaderboard too. In cross-validation and the search tasks, the validation scores of the folds use all their rows, not only those of `where`.
 
 **Gates and segments.** `ml leaderboard` adds `metrics`, with the role of each name, and shows the gates under `rules.gates`. Each ranked entry has `failed_gates`, with the `metric`, `value`, `min` and `max` of each gate that it fails. With `tie_within`, it also has `tied_for_first`, read as above with gates in place of checks. A failed gate only marks an entry. The entry keeps its place, and nothing turns a gate off for one entry. Segments and the gates on a segment are checked for errors but not scored yet: such a gate has the status `not scored yet`.
 
