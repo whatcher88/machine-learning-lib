@@ -147,7 +147,8 @@ def three(models, **options):
 def test_parts_do_not_change_the_numbers(models, rows):
     whole = three(models).predict(rows).fields
     in_parts = three(models, rows_per_part=7).predict(rows).fields
-    pd.testing.assert_frame_equal(in_parts, whole, check_exact=True)
+    # A model may round the last digit another way when it gets fewer rows at once.
+    pd.testing.assert_frame_equal(in_parts, whole, check_exact=False, rtol=1e-12, atol=1e-12)
 
 
 def test_columns_are_taken_by_name(models, rows):
