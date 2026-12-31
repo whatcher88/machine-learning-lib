@@ -67,7 +67,7 @@ def arguments(command, sub):
         sub.add_argument("--version", type=int)
         sub.add_argument("--include-failures", action="store_true")
     if command == "leaderboard":
-        sub.add_argument("name")
+        sub.add_argument("name", nargs="?", help="Left out, the leaderboard of the folder")
         sub.add_argument("--source", choices=("local", "wandb"), default="local")
         sub.add_argument("--task")
         sub.add_argument("--fold-plan")

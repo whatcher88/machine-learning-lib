@@ -27,7 +27,13 @@ def task_dataset(project, request, frame=None, replay=None):
     )
 
 
-def board_spec(project, name):
+def board_spec(project, name=None):
+    """Read the leaderboard of the folder, or else the named one of the shared folder."""
+    own = project.board_name()
+    if own is not None:
+        if name is not None and name != own:
+            raise ValueError(f"The leaderboard of this folder is {own}, not {name}")
+        return LeaderboardSpec.model_validate(read_yaml(project.board_file)[0])
     if not name or Path(name).name != name or name in {".", ".."}:
         raise ValueError("Expected a leaderboard name")
     data, _ = read_yaml(project.leaderboards / f"{name}.yaml")
@@ -51,7 +57,7 @@ def bind_board(project, resolution, plan, frame, override, files=None):
     plan["log_to_leaderboard"] = enabled
     if not board:
         return
-    if not enabled and not (project.leaderboards / f"{board.name}.yaml").is_file():
+    if not enabled and not project.board_path(board.name).is_file():
         return
     spec = board_spec(project, board.name)
     plan["leaderboard"]["version"] = spec.version

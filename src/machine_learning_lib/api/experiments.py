@@ -102,12 +102,26 @@ def compare_runs(baseline_run_id, run_id, *, project=None, segments=False):
 
 
 def leaderboard(
-    name, *, project=None, version=None, task=None, fold_plan=None, source="local", tracker=None
+    name=None,
+    *,
+    project=None,
+    version=None,
+    task=None,
+    fold_plan=None,
+    source="local",
+    tracker=None,
 ):
-    """Verify provider copies against local evidence before including remote scores."""
+    """Verify provider copies against local evidence before including remote scores.
+
+    Without a name, read the leaderboard that the folder of the model holds.
+    """
     if source not in {"local", "wandb"}:
         raise ValueError("Expected a local or wandb leaderboard")
     handle = _project(project)
+    own = handle.board_name()
+    name = name or own
+    if not name:
+        raise ValueError("Name a leaderboard, or add leaderboard.yaml to the folder of the model")
     store = result_store(handle)
     if version is None:
         version = board_spec(handle, name).version
@@ -139,7 +153,7 @@ def leaderboard(
     body = asdict(board)
     # The file can change how to read the ranking of its own version. Others keep what was saved.
     rules = spec
-    if (handle.leaderboards / f"{name}.yaml").is_file():
+    if own == name if own is not None else handle.board_path(name).is_file():
         saved = board_spec(handle, name)
         rules = saved if saved.version == version else spec
     ranked = [row for row in body["entries"] if row["rank"] is not None]
@@ -175,6 +189,8 @@ def leaderboard(
 def findings(run_id=None, *, project=None, name=None, include_failures=False, version=None):
     handle = _project(project)
     store = result_store(handle)
+    if not name and not run_id:
+        name = handle.board_name()
     if bool(name) == bool(run_id):
         raise ValueError("Select a leaderboard or one run ID")
     if run_id:
