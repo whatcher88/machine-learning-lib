@@ -137,3 +137,11 @@ def test_bias_and_wape_need_rows_and_an_answer_that_adds_up(name):
     assert report.undefined == {name: "the answer adds up to zero"} and list(report.scalars) == ["mae"]
     with pytest.raises(metrics.UndefinedMetric, match="no rows"):
         getattr(metrics, name)(pd.Series([], dtype=float), pd.Series([], dtype=float))
+
+
+@pytest.mark.parametrize("name", ["bias", "wape"])
+def test_bias_and_wape_need_an_answer_that_adds_up_to_more_than_zero(name):
+    from machine_learning_lib.evaluation import metrics
+
+    with pytest.raises(metrics.UndefinedMetric, match="the answer adds up to less than zero"):
+        getattr(metrics, name)(pd.Series([-2.0, 1.0]), pd.Series([1.0, 1.0]))

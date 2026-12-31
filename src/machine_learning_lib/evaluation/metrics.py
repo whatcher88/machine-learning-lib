@@ -58,6 +58,8 @@ def _totals(actual, predicted):
     total = y.sum()
     if total == 0:
         raise UndefinedMetric("the answer adds up to zero")
+    if total < 0:
+        raise UndefinedMetric("the answer adds up to less than zero")
     return y, p, total
 
 
