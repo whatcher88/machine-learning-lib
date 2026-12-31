@@ -9,6 +9,7 @@ import operator
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import reduce
+from math import isfinite
 
 import numpy as np
 import pandas as pd
@@ -38,7 +39,12 @@ def _check(node: ast.expr, names: set[str]) -> None:
     if isinstance(node, ast.Name) and node.id not in FUNCTIONS:
         names.add(node.id)
     elif isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        pass
+        try:
+            usable = isfinite(float(node.value))
+        except OverflowError:
+            usable = False
+        if not usable:
+            raise ValueError("a number in it is too large")
     elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         _check(node.operand, names)
     elif isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
@@ -129,6 +135,9 @@ def parse_formula(source: str) -> Formula:
     try:
         tree = ast.parse(source.strip(), mode="eval").body
         _check(tree, names)
+        text = ast.unparse(tree)
+    except RecursionError:
+        raise ValueError(f"Invalid formula {source[:60]!r}...: it is too long to read") from None
     except (SyntaxError, ValueError) as exc:
         raise ValueError(f"Invalid formula {source!r}: {exc}") from exc
-    return Formula(ast.unparse(tree), tuple(sorted(names)), tree)
+    return Formula(text, tuple(sorted(names)), tree)

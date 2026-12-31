@@ -48,6 +48,7 @@ def test_formula_text_and_names():
     "max(units, 1, key=abs)", "max(*units)", "where(chance, 1, 0)", "where(chance < 1, 1)",
     "where(chance < 1, 1, 0, 2)", "max(chance < 1, 0)", "units + (chance < 1)", "units // 2",
     "units % 2", "+units", "[units]", "units, chance",
+    "units * 1e999", "units + " + "9" * 400, "-" * 2000 + "units",
 ])
 def test_invalid_formulas(source):
     with pytest.raises(ValueError, match="Invalid formula"):

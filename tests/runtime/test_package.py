@@ -10,7 +10,7 @@ from machine_learning_lib.pipeline.estimators.sklearn import (
     LogisticRegression,
     RandomForestClassifier,
 )
-from machine_learning_lib.runtime.package import Package
+from machine_learning_lib.runtime.package import Package, read_join
 from machine_learning_lib.types import FeatureSchema, Predictions, PredictionSchema
 
 CUTOFFS = "where(chance < sells_from, 0, where(size < regression_from, size, max(units, 0)))"
@@ -335,3 +335,46 @@ def test_closing_leaves_the_models_it_was_given(models, rows):
     with Package(models={"units": models["units"]}) as package:
         first = package.predict(rows).value
     pd.testing.assert_series_equal(package.predict(rows).value, first)
+
+
+@pytest.mark.parametrize("parameters", [[0.4], "abc", 3])
+def test_parameters_must_be_a_mapping(models, parameters):
+    with pytest.raises(ValueError, match="parameters"):
+        Package(
+            models={"units": models["units"]},
+            join={"formula": "units * k", "parameters": parameters},
+        )
+
+
+def test_numpy_numbers_are_numbers(models):
+    package = Package(
+        models={"units": models["units"]},
+        join={"formula": "units * k", "parameters": {"k": np.float64(2)}},
+    )
+    assert package.parameters == {"k": 2.0}
+
+
+def test_a_regression_on_another_scale_is_refused():
+    train = made_up(60, seed=4)
+    logs = fitted(ml.Regression(scale="log"), LinearRegression(), train, ["sold_before"], "units")
+    with pytest.raises(ValueError, match="'logs'.*log"):
+        Package(models={"logs": logs})
+
+
+def test_a_package_can_close_the_models_it_was_given():
+    closed = []
+    model = StandIn(constant("value", 1.0))
+    model.close = lambda: closed.append(True)
+    with Package(models={"units": model}, close_models=True):
+        pass
+    assert closed == [True]
+
+
+def test_read_join_needs_no_model():
+    formula, parameters = read_join(
+        ("chance", "units"), {"formula": "chance * k", "parameters": {"k": 2}}
+    )
+    assert formula.source == "chance * k"
+    assert parameters == {"k": 2.0}
+    with pytest.raises(ValueError, match="unit"):
+        read_join(("chance",), "chance * unit")
