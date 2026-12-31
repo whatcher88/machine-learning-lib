@@ -87,6 +87,7 @@ __all__ = [
     "load",
     "load_dataset",
     "load_pipeline",
+    "package",
     "project",
     "publish",
     "push_image",

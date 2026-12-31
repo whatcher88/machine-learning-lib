@@ -19,6 +19,7 @@ from .experiments import (
     sync,
 )
 from .images import build_image, push_image
+from .packages import SavedPackage, package
 from .projects import components, project
 from ..runtime.package import Package
 from .results import describe, export, get_run, inspect_run, load
@@ -26,6 +27,7 @@ from .runs import resolve, run, validate
 
 __all__ = [
     "Package",
+    "SavedPackage",
     "build_image",
     "chart",
     "compare_runs",
@@ -46,6 +48,7 @@ __all__ = [
     "list_experiments",
     "list_runs",
     "load",
+    "package",
     "project",
     "publish",
     "push_image",
