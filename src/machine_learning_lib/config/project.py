@@ -181,6 +181,11 @@ class Project:
 
         return load(uri, project=self, **kwargs)
 
+    def package(self, name: str, **kwargs):
+        from ..api import package
+
+        return package(name, project=self, **kwargs)
+
     def list_experiments(self, **kwargs):
         from ..api import list_experiments
 
