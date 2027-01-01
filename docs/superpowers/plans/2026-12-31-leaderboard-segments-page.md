@@ -453,8 +453,12 @@ Run on 31 December 2026 with the code of Tasks 1 to 5 (`0db29fe`), against the s
 
 So a run that a job of an older image sent is not disputed by a newer laptop, and the other way round. No image builds the record of a report.
 
+The probes were run again on the code after the review of the whole branch (`a717974`), with the same results.
+
 ## Looked at in a browser
 
 A page of made-up runs: one leaderboard with three segments, four ranked runs (one fails a gate on a segment, one has no report), one run that is not ranked, a segment without rows, a leaderboard whose only rules are gates on a segment with one limit each, a leaderboard with no ranked run, and a leaderboard of the old shape. Checked in the light and the dark theme: the ranking, "How to read it", "By segment" with each metric, a run opened, a comparison. No error in the console.
 
 With the same data, the page of the old script and the page of the new script have the same HTML in every view of the leaderboard of the old shape (leaderboard, both runs, comparison, experiments, experiment, logbook), and in the views of the other leaderboard that should not change (the run that is not ranked, experiments, experiment, logbook). The charts were left out of that comparison, because they are drawn to the width of the window.
+
+After the review of the whole branch the look was repeated: a leaderboard of 33 scored entries opens its table by segment with 20 rows and a button for the rest, a run without scores names `ml segments` and `ml publish` with its ID, and the comparison of the old and the new script still gives the same HTML.
