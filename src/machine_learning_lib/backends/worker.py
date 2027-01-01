@@ -60,7 +60,21 @@ def _execute(work: Path, control) -> None:
         return
 
     replay = inputs.get("replay")
-    if replay:
+    entry, models = inputs.get("entry"), {}
+    if entry:
+        from .entries import model_schemas, staged
+
+        # Checked before anything else touches them. An entry has no config to plan from.
+        models = staged(work, entry)
+        resolution = project.entry_plan(
+            entry,
+            model_schemas(models),
+            score_on=inputs["score_on"],
+            profile=inputs["profile"],
+            request_id=inputs["request_id"],
+            files=inputs["files"],
+        )
+    elif replay:
         resolution = project.replay_plan(
             replay["plan"],
             package_digest=wheel.sha256 if wheel else None,
@@ -77,7 +91,7 @@ def _execute(work: Path, control) -> None:
         )
     request = resolution.request
     source = None
-    if request.task == "evaluate":
+    if request.task == "evaluate" and not entry:
         source = verify_archive(
             (work / "source.tar.gz").read_bytes(), trusted_sha256=inputs["source_sha256"]
         )
@@ -111,6 +125,8 @@ def _execute(work: Path, control) -> None:
     plan["parent_digests"] = {str(k): v for k, v in resolution.parent_digests.items()}
     if inputs["source_sha256"]:
         plan["source_sha256"] = inputs["source_sha256"]
+    if entry:
+        plan["entry"] = entry
     plan["fingerprints"]["run"] = sha256(
         json.dumps(
             [
@@ -151,6 +167,12 @@ def _execute(work: Path, control) -> None:
                     cache_dir=Path(inputs["cache_dir"]),
                 )
             )
+        if entry:
+            from .entries import open_entry
+
+            predictor = stack.enter_context(
+                open_entry(entry, models, cache_dir=Path(inputs["cache_dir"]))
+            )
         result, evidence = execute_task(
             project,
             request,
@@ -169,6 +191,8 @@ def _execute(work: Path, control) -> None:
             result = replace(
                 result, diagnostics={**result.diagnostics, "source_sha256": inputs["source_sha256"]}
             )
+        if entry:
+            result = replace(result, diagnostics={**result.diagnostics, "entry": entry})
         if result.model is not None:
             data = archive_model(result.model, request, wheel, lock)
             (work / "model.tar.gz").write_bytes(data)

@@ -2,13 +2,13 @@
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 from ..artifacts import verify_archive
+from ..backends.entries import open_models
 from ..config import ConfigError
 from ..config.packages import read_package_file
-from ..runtime import load_verified
 from ..runtime.package import Package, read_join
 from .locations import model_location, resolve_archive, result_store
 from .projects import _project
@@ -26,17 +26,10 @@ class SavedPackage:
     join: dict
 
 
-def _open(archives: dict, join, *, isolated: bool, cache_dir: Path | None) -> Package:
-    """Open every model, in the order given, as one package that closes them."""
-    opened = {}
-    try:
-        for name, archive in archives.items():
-            opened[name] = load_verified(archive, isolated=isolated, cache_dir=cache_dir)
-        return Package(models=opened, join=join, close_models=True)
-    except BaseException:
-        for model in opened.values():
-            model.close()
-        raise
+def run_of(location) -> str | None:
+    """The run that a resolved reference names, or None for a file."""
+    is_run = isinstance(location, str) and location.startswith("duckdb:")
+    return urlsplit(location).path.split("/")[1] if is_run else None
 
 
 def package(
@@ -64,7 +57,6 @@ def package(
                 f"{file.path}: the model {model!r} is not a saved model that this project "
                 f"can open. Its reference is {reference!r}: {exc}"
             ) from exc
-        is_run = isinstance(location, str) and location.startswith("duckdb:")
         archives[model] = archive
         models.append(
             {
@@ -72,11 +64,11 @@ def package(
                 "sha256": archive.sha256,
                 "size_bytes": len(archive.data),
                 "project": owner.marker.project_name,
-                "run": urlsplit(location).path.split("/")[1] if is_run else None,
+                "run": run_of(location),
             }
         )
     try:
-        _open(archives, join, isolated=isolated, cache_dir=cache_dir).close()
+        open_models(archives, join, isolated=isolated, cache_dir=cache_dir).close()
     except ValueError as exc:
         raise ConfigError(f"{file.path}: {exc}") from exc
     # The models are a list because their order is the order of the columns.
@@ -92,9 +84,13 @@ def package(
     return SavedPackage(name, version, digest, created, tuple(models), join)
 
 
-def open_package(name: str, project, *, isolated: bool = False, cache_dir=None) -> Package:
-    """Open the newest saved version of a package from the copies it was saved with."""
-    _, document, stored = result_store(project).read_package(name)
+def saved_package(name: str, project) -> tuple[int, str, dict, dict]:
+    """The newest saved version of a package.
+
+    Return its number, the SHA-256 of its document, the document and the checked model
+    of each name.
+    """
+    version, document, stored = result_store(project).read_package(name)
     body = json.loads(document)
     if body.get("schema_version") != 1 or body.get("name") != name:
         raise ValueError(f"The saved package {name!r} is not one this library can read")
@@ -105,4 +101,10 @@ def open_package(name: str, project, *, isolated: bool = False, cache_dir=None) 
         }
     except KeyError as exc:
         raise ValueError(f"The saved package {name!r} lacks the model {exc}") from exc
-    return _open(archives, body["join"], isolated=isolated, cache_dir=cache_dir)
+    return version, sha256(document).hexdigest(), body, archives
+
+
+def open_package(name: str, project, *, isolated: bool = False, cache_dir=None) -> Package:
+    """Open the newest saved version of a package from the copies it was saved with."""
+    _, _, body, archives = saved_package(name, project)
+    return open_models(archives, body["join"], isolated=isolated, cache_dir=cache_dir)

@@ -181,6 +181,11 @@ class Project:
 
         return load(uri, project=self, **kwargs)
 
+    def evaluate(self, entry: str, **kwargs):
+        from ..api import evaluate
+
+        return evaluate(entry, project=self, **kwargs)
+
     def package(self, name: str, **kwargs):
         from ..api import package
 
