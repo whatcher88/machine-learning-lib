@@ -229,7 +229,7 @@ Store the factor together with the correction cutoff, group key, input and outpu
 
 ## Tasks and results
 
-`TaskContext` is the narrow bridge between task code and shared services. It owns the resolved options and exposes partition access, a fresh pipeline builder, a trainer, evaluation and diagnostics. Tasks return data. Persistence is centralized. A custom task declares one result schema and whether it can produce a compatible leaderboard score.
+`TaskContext` is the narrow bridge between task code and shared services. It owns the resolved options and exposes partition access, a fresh pipeline builder, a trainer, evaluation and diagnostics. Tasks return data. Persistence is centralized. A custom task declares one result schema and whether it can produce a compatible leaderboard score. A result table cannot be named `segment_scores`: the results database keeps the scores by segment under that name.
 
 | Operation | Required invariant |
 |---|---|

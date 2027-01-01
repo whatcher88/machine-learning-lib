@@ -14,6 +14,7 @@ COMMANDS = {
     "folds": api.fold_summary,
     "compare": api.compare_runs,
     "leaderboard": api.leaderboard,
+    "segments": api.segments,
     "findings": api.findings,
     "publish": api.publish,
     "report": api.report,
@@ -72,6 +73,14 @@ def arguments(command, sub):
         sub.add_argument("--task")
         sub.add_argument("--fold-plan")
         sub.add_argument("--version", type=int)
+    if command == "segments":
+        sub.add_argument("name", nargs="?", help="Left out, the leaderboard of the folder")
+        sub.add_argument("--metric", help="Left out, the primary metric")
+        sub.add_argument(
+            "--entry",
+            action="append",
+            help="A run ID or a config name to open with every metric. Repeat it for more",
+        )
 
 
 def execute(command, kwargs):

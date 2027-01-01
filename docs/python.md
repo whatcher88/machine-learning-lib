@@ -34,6 +34,8 @@ ml run visits --request-id visits-light --json
 ml run visits --task evaluate --source-run-id RUN_ID --json
 ```
 
+When a [leaderboard file](experiments.md#a-file-with-a-metrics-block) names `segments`, which are parts of the rows given by a condition, `ml.segments(project=folder)` returns each ranked entry by segment for the primary metric, or for `metric="..."`. `ml.segments(project=folder, entry=["RUN_ID"])` returns every metric of the named entries. Both return the same data as [`ml segments`](experiments.md#read-the-scores-by-segment), and both first score, from the saved predictions, the entries that lack scores.
+
 ## Choose a problem
 
 Use one `ml.Pipeline` for every model. The estimator learns from transformed features. The problem defines how to interpret the target and the prediction. For example, the same `CatBoostClassifier` can estimate one positive-class probability or produce an ordered matrix of probabilities. A regressor predicts a numeric value.

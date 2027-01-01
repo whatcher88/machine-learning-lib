@@ -125,7 +125,8 @@ notes: |
 are how to read the ranking and can change at any time.
 
 The comparison key of a board of the new shape comes from the file and its dataset, never from
-a config. It covers the project name, the leaderboard name and version, the `metrics` block, the
+a config. It covers the project name, the leaderboard name and version, the `problem` of the
+entry, the `metrics` block, the
 definition and version of each metric, and the fingerprint of the scored rows: their keys, their
 answer and the columns that `metrics.where` reads. `reference` only names the entry to beat. So
 an entry with no config, such as a package, can match the board.

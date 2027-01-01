@@ -24,6 +24,7 @@ from .projects import components, project
 from ..runtime.package import Package
 from .results import describe, export, get_run, inspect_run, load
 from .runs import resolve, run, validate
+from .segments import segments
 
 __all__ = [
     "Package",
@@ -56,6 +57,7 @@ __all__ = [
     "resolve",
     "run",
     "run_handle",
+    "segments",
     "submit",
     "sync",
     "validate",

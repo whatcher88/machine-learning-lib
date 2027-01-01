@@ -1,5 +1,6 @@
 """Resolve task data and the project reference inside the isolated worker."""
 
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,7 +8,13 @@ from pandas.api.types import infer_dtype
 
 from ..config._yaml import ConfigError, read_yaml
 from ..data import FoldDataset, load_dataset
-from ..evaluation.entry import board_rows, counted_rows, where_columns
+from ..evaluation.entry import (
+    board_rows,
+    counted_rows,
+    segment_columns,
+    segment_reason,
+    where_columns,
+)
 from ..ranking import freeze, leaderboard_spec, resolve_logging
 from ..tasks.experiments import experiment_dataset
 from ..types import Batch
@@ -71,7 +78,17 @@ def on_board(dataset, request):
         return dataset
     split = request.options.score_on
     batch = dataset.scoring_data(split)
-    rows = board_rows(board, split, columns=())
+    segmented, skipped = (), False
+    try:
+        segmented = segment_columns(board)
+    except Exception as exc:
+        # The file can have changed since the plan. The segments decide no metric.
+        skipped = True
+        warnings.warn(
+            f"The segments of {board.name} will not be scored: {segment_reason(exc)}",
+            stacklevel=2,
+        )
+    rows = board_rows(board, split, columns=segmented)
     names = list(batch.keys.names)
     same_key = names == list(board.key)
     found = batch.keys.get_indexer(rows.index) if same_key else [-1] * len(rows)
@@ -99,9 +116,12 @@ def on_board(dataset, request):
         return None if frame is None else frame.iloc[found].set_axis(rows.index)
 
     context = None
-    if read := where_columns(board.where, rows):
+    read = sorted({*where_columns(board.where, rows), *segmented})
+    if read or skipped:
         context = rows[read]
         context.attrs["types"] = rows.attrs["types"]
+        # The scoring leaves them out without a second warning.
+        context.attrs["segments_skipped"] = skipped
     scored = Batch(
         X=in_order(batch.X),
         y=rows[board.label],

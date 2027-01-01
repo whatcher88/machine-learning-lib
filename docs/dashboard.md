@@ -111,6 +111,8 @@ The top menu has three pages. Each one has a tab per model, such as `sale` (bina
 
 Runs with equal scores share a rank in `ml leaderboard`. The page lists them as 1, 2, 3, with the one that finished first on top.
 
+The page does not show the [scores by segment](experiments.md#read-the-scores-by-segment) and does not check the gates on a segment. For a leaderboard with such a gate, its tie mark can differ from the one of `ml leaderboard`.
+
 The **Not ranked** tab has the runs that belong to no leaderboard, such as pilots and checks of a saved model. A binary model and a regression model have different metrics, so they never share a table.
 
 Two more pages open from those:

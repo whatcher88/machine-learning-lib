@@ -99,6 +99,7 @@ __all__ = [
     "run",
     "run_handle",
     "save_pipeline",
+    "segments",
     "submit",
     "sync",
     "validate",

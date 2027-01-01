@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import asdict
 from functools import partial
 from hashlib import sha256
@@ -13,7 +14,7 @@ import pandas as pd
 
 from ..config._identity import _without_credentials, request_body
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
-from . import _artifacts, _experiments, _packages, _receipts, _tables
+from . import _artifacts, _experiments, _packages, _receipts, _segments, _tables
 from ._attempts import RunAssignment
 from ._database import connection
 from ._tables import Table, canonical, digest
@@ -35,6 +36,10 @@ def _request(request: ResolvedRequest, plan: dict | None):
     for key in ("request_id", "project_name", "model_name", "task", "profile", "backend"):
         if key in plan and plan[key] != body[key]:
             raise ValueError(f"Plan and request disagree on {key}")
+    # The library of an older image reads the plan into a request without the segments. The
+    # plan is digested too and has them, so both sides of a job agree and a change still counts.
+    if (body.get("board") or {}).get("segments"):
+        body = {**body, "board": {k: v for k, v in body["board"].items() if k != "segments"}}
     return plan, digest([body, plan])
 
 
@@ -54,6 +59,11 @@ def _prepare(result: TaskResult, archive: bytes | None):
         or not all(result.tables)
     ):
         raise ValueError("Expected unique named result tables distinct from model")
+    if _segments.TABLE in {k.casefold() for k in result.tables}:
+        raise ValueError(
+            f"A result table cannot be named {_segments.TABLE}: "
+            "the store keeps the scores by segment under that name"
+        )
     tables = {key: Table.prepare(frame) for key, frame in result.tables.items()}
     outputs = {
         k: {
@@ -287,7 +297,10 @@ class ResultStore:
                 from ._ranking import seal_attempt
 
                 seal_attempt(db, plan, run_id, result, summary, scoring_fingerprints)
-            self._commit(db, run_id, request, request_hash, plan, tables, summary, archive, "local")
+            if self._commit(
+                db, run_id, request, request_hash, plan, tables, summary, archive, "local"
+            ):
+                _segments.save_run(db, run_id, plan, result)
             return _get_run(db, self, run_id)
 
     def _commit(
@@ -377,6 +390,53 @@ class ResultStore:
         if not keep.any():
             raise KeyError(f"Unknown dimension {dimension!r}")
         return frame.loc[keep]
+
+    def save_segment_scores(self, run_id: str, table: pd.DataFrame) -> None:
+        """Replace the report of a run under the definition of its segments table."""
+        with self._connection(write=True) as db:
+            _segments.save(db, run_id, table)
+
+    def segment_scores(self, run_ids: Sequence[str], definition: str) -> pd.DataFrame:
+        """The scores by segment of the runs that have a report of this definition."""
+        if not self.path.is_file():
+            return _segments.read(None, run_ids, definition)
+        with self._connection() as db:
+            return _segments.read(db, run_ids, definition)
+
+    def entry_origins(self, run_ids: Sequence[str]) -> dict[str, tuple[str | None, str | None]]:
+        """The kind of entry and the estimator that the plan of each run names, if it does."""
+        with self._connection() as db:
+            # A plan can hold every scored key, so only the two names are read.
+            rows = db.execute(
+                """
+                SELECT run_id, json_extract_string(plan, '$.entry.kind'),
+                    json_extract_string(plan, '$.pipeline.estimator.name')
+                FROM runs WHERE list_contains(?::VARCHAR[], run_id)
+            """,
+                [list(run_ids)],
+            ).fetchall()
+        return {run_id: (kind, estimator) for run_id, kind, estimator in rows}
+
+    def metric_directions(self, run_ids: Sequence[str]) -> dict[str, str | None]:
+        """min or max of each metric that the plans of the runs define, else None.
+
+        The first run of run_ids that has a metric says its direction.
+        """
+        with self._connection() as db:
+            # A plan can hold every scored key, so only the definitions are read.
+            rows = db.execute(
+                """
+                SELECT run_id, json_extract(plan, '$.metric_definitions')::VARCHAR
+                FROM runs WHERE list_contains(?::VARCHAR[], run_id)
+            """,
+                [list(run_ids)],
+            ).fetchall()
+        saved = dict(rows)
+        found = {}
+        for run_id in run_ids:
+            for name, rule in (json.loads(saved.get(run_id) or "null") or {}).items():
+                found.setdefault(name, rule.get("direction"))
+        return found
 
     def trusted_digest(self, run_id: str) -> str:
         return self.get_run(run_id).artifacts["model"].sha256
@@ -535,6 +595,7 @@ class ResultStore:
                     assigned=assigned,
                 )
                 if created:
+                    _segments.save_run(db, run_id, plan, result)
                     if "ranking_reference" in plan:
                         from ..ranking.ledger import import_attempt
                         from ._ranking import reference

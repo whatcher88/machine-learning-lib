@@ -73,6 +73,14 @@ def test_named_overlaps_use_one_global_weighted_threshold(binary, monkeypatch):
     assert table.definition_digest.unique().tolist() == [segment_digest(segments)]
     assert table.population_rows.eq(6).all()
     assert len(table) == 10
+    assert list(table.columns) == [
+        "definition_digest", "dimension", "label", "is_missing", "is_reference", "covered_rows",
+        "overlap_rows", "missing_rows", "population_rows", "rows", "share", "weight", "metric",
+        "version", "direction", "unit", "value", "status", "reason", "policy", "target_fpr",
+        "threshold_rule", "tie_break", "threshold", "positive_rows", "negative_rows",
+        "positive_weight", "negative_weight", "action_rows", "action_share", "missed_value",
+        "fpr_reason", "achieved_fpr", "recall",
+    ]
     recall = table[table.metric == "recall_at_1pct_fpr"].set_index("label")
     assert recall.threshold.eq(0.8).all()
     assert recall.loc["all"].is_reference
