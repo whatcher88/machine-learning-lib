@@ -45,9 +45,9 @@ def db_status(store: ResultStore) -> dict:
 def never_sent(store: ResultStore) -> dict:
     """Finished runs, findings and conclusions without any receipt, by the IDs to publish.
 
-    Reports by segment without one are under segments, which is only there when it has some.
     A run made before tracking was turned on is one example. Interrupted publications
-    have a receipt, so they are in pending_publications instead.
+    have a receipt, so they are in pending_publications instead. Reports by segment without
+    one are under segments, which is only there when it has some.
     """
     if not store.path.is_file():
         return {"runs": [], "findings": [], "experiments": []}

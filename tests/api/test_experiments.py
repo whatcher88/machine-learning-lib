@@ -97,7 +97,8 @@ def test_managed_leaderboard_search_findings_and_scoped_sync(project, tmp_path):
     assert len(folds) == 6 and folds.selected.sum() == 2
     assert folds.loc[~folds.selected, "test/units_mae"].isna().all()
     assert len(ml.fold_summary(key, project=project)["test_scores"]) == 2
-    assert ml.publish(key, project=project, tracker=tracker)["status"] == "confirmed"
+    receipt = ml.publish(key, project=project, tracker=tracker)
+    assert receipt["status"] == "confirmed" and "segments" not in receipt
     assert tracker.records[key]["headline"] == row["headline"]
     local = cli(project, "leaderboard", "units")
     remote = ml.leaderboard("units", project=project, source="wandb", tracker=tracker)

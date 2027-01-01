@@ -14,7 +14,9 @@ _WORKERS = 6
 
 
 def _saved(remote) -> dict:
-    return _record(remote) or {}
+    # Another tool can keep any JSON under the same key.
+    record = _record(remote)
+    return record if isinstance(record, dict) else {}
 
 
 def _identity(remote):

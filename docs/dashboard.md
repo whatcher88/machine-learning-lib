@@ -21,7 +21,7 @@ Only the scores are automatic. A person or an agent writes the rest after lookin
 |---|---|---|---|
 | Run: metrics, settings, times | Log loss 0.413 | `ml run` | Automatically, when the run starts and ends |
 | Task output: tables behind the charts | Log loss at depth 4, 6 and 8 | `ml run` | Automatically, with the run |
-| Scores by segment: one run on each [segment](experiments.md#read-the-scores-by-segment) | `bias` is 3.5 on `empty_shelf` | `ml run`, `ml segments` | Automatically: with the run, when a run is imported, and when `ml segments` scores it again |
+| Scores by segment: one run on each [segment](experiments.md#read-the-scores-by-segment) | `bias` is 3.5 on `empty_shelf` | `ml run`, `ml segments` | Automatically: with the run, when a run is imported, and when `ml segments` scores it |
 | Finding: what one run shows | "Depth 4 was worse on both machines" | `ml report RUN_ID` | When someone writes it |
 | Conclusion: the decision about the whole experiment | "Keep depth 8" | `ml finish-experiment ID` | When someone closes the experiment |
 
@@ -117,7 +117,7 @@ Runs with equal scores share a rank in `ml leaderboard`. The page lists them as 
 
 A [leaderboard file with a `metrics` block](experiments.md#a-file-with-a-metrics-block) and `segments` adds more to the runs of its version:
 
-- **By segment**, on the leaderboard page: one metric at a time and one line per ranked run that has these scores, with a column for the rows that count and one per segment. Each column has its `Best` and `Tied` marks, as in `ml segments`. The other ranked runs are named under the table.
+- **By segment**, on the leaderboard page: one metric at a time and one line per ranked run that has these scores, with a column for the rows that count and one per segment. Each column has its `Best` and `Tied` marks, as in `ml segments`. A metric without a direction, such as `bias`, marks nothing. The other ranked runs are named under the table.
 - **Scores by segment**, on the page of a ranked run and in a comparison: every metric in every segment, with the rows, the sum of the answer and the sum of the forecast, as `ml segments --entry` gives them.
 - **Gates on a segment:** the ranking checks them as `ml leaderboard` does. A run that fails one is named under `Checks` and is left out of the tie.
 

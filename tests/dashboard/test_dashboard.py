@@ -99,6 +99,22 @@ def test_changed_and_unfinished_copies_have_no_rank(client, add):
     assert shown["rank"] is None and shown["record"]["metrics"] == {}
 
 
+def test_a_run_of_another_tool_never_stops_the_page(client, add):
+    add("one", 1.0)
+    alone = boards(client)
+    fake_run = type(client.runs_by_id["one"])
+    for run_id, config in (
+        ("number", {"segments": "3"}),
+        ("list", {"segments": "[1, 2]"}),
+        ("flag", {"record": "true"}),
+    ):
+        options = {"id": run_id, "name": run_id, "group": None, "job_type": None}
+        client.runs_by_id[run_id] = fake_run({**options, "config": config})
+    rows, others = read_runs(client, "team/shop")
+    assert [row["record"]["run_id"] for row in rows] == ["one"] and others == 3
+    assert boards(client) == alone
+
+
 def test_curves_skip_table_rows_and_repeated_iterations(client, add, history):
     importance = pd.DataFrame(
         {

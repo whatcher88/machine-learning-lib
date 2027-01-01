@@ -488,6 +488,7 @@ let measure = null;
 function segmentTable(board) {
   const { names, metrics, tables } = board.segments;
   const holder = h("div", {});
+  let long = false;
   // A cell without a value has the same two lines, so that a row lines up.
   const cell = ({ value, best, tied }) => (!finite(value) ? h("td", { class: "right metric sub" }, h("b", {}, "–"), h("span", {}))
     : h("td", { class: "right num metric" + (best ? " best" : "") }, h("b", {}, fmt(value)), h("span", {}, best ? "Best" : tied ? "Tied" : "")));
@@ -495,12 +496,14 @@ function segmentTable(board) {
   const link = ({ id }) => h("a", { href: url(board, "run", id) }, RUNS.get(id).label);
   const draw = () => {
     const metric = metrics.includes(measure) ? measure : metrics[0], { direction, entries, not_scored: missing } = tables[metric];
+    const shown = long || entries.length <= FEW * 1.25 ? entries : entries.slice(0, FEW);
     holder.replaceChildren(
       h("div", { class: "heading" }, h("h2", {}, "By segment"), choices("Metric", metrics.map((name) => [name, metricName(name)]), metric, (value) => { measure = value; draw(); })),
       entries.length ? h("div", { class: "scroll" }, h("table", { class: "ranking by-segment", style: { "--n": names.length + 1 } },
         h("thead", {}, h("tr", {}, h("th", { class: "place" }, "#"), h("th", {}, "Run"), head("All counted rows", entries[0].all), names.map(({ name }) => head(words(name), entries[0].segments[name])))),
-        h("tbody", {}, entries.map((entry) => h("tr", {}, h("td", { class: "place num" }, String(RUNS.get(entry.id).place)), h("td", { class: "name" }, link(entry)),
+        h("tbody", {}, shown.map((entry) => h("tr", {}, h("td", { class: "place num" }, String(RUNS.get(entry.id).place)), h("td", { class: "name" }, link(entry)),
           cell(entry.all), names.map(({ name }) => cell(entry.segments[name]))))))) : h("p", { class: "sub" }, "None yet."),
+      shown.length < entries.length ? h("div", { class: "rest" }, more(entries.length, "run", () => { long = true; draw(); })) : "",
       missing.length ? h("p", { class: "note" }, "Not in the table: ", missing.map((row, i) => [i ? ", " : "", link(row), ` (${row.reason})`]), ".") : "",
       entries.length ? h("p", { class: "note" }, `${subtitle(board, metric, direction)}.`) : "");
   };
@@ -511,7 +514,7 @@ function segmentTable(board) {
 /* Every metric of one run, on the rows that count and on each segment */
 const amount = (v) => (finite(v) ? tickText(Math.abs(v) >= 1000 ? Math.round(v) : +v.toPrecision(4)) : "–");
 function runSegments(board, run) {
-  if (!run.segments) return h("p", { class: "sub" }, "W&B has no scores by segment of this run for the segments of the file. Run ml segments, then build the page again.");
+  if (!run.segments) return h("p", { class: "sub" }, `W&B has no scores by segment of this run for the segments of the file. Run ml segments to score it, or ml publish ${run.id} to send scores that are already saved. Then build the page again.`);
   const { names, metrics } = board.segments;
   const row = (name, part) => h("tr", {}, h("td", {}, name), [part.rows, part.actual, part.predicted].map((v) => h("td", {}, amount(v))),
     metrics.map((metric) => h("td", {}, finite(part.metrics[metric]) ? fmt(part.metrics[metric]) : "–")));

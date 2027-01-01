@@ -120,7 +120,7 @@ def _has_segments(scores, segments):
     return all(_is_part(part) for part in parts)
 
 
-def _by_segment(file, ranked, reports, ways):
+def _board_segments(file, ranked, reports, ways):
     """Give each ranked row its scores by segment, as W&B has them.
 
     file is the parsed leaderboard file. Return the block of the board, and for each ranked
@@ -203,7 +203,7 @@ def _board(identity, runs, rules, outcomes, reports):
     file = read_blocks(rules) if current else None
     segments, barred = None, None
     if file and file.segments:
-        segments, barred = _by_segment(file, ranked, reports, ways)
+        segments, barred = _board_segments(file, ranked, reports, ways)
     if spec and headline:
         metrics = [row["record"]["metrics"] for row in ranked]
         found = judge(spec, headline["metric"], metrics, barred=barred)
@@ -233,13 +233,13 @@ def _board(identity, runs, rules, outcomes, reports):
     return board
 
 
-def _attach_findings(runs, reports):
-    findings = defaultdict(list)
-    for report in reports:
-        if report["state"] == "verified":
-            findings[report["record"]["source_run_id"]].append(report["record"]["finding"])
+def _attach_findings(runs, findings):
+    by_run_id = defaultdict(list)
+    for row in findings:
+        if row["state"] == "verified":
+            by_run_id[row["record"]["source_run_id"]].append(row["record"]["finding"])
     for run in runs:
-        own = findings[run["record"]["run_id"]]
+        own = by_run_id[run["record"]["run_id"]]
         replaced = {finding.get("supersedes") for finding in own}
         run["findings"] = [{**f, "superseded": f["finding_id"] in replaced} for f in own]
 

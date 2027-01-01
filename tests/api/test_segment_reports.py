@@ -804,8 +804,8 @@ def test_a_report_is_saved_when_wandb_is_down(blocks, caplog):
     caplog.clear()
     assert ml.segments(project=blocks, tracker=Down())["not_scored"] == []
     assert ("full", "rmse") in scores(opened(blocks)[1], low)
-    assert [line for line in caplog.messages if f"ml publish {low}" in line] == caplog.messages
-    assert len(caplog.messages) == 1
+    (line,) = caplog.messages
+    assert f"ml publish {low}" in line
     (pending,) = ml.db_status(project=blocks)["pending_publications"]
     assert pending["source_run_id"] == low
     assert pending["definition"] == segment_definition(FULL.items())
@@ -836,6 +836,8 @@ def test_reports_saved_with_tracking_off_are_named_and_sent(blocks):
     receipt = ml.publish(low, project=blocks, tracker=tracker)
     assert (receipt["run_id"], receipt["status"]) == (low, "confirmed")
     assert ("shop", segments_id(store, low, definition)) in tracker.records
+    (report,) = receipt["segments"]
+    assert (report["status"], report["source_run_id"]) == ("confirmed", low)
     assert "segments" not in ml.db_status(project=blocks)["never_sent"]
     (row,) = ml.sync(project=blocks, run_id=low, tracker=tracker)
     assert [r["status"] for r in row["segments"]] == ["confirmed"]
