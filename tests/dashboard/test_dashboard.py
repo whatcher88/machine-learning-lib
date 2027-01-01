@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import yaml
 
 from machine_learning_lib import cli
 from machine_learning_lib.api import dashboard
@@ -559,6 +560,20 @@ def test_the_page_reads_the_reports_by_segment(client, add):
     assert table["entries"][1]["segments"]["empty_shelf"]["value"] is None
     assert table["not_scored"] == [{"id": "late", "reason": "not scored yet"}]
     assert len(board["runs"]) == 5  # The reports are not runs.
+
+
+def test_the_page_has_the_views_of_the_scores_by_segment(client, add, tmp_path, page_data):
+    add_reported(add)
+    (tmp_path / "mlproject.yaml").write_text(
+        "project_name: example\nprofiles: {local: {backend: local}}\n"
+        "tracking: {provider: wandb, entity: team, project: shop}\n"
+    )
+    (tmp_path / "leaderboard.yaml").write_text(yaml.safe_dump(BLOCKS))
+    body = dashboard(project=tmp_path, client=client)
+    (board,) = page_data(body["path"])["boards"]
+    assert board["segments"]["metrics"] == ["units_mae", "r2"]
+    script = Path(body["path"]).read_text().split('id="data">', 1)[1].split("</script>", 1)[1]
+    assert "By segment" in script and "Scores by segment" in script
 
 
 def test_a_report_of_another_definition_is_not_read(client, add):
