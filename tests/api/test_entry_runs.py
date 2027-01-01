@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 import machine_learning_lib as ml
+from machine_learning_lib.api.entries import saved_entry
 from machine_learning_lib.backends import local
 from machine_learning_lib.config import ConfigError
 
@@ -60,6 +61,21 @@ def test_one_model_of_another_folder_enters_directly(folders):
     # A name with a slash is shown and opened like any other.
     assert ranked(final) == [run.run_id]
     assert ml.inspect_run(run.run_id, project=final)["plan"]["entry"]["name"] == run.template
+
+
+def test_a_run_of_the_folder_itself_is_named_with_a_dot(folders):
+    final = folders.final
+    flat = final.run("flat")
+    found = saved_entry(f"./{flat.run_id}", final)
+    assert (found.description["kind"], found.description["name"]) == (
+        "model",
+        f"final/{flat.run_id}",
+    )
+    assert [model["project"] for model in found.description["models"]] == ["final"]
+    assert list(found.archives) == [flat.artifacts["model"].sha256]
+    # Without the dot it is one word, which is the name of a package.
+    with pytest.raises(ConfigError, match="Expected the name of a saved package"):
+        saved_entry(flat.run_id, final)
 
 
 def test_the_validation_rows_are_scored_and_not_ranked(folders):

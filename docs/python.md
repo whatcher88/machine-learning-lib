@@ -250,4 +250,38 @@ with project.load("two-models", isolated=True) as package:
 - **An edited file counts only after `ml package` runs again.** That adds a version and keeps the old one. An unchanged file adds nothing.
 - **A regression must predict in its own units.** A model whose scale is not `original` is refused.
 
-`ml package` trains nothing and computes no metric. `ml evaluate` comes in the next step.
+`ml package` trains nothing and computes no metric.
+
+### Enter a leaderboard with a package or one model
+
+A folder with a `leaderboard.yaml` ranks three kinds of entry on the same rows:
+
+| The entry | How it enters |
+|---|---|
+| A config of the folder | `ml run CONFIG` |
+| A saved package | `ml evaluate NAME`, after `ml package NAME` |
+| One saved model of another folder | `ml evaluate ../other_folder/RUN_ID` |
+
+One model needs no package. A run of the folder itself is named `./RUN_ID`.
+
+```sh
+ml package two-models --project .
+ml evaluate two-models --project .
+ml leaderboard --project .
+```
+
+```python
+project = ml.project(".")
+run = project.evaluate("two-models")          # The same as the command.
+print(run.metrics["test/rmse"])
+print(run.diagnostics["entry"])               # What entered: the models and the join.
+```
+
+- **The dataset is the one of the folder's leaderboard.** `ml evaluate` has no option for data. The leaderboard file names the rows, the answer and the metrics, and each model says which columns it reads. A model that needs a column the dataset lacks is refused before any model opens.
+- **The leaderboard scores the entry.** `ml evaluate` trains nothing and computes no metric of its own. The entry forecasts every test row, and the leaderboard measures it as it measures every other entry.
+- **The run keeps what entered.** Its name is the package name, or the folder and the run of the model. `diagnostics["entry"]` has the version of the package, the join, and the SHA-256 and the run of each model.
+- **An edited package file is refused** until `ml package` saves it again. A number in the leaderboard always belongs to a saved version.
+- **`--score-on validation` scores the validation rows.** Use it to choose a cutoff or a formula. Such a run is never ranked.
+- **Every model must open on this machine.** A saved model opens on the kind of machine and the Python version that trained it. `ml evaluate` runs with a local profile only.
+
+`ml evaluate` takes the options of `ml run` for the request ID, the agent, the experiment and the budgets. Each call is a new entry unless it repeats a request ID.

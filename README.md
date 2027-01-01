@@ -226,6 +226,8 @@ ml leaderboard units --json
 
 Three candidates each fit two folds. Only the validation winner scores the four shared test rows. The [experiment walkthrough](docs/experiments.md#compare-the-search-with-training) shows how to compare the two run IDs, inspect the winning folds, record a finding and recover a pending publication. [Shared agent skills](docs/experiments.md#agent-workflows) use the same YAML and CLI. Runs sent to W&B can be ranked and compared in [one local HTML page](docs/dashboard.md) with `ml dashboard --open`.
 
+A forecast made of several saved models enters the same leaderboard as one entry. `ml package NAME` saves the models with the formula that joins them, and `ml evaluate NAME` scores that package on the rows of the folder's leaderboard. See [Join saved models in a package](docs/python.md#join-saved-models-in-a-package).
+
 ## Choose a model
 
 The same pipeline owns preprocessing, estimation, optional calibration and ordered postprocessors for binary classification, multiclass classification and regression. The core install includes logistic regression, linear regression and random forests. For a native booster or neural network, install the matching extra in your training environment before running the project.

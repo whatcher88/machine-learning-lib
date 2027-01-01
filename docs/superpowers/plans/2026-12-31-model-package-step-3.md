@@ -14,6 +14,8 @@
 
 **Tried once before writing:** a throwaway script, on a merge of step 2 with `faa374b`, built the request of Task 1 by hand and ran the scored tests of Task 1 in one process. The package got the rmse and the bias worked out by hand, the two fingerprints of a config, and no reason to be left out of the ranking. Nothing of `config/_identity.py`, `backends/planning.py`, `tasks/` or `ranking/` had to change. The worker and `dispatch` of Task 2 were not tried.
 
+**State on 2027-01-01:** Tasks 1, 2 and 4 are built, on `main` with pull requests 39, 41 and 43. Task 3 is not built. Pull request 42, the segments, was merged into the branch of pull request 41 after 41 had reached `main`, so `main` has no segments yet, and Task 3 waits for them. Two things differ from the text below: `saved_package` returns four values, with the SHA-256 of the saved package, and the two folders of the tests are a fixture in `tests/api/conftest.py`.
+
 ## Global Constraints
 
 - `ml evaluate` computes no metric. Every number of an entry comes from `score_entry`, reached through `ctx.evaluate`. No test may pass with a second scoring.
