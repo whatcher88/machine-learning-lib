@@ -54,6 +54,8 @@ def image_receipt(project, profile) -> ImageReceipt:
 
 def bind_image(project, plan: dict) -> None:
     """Validate locally. ECR and S3 access checks belong to the submitting backend."""
+    from .worker import board_file  # The worker reads receipts with this module.
+
     if plan["task"] == "evaluate":
         raise ValueError("SageMaker evaluation requires staging a frozen model")
     profile = project.marker.profiles[plan["profile"]]
@@ -77,6 +79,8 @@ def bind_image(project, plan: dict) -> None:
         raise ValueError("Expected an S3 bucket and optional prefix without credentials")
     if plan["dataset"]["source"] != "parquet" or not Path(plan["dataset"]["uri"]).is_file():
         raise ValueError("SageMaker staging requires one Parquet snapshot")
+    # Refuse here, before anything is staged, rows of a leaderboard that no job could read.
+    board_file(plan, Path(plan["dataset"]["uri"]), fetch=Path)
     # Target and planning host can have different platform-specific wheel hashes.
     if tracking := project.marker.tracking:
         if tracking.secret_arn:

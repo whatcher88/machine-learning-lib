@@ -96,6 +96,8 @@ def _execute(work: Path, control) -> None:
     plan.update(inputs["metadata"])
     if inputs["dataset_uri"]:
         plan["dataset_uri"] = inputs["dataset_uri"]
+    if inputs["board_uri"]:
+        plan["board_uri"] = inputs["board_uri"]
     bind_board(project, resolution, plan, frame, inputs["log_to_leaderboard"], inputs["files"])
     plan["runtime_digest"] = sha256(lock).hexdigest()
     plan["package_versions"] = {k: v["version"] for k, v in json.loads(lock)["packages"].items()}

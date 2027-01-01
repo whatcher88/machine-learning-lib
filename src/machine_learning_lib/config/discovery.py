@@ -87,12 +87,15 @@ class Tracked:
     entity: str | None
     name: str
     folder: Path  # Holds the local results and stays out of Git.
-    rules: dict[str, dict]  # The file of each leaderboard, by name.
+    # The file of each leaderboard. A shared file is found by the name of the leaderboard.
+    # The file of a model folder is found by the project name of that model and the name.
+    rules: dict[str | tuple[str, str], dict]
 
 
 def tracked_project(project: str | Path | None = None) -> Tracked:
     """Read the tracking section without choosing one of the models that share it."""
-    marker = find_marker(discover_project(project))
+    root = discover_project(project)
+    marker = find_marker(root)
     data, _ = read_yaml(marker)
     if not data.get("tracking"):
         raise ConfigError(f"{marker}: add a tracking section or name a W&B project")
@@ -100,13 +103,28 @@ def tracked_project(project: str | Path | None = None) -> Tracked:
     tracking = document.validate(Tracking, key="tracking")
     results = document.validate(Results, key="results")
     boards = marker.parent / data.get("leaderboards", "leaderboards")
-    rules = [read_yaml(path)[0] for path in sorted(boards.glob("*.yaml"))]
-    return Tracked(
-        tracking.entity,
-        tracking.project or open_project(project).marker.project_name,
-        (marker.parent / results.path).parent,
-        {r["name"]: r for r in rules if "name" in r},
-    )
+    shared = [read_yaml(path)[0] for path in sorted(boards.glob("*.yaml"))]
+    rules = {rule["name"]: rule for rule in shared if "name" in rule}
+    models = data.get("models")
+    if isinstance(models, dict):
+        owners = {
+            marker.parent / folder: model.get("project_name")
+            for folder, model in models.items()
+            if isinstance(model, dict)
+        }
+    else:
+        owners = {root: data.get("project_name")}
+    for folder, owner in owners.items():
+        path = folder / "leaderboard.yaml"
+        rule = read_yaml(path)[0] if path.is_file() else {}
+        if "name" in rule:
+            rules[owner, rule["name"]] = rule
+    name, folder = tracking.project, (marker.parent / results.path).parent
+    if not name:
+        # A model with its own W&B project also gets its own page, next to its results.
+        model = open_project(project)
+        name, folder = model.marker.project_name, model.results_path.parent
+    return Tracked(tracking.entity, name, folder, rules)
 
 
 def resolve(

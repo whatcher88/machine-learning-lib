@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pandas as pd
 
-from ..config._identity import _without_credentials
+from ..config._identity import _without_credentials, request_body
 from ..types import Artifact, Headline, ResolvedRequest, RunResult, TaskResult
 from . import _artifacts, _experiments, _packages, _receipts, _tables
 from ._attempts import RunAssignment
@@ -28,7 +28,7 @@ class RunInProgress(RuntimeError):
 
 
 def _request(request: ResolvedRequest, plan: dict | None):
-    body = _without_credentials(asdict(request))
+    body = _without_credentials(request_body(request))
     if plan is None:
         plan = body
     plan = _without_credentials(plan)

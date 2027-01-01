@@ -20,13 +20,13 @@ class Metric:
     name: str
     function: Callable[..., float]
     input: str
-    direction: Direction
+    direction: Direction | None  # None is only shown: it has no better side.
     unit: str | None = None
 
     def __post_init__(self):
         if not self.name or not self.input or not callable(self.function):
             raise ValueError("A metric requires a name, a function and an input field")
-        if self.direction not in ("min", "max"):
+        if self.direction not in ("min", "max", None):
             raise ValueError("Expected metric direction min or max")
 
     @classmethod
@@ -38,7 +38,7 @@ class Metric:
             )
         options = declaration.options
         return cls(
-            declaration.name, function, options["input"], options["direction"], options.get("unit")
+            declaration.name, function, options["input"], options.get("direction"), options.get("unit")
         )
 
 

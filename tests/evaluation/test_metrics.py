@@ -114,3 +114,34 @@ def test_policy_evidence_is_versioned_and_serializable_without_segment_settings(
     assert recall["inputs"] == ["probability"]
     assert recall["direction"] == "max"
     assert definitions["auc_pr"]["version"] == 1
+
+
+def test_bias_and_wape_by_hand():
+    from machine_learning_lib.evaluation import metrics
+
+    actual, forecast = pd.Series([4.0, 0.0, 6.0, 10.0]), pd.Series([3.0, 0.0, 5.0, 8.0])
+    assert metrics.bias(actual, forecast) == pytest.approx(16 / 20 - 1)
+    assert metrics.wape(actual, forecast) == pytest.approx(4 / 20)
+    found = metric_definitions(_specs("bias", "wape"), Registry())
+    assert found["bias"] == {"component": "bias", "inputs": ["value"], "direction": None, "unit": "fraction", "version": 1}
+    assert found["wape"]["direction"] == "min"
+
+
+@pytest.mark.parametrize("name", ["bias", "wape"])
+def test_bias_and_wape_need_rows_and_an_answer_that_adds_up(name):
+    from machine_learning_lib.evaluation import metrics
+
+    keys = pd.Index(["a", "b"])
+    batch = Batch(pd.DataFrame(index=keys), pd.Series([0.0, 0.0], index=keys))
+    report = evaluate(batch, Predictions(pd.DataFrame({"value": [1.0, 2.0]}, index=keys)), _specs(name, "mae"))
+    assert report.undefined == {name: "the answer adds up to zero"} and list(report.scalars) == ["mae"]
+    with pytest.raises(metrics.UndefinedMetric, match="no rows"):
+        getattr(metrics, name)(pd.Series([], dtype=float), pd.Series([], dtype=float))
+
+
+@pytest.mark.parametrize("name", ["bias", "wape"])
+def test_bias_and_wape_need_an_answer_that_adds_up_to_more_than_zero(name):
+    from machine_learning_lib.evaluation import metrics
+
+    with pytest.raises(metrics.UndefinedMetric, match="the answer adds up to less than zero"):
+        getattr(metrics, name)(pd.Series([-2.0, 1.0]), pd.Series([1.0, 1.0]))

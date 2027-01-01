@@ -380,7 +380,8 @@ class Recipe(Schema):
 
 
 class Leaderboard(Schema):
-    name: Text
+    # A folder with its own leaderboard.yaml names it for every config.
+    name: Text | None = None
     enabled: bool = True
 
 

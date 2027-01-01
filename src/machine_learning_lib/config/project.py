@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -11,17 +12,35 @@ from pydantic import TypeAdapter
 from ..evaluation import metric_definitions
 from ..pipeline.compatibility import estimator_path
 from ..registry import Registry, RegistryError
-from ..types import ResolvedRequest, TaskOptions
+from ..types import BoardSpec, ResolvedRequest, TaskOptions
+from ._board import board_error, scoring_board
 from ._identity import Resolution
 from ._resolve import Selection
-from ._schema import Marker, Source, Template
+from ._schema import Leaderboard, Marker, Source, Template
 from ._yaml import ConfigError, Document, load_template, read_yaml
+
+if TYPE_CHECKING:
+    from ..ranking import Board
 
 
 def _mapping(data: dict, key: str) -> dict:
     """Return a section of an unchecked config. The schema reports malformed ones later."""
     value = data.get(key)
     return value if isinstance(value, dict) else {}
+
+
+def _declared_board(data: dict) -> str | None:
+    """Return the leaderboard that an unchecked config names."""
+    name = _mapping(data, "leaderboard").get("name")
+    return name.strip() if isinstance(name, str) else None
+
+
+def _board_outputs(options: TaskOptions, task: str) -> TaskOptions:
+    """A leaderboard scores the predictions, and a fit always keeps its history."""
+    outputs = {**options.outputs, "predictions": True}
+    if task != "evaluate":  # It fits nothing.
+        outputs["training_history"] = outputs.get("training_history") or "selected"
+    return replace(options, outputs=outputs)
 
 
 @dataclass(frozen=True)
@@ -53,8 +72,84 @@ class Project:
         return (self.settings_root / self.marker.leaderboards).resolve()
 
     @property
+    def board_file(self) -> Path:
+        """The leaderboard that a model folder holds for all of its configs."""
+        return self.root / "leaderboard.yaml"
+
+    def board_name(self) -> str | None:
+        """Return the name of the leaderboard of this folder, or None without its file."""
+        if not self.board_file.is_file():
+            return None
+        name = read_yaml(self.board_file)[0].get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{self.board_file}: expected a name")
+        return name.strip()
+
+    def board_path(self, name: str | None) -> Path:
+        """Return the file of a leaderboard: the one of this folder, or a shared one."""
+        if self.board_file.is_file():
+            return self.board_file
+        return self.leaderboards / f"{name}.yaml"
+
+    def _membership(self, doc: Document, declared: Leaderboard | None) -> Leaderboard | None:
+        """Put every config of a folder on the leaderboard of that folder."""
+        name = self.board_name()
+        if name is None:
+            if declared is None or declared.name:
+                return declared
+            if not declared.enabled:
+                return None  # A trial that stays out of a ranking needs no leaderboard.
+            hint = "Name a leaderboard, or add leaderboard.yaml to the folder of the model"
+            raise doc.error("leaderboard.name", "<missing>", hint)
+        if declared and declared.name not in (None, name):
+            reason = f"The leaderboard of this folder is {name}"
+            raise doc.error("leaderboard.name", declared.name, reason)
+        return Leaderboard(name=name, enabled=declared.enabled if declared else True)
+
+    @property
     def results_path(self) -> Path:
         return (self.root / self.marker.results.path).resolve()
+
+    def blocks(self, name: str | None = None) -> "Board | None":
+        """Return the leaderboard of the folder, or the shared one, if its file has blocks."""
+        from ..ranking import read_blocks
+
+        if not name and not self.board_file.is_file():
+            return None
+        path = self.board_path(name)
+        if not path.is_file():
+            return None
+        data, _ = read_yaml(path)
+        try:
+            board = read_blocks(data)
+        except ValueError as exc:
+            raise ConfigError(f"{path}: {exc}") from exc
+        if board and path != self.board_file and board.name != name:
+            # The same rule as in board_spec.
+            raise board_error(
+                path, "name", board.name, "Leaderboard name differs from its filename"
+            )
+        return board
+
+    def board_uri(self, model: str) -> str | None:
+        """Return the S3 file that the leaderboard of a config names as its source."""
+        board = self.blocks(_declared_board(self._document(model).data))
+        uri = board.dataset.source.uri if board else None
+        return uri if uri and uri.startswith("s3://") else None
+
+    def scoring_board(
+        self, problem: str, *, name: str | None = None, files: Mapping | None = None
+    ) -> BoardSpec | None:
+        """Check the blocks of a leaderboard and return what it fixes for every entry.
+
+        Files has the local copies of S3 sources that were downloaded.
+        """
+        board = self.blocks(name)
+        if board is None:
+            return None
+        return scoring_board(
+            self.root, self.registry, self.board_path(name), board, problem, files
+        )
 
     def validate(self, model: str, **kwargs):
         from ..api import validate
@@ -199,8 +294,9 @@ class Project:
 
     def reference(self, model: str) -> str | None:
         """Return the config that the leaderboard of this one compares against."""
-        name = _mapping(self._document(model).data, "leaderboard").get("name")
-        path = self.leaderboards / f"{name}.yaml"
+        declared = _declared_board(self._document(model).data)
+        name = self.board_name() or declared
+        path = self.board_path(name)
         return read_yaml(path)[0].get("reference") if name and path.is_file() else None
 
     def is_prepared(self, model: str) -> bool:
@@ -210,6 +306,7 @@ class Project:
     def _template(self, model: str, files: Mapping | None = None) -> tuple[Document, Template]:
         """Read a config. Files has the local copies of S3 sources that were downloaded."""
         doc = self._document(model)
+        self._measure_by_board(doc)
         if not _mapping(_mapping(doc.data, "dataset"), "source"):
             return doc, doc.validate(Template)
         if uri := self.s3_source(model):
@@ -221,6 +318,34 @@ class Project:
         if self.is_prepared(model):
             self._complete(doc)
         return doc, doc.validate(Template)
+
+    def _measure_by_board(self, doc: Document) -> None:
+        """Take the metrics and the objective of a config from the blocks of its leaderboard."""
+        name = _declared_board(doc.data)
+        board = self.blocks(name)
+        if board is None:
+            return
+        for key in ("trainer.strategy", "evaluation", "dataset.scoring_weight_column"):
+            section, _, field = key.rpartition(".")
+            data = _mapping(doc.data, section) if section else doc.data
+            if field in data:
+                reason = f"The leaderboard {board.name} sets the metrics and the objective"
+                raise doc.error(key, data[field], f"{reason}. Remove {key}")
+        # Scores of a class are about class 1 unless a config says another, for every label form.
+        positive = _mapping(_mapping(doc.data, "dataset"), "label").get("positive_class")
+        if positive not in (None, 1):
+            key = "dataset.label.positive_class"
+            reason = f"The leaderboard {board.name} measures the positive class 1. Remove {key}"
+            raise doc.error(key, positive, reason)
+        patch = {"evaluation": {"metrics": [{"name": metric} for metric in board.names]}}
+        # The schema reports a trainer that is not a mapping, so leave that one as it is.
+        if isinstance(doc.data.setdefault("trainer", {}), dict):
+            strategy = {
+                "optimize": board.metrics.primary,
+                "tie_break": list(board.metrics.tie_break),
+            }
+            patch["trainer"] = {"strategy": strategy}
+        doc.merge(doc.data, patch, self.board_path(name))
 
     def _complete(self, doc: Document) -> None:
         """Take the key, label and partitions from rows saved by ml task prepare."""
@@ -277,6 +402,8 @@ class Project:
     ) -> Resolution:
         """Resolve a template and retain field origins and selected exports."""
         doc, template = self._template(model, files)
+        declared = template.leaderboard.name if template.leaderboard else None
+        board = self.scoring_board(template.problem, name=declared, files=files)
         chosen = template.profile if profile is None else profile
         if chosen not in self.marker.profiles:
             raise doc.error("profile", chosen, f"expected one of {sorted(self.marker.profiles)}")
@@ -287,6 +414,8 @@ class Project:
         selection = Selection(doc, self.registry)
         segments = template.evaluation.segments
         options = selection.options(task, segments=segments)
+        if board:
+            options = _board_outputs(options, task)
         pipeline, fields = selection.pipeline(template)
         metrics, trainer = selection.scores(template, fields)
         request = ResolvedRequest(
@@ -306,13 +435,14 @@ class Project:
             task=task,
             schema_version=template.schema_version,
             segments=tuple(segments) if isinstance(segments, list) else segments,
+            board=board,
         )
         return Resolution(
             request,
             doc.sources,
             doc.parent_digests,
             selection.entries,
-            template.leaderboard,
+            self._membership(doc, template.leaderboard),
             metric_definitions(metrics, self.registry),
             task_logging=template.tasks.get(task, {}).get("log_to_leaderboard"),
         )

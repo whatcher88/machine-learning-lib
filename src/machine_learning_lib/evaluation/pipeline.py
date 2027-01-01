@@ -45,12 +45,17 @@ class EvaluationReport:
         return self.report.undefined
 
 
+def check_labels(schema: PredictionSchema, batch: Batch) -> None:
+    """A model can only be scored on the classes that it was fitted with."""
+    if schema.classes and batch.y is not None and not batch.y.isin(schema.classes).all():
+        raise ValueError("Scored labels must be present in the fitted model's classes")
+
+
 def score_predictions(
     schema: PredictionSchema, batch: Batch, predictions: Predictions, metrics, **options
 ) -> Report:
     """Use fitted class semantics and target units in task and interactive reports."""
-    if schema.classes and batch.y is not None and not batch.y.isin(schema.classes).all():
-        raise ValueError("Scored labels must be present in the fitted model's classes")
+    check_labels(schema, batch)
     report = evaluate(batch, predictions, metrics, positive_class=schema.positive_class, **options)
     segments = report.tables.get("segments")
     if segments is not None and "unit" in segments and schema.units:

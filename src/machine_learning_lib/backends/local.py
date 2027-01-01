@@ -66,14 +66,14 @@ def _worker(python, work):
 def _download(project, model, replay, cache):
     """Fetch S3 sources here, because the worker environment has no AWS client."""
     if replay is not None:
-        uris = [replay["plan"].get("dataset_uri")]
+        uris = [replay["plan"].get("dataset_uri"), replay["plan"].get("board_uri")]
     else:
-        uris = [project.s3_source(model)]
+        uris = [project.s3_source(model), project.board_uri(model)]
         reference = project.reference(model)
         if reference and (project.templates / f"{reference}.yaml").is_file():
             uris.append(project.s3_source(reference))
     files = {uri: str(cached_file(uri, cache_dir=cache)) for uri in uris if uri}
-    return uris[0], files
+    return uris[0], uris[1], files
 
 
 def _check_dataset(store, trained, plan):
@@ -118,13 +118,14 @@ def dispatch(
     if action != "components" and (task == "evaluate") != (source is not None):
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
-    dataset_uri, files = None, {}
+    dataset_uri, board_uri, files = None, None, {}
     if action != "components":
-        dataset_uri, files = _download(project, model, replay, cache)
+        dataset_uri, board_uri, files = _download(project, model, replay, cache)
     if replay is not None:
-        if dataset_uri:
-            data = {**replay["plan"]["dataset"], "uri": files[dataset_uri]}
-            replay = {**replay, "plan": {**replay["plan"], "dataset": data}}
+        for key, uri in (("dataset", dataset_uri), ("board", board_uri)):
+            if uri:
+                section = {**replay["plan"][key], "uri": files[uri]}
+                replay = {**replay, "plan": {**replay["plan"], key: section}}
         wheel = _consumer(source)
         lock = source.read_bytes("environment.lock")
     else:
@@ -166,6 +167,7 @@ def dispatch(
             "profile": profile,
             "request_id": request_id,
             "dataset_uri": dataset_uri,
+            "board_uri": board_uri,
             "files": files,
             "cache_dir": str(cache),
             "frame": frame is not None,

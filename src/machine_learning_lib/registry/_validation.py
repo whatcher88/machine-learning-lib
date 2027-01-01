@@ -89,10 +89,10 @@ def check_export(symbol: Callable, declaration: register.Declaration) -> None:
         if (
             not inspect.isfunction(symbol)
             or not options.get("input")
-            or options.get("direction") not in ("min", "max")
+            or options.get("direction") not in ("min", "max", None)
         ):
             raise RegistryError(
-                f"{path}: expected a metric function with input and direction (min or max)"
+                f"{path}: expected a metric function with input; direction, if given, is min or max"
             )
         _bind(symbol, None, None)
         return

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ...config._schema import Tracking
+from ...data.parquet import cached_file
 from ...results import ResultStore
 from ...tracking import WandbTracker, publish, start, sync_runs
 from . import aws
@@ -18,7 +19,7 @@ from .outputs import publish_outputs
 from .prepare import run_request
 from .s3 import S3ArtifactStore, S3Source
 from .sagemaker import launcher_inputs
-from .worker import execute
+from .worker import board_file, execute
 
 _log = logging.getLogger(__name__)
 
@@ -93,6 +94,11 @@ def train(environment) -> dict:
             plan, data = read_inputs(store, inputs)
             snapshot = root / "snapshot.parquet"
             snapshot.write_bytes(data)
+            board = board_file(
+                plan,
+                snapshot,
+                lambda uri: cached_file(uri, client=clients.client("s3"), cache_dir=root),
+            )
             lock, wheel = training_inputs()
             tracking = _Tracking(clients, plan.get("tracking"), results, job.run_id)
             try:
@@ -104,6 +110,7 @@ def train(environment) -> dict:
                     lock=lock,
                     wheel=wheel,
                     store=results,
+                    board=board,
                     on_start=tracking.start,
                 )
             except BaseException:

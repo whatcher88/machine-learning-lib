@@ -10,6 +10,7 @@ from machine_learning_lib import cli
 from machine_learning_lib.api import dashboard
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.dashboard import arrange, read_runs, render
+from machine_learning_lib.dashboard.settings import directions
 
 
 def boards(client, **options):
@@ -228,6 +229,54 @@ def test_one_page_covers_the_models_that_share_a_settings_file(client, add, tmp_
         assert page_data(body["path"])["boards"][0]["baseline_run_id"] == "one"
 
 
+def test_a_folder_with_its_own_wandb_project_writes_its_own_page(client, add, tmp_path):
+    add("one", 1.0)
+    settings = SHARED.replace("first: {project_name: first}", "first: {project_name: shop}")
+    (tmp_path / "mlproject.yaml").write_text(
+        settings + "tracking: {provider: wandb, entity: team}\n"
+    )
+    (tmp_path / "first").mkdir()
+    body = dashboard(project=tmp_path / "first", client=client)
+    assert body["path"] == str(tmp_path / "first/.ml/dashboard.html")
+    assert not (tmp_path / ".ml").exists()
+
+
+def folder_board(notes):
+    return f"name: units\nversion: 1\nreference: base\nnotes: {notes}\n"
+
+
+def test_the_page_reads_the_leaderboard_file_of_each_folder(client, add, tmp_path, page_data):
+    """The runs of the fake W&B belong to the project example, which is the first folder here."""
+    add("one", 1.0)
+    settings = SHARED.replace("first: {project_name: first}", "first: {project_name: example}")
+    (tmp_path / "mlproject.yaml").write_text(
+        settings + "tracking: {provider: wandb, entity: team, project: shop}\n"
+    )
+    for folder in ("first", "second", "leaderboards"):
+        (tmp_path / folder).mkdir()
+    # Two folders may use the same name. A shared file with that name loses to the folder's.
+    (tmp_path / "leaderboards/units.yaml").write_text(folder_board("Shared."))
+    (tmp_path / "first/leaderboard.yaml").write_text(folder_board("First."))
+    (tmp_path / "second/leaderboard.yaml").write_text(folder_board("Second."))
+    for folder in (tmp_path, tmp_path / "first", tmp_path / "second"):
+        body = dashboard(project=folder, client=client)
+        assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "First."
+    (tmp_path / "first/leaderboard.yaml").unlink()
+    body = dashboard(project=tmp_path / "first", client=client)
+    assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "Shared."
+
+
+def test_the_page_reads_the_file_of_a_folder_with_its_own_settings(client, add, tmp_path, page_data):
+    add("one", 1.0)
+    (tmp_path / "mlproject.yaml").write_text(
+        "project_name: example\nprofiles: {local: {backend: local}}\n"
+        "tracking: {provider: wandb, entity: team, project: shop}\n"
+    )
+    (tmp_path / "leaderboard.yaml").write_text(folder_board("Alone."))
+    body = dashboard(project=tmp_path, client=client)
+    assert page_data(body["path"])["boards"][0]["rules"]["notes"] == "Alone."
+
+
 def test_missing_or_malformed_source_is_explained(client, tmp_path):
     (tmp_path / "mlproject.yaml").write_text(SHARED)
     with pytest.raises(ConfigError, match="add a tracking section"):
@@ -360,6 +409,16 @@ def test_a_projects_own_metric_says_which_way_is_better(client, add):
     assert not [row for row in board["runs"][0]["settings"] if "direction" in row["name"]]
 
 
+def test_a_run_without_saved_directions_does_not_know_the_later_built_in_metrics():
+    metrics = [{"name": name, "parameters": {}} for name in ("rmse", "wape", "bias")]
+    # At that time these two names could only be metrics of the project.
+    assert directions({"metrics": metrics}) == {"rmse": "min"}
+    # A run that saved its directions keeps them, and bias has none to save.
+    saved = {"rmse": "min", "wape": "max"}
+    found = directions({"metrics": metrics, "directions": saved})
+    assert found == {"rmse": "min", "wape": "max", "bias": None}
+
+
 RULES = {
     "name": "units",
     "reference": "base",
@@ -382,6 +441,19 @@ def test_the_page_shows_failed_checks_and_ties(client, add):
         "check": (None, None),
     }
     assert board["rules"] == {name: RULES[name] for name in ("checks", "tie_within", "notes")}
+
+
+def test_the_page_reads_a_file_with_blocks_as_its_checks(client, add):
+    for run_id, value, r2 in (("fails", 1.0, 0.1), ("passes", 2.0, 0.6)):
+        add(run_id, value, metrics={"test/r2": r2})
+    blocks = {"name": "units", "version": 1, "reference": "base"}
+    blocks.update(dataset={"source": {"uri": "rows.parquet"}})
+    blocks.update(metrics={"primary": "units_mae", "auxiliary": ["r2"]})
+    blocks.update(segments={"north": "region == 'north'"})
+    blocks["gates"] = [{"metric": "r2", "min": 0.5}, {"metric": "r2", "segment": "north", "min": 0.4}]
+    (board,) = boards(client, rules={"units": blocks})
+    assert board["rules"] == {"checks": {"r2": {"min": 0.5}}}
+    assert {run["id"]: run["failed_checks"] for run in board["runs"]} == {"fails": ["r2"], "passes": []}
 
 
 def test_rules_only_apply_to_their_version(client, add):

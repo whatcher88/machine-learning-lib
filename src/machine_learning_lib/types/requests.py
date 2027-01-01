@@ -81,6 +81,29 @@ class TaskOptions:
 
 
 @dataclass(frozen=True)
+class BoardSpec:
+    """What a leaderboard fixes for every entry: its rows and its metrics."""
+
+    name: str
+    version: int
+    uri: str  # The Parquet file: an absolute path, or an s3:// address.
+    key: tuple[str, ...]
+    label: str  # The column with the answer.
+    label_dtype: Literal["bool", "int", "float"]
+    primary: str
+    test: str  # The condition of the test rows.
+    validation: str | None = None  # None when the dataset has no validation rows.
+    where: str | None = None  # The rows that count for the metrics. None counts all.
+    tie_break: tuple[str, ...] = ()
+    auxiliary: tuple[str, ...] = ()
+
+    @property
+    def metrics(self) -> tuple[str, ...]:
+        """The primary metric, then the tie-breaks, then the auxiliary ones."""
+        return (self.primary, *self.tie_break, *self.auxiliary)
+
+
+@dataclass(frozen=True)
 class ResolvedRequest:
     request_id: str
     project_name: str
@@ -98,3 +121,4 @@ class ResolvedRequest:
     task: str = "train"
     schema_version: int = 1
     segments: tuple[str, ...] | dict[str, dict[str, str]] | None = None
+    board: BoardSpec | None = None

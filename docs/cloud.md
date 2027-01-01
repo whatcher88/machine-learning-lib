@@ -144,6 +144,8 @@ The result includes the target in `cloud.image_uri`, the image runtime and consu
 
 The worker and the importing database preserve the attempt number and parent even when the previous run is on another machine. Where prior history exists it must match. A malformed completion for one run leaves it pending. The reader checks its input plan to exclude unrelated templates and tasks, then continues syncing the remaining runs. If neither record is readable, sync reports the unresolved ID and imports no data for it.
 
+For a [leaderboard file with a `metrics` block](experiments.md#a-file-with-a-metrics-block), the rows can come from two places. When the leaderboard's `dataset.source.uri` names the same file as the config's, the job uses the config's rows. Otherwise the leaderboard's must be an S3 address, which the job reads. Any other local file is refused before anything is staged. The role of the job needs to list and read that S3 address, and the image must be built with a version of the library that reads such a file.
+
 The current request carries the training data and plan. Cloud `evaluate` will also need a verified frozen model. Validation rejects it until that transfer is implemented. Local evaluation remains available.
 
 All object names are relative to the profile’s bucket and prefix. Each attempt uses `projects/PROJECT/runs/RUN_ID/`.
