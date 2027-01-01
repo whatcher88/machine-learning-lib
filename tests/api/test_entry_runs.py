@@ -63,6 +63,53 @@ def test_one_model_of_another_folder_enters_directly(folders):
     assert ml.inspect_run(run.run_id, project=final)["plan"]["entry"]["name"] == run.template
 
 
+def test_the_leaderboard_shows_the_models_and_the_join_of_each_entry(folders):
+    final, units = folders.final, folders.units.run_id
+    # One segment, so that every entry is also measured on a part of the rows.
+    board = {**folders.board, "segments": {"busy": "visits >= 3"}}
+    (final.root / "leaderboard.yaml").write_text(yaml.safe_dump(board))
+    final.package("c", cache_dir=folders.cache)
+    flat = final.run("flat")
+    package = ml.evaluate("c", project=final)
+    alone = ml.evaluate(f"../example/{units}", project=final)
+    entered = (package.run_id, alone.run_id, flat.run_id)
+
+    rows = {row["run_id"]: row for row in ml.leaderboard(project=final)["entries"]}
+    assert all(rows[run_id]["rank"] is not None for run_id in entered)
+    shown = rows[package.run_id]
+    assert [(model["name"], model["project"], model["run"]) for model in shown["models"]] == [
+        ("chance", "example", folders.chance.run_id),
+        ("units", "example", units),
+    ]
+    assert shown["models"] == package.diagnostics["entry"]["models"]
+    assert shown["join"] == {"formula": folders.join, "parameters": {}}
+    one = rows[alone.run_id]
+    assert [(model["name"], model["run"]) for model in one["models"]] == [(None, units)]
+    assert one["join"] is None
+    # A config has no models of its own to show.
+    assert (rows[flat.run_id]["models"], rows[flat.run_id]["join"]) == ([], None)
+    assert [(rows[run_id]["name"], rows[run_id]["kind"]) for run_id in entered] == [
+        ("c", "package"),
+        (f"example/{units}", "model"),
+        ("flat", "saved forecast"),
+    ]
+
+    # The saved predictions of an entry are scored by segment like those of a config.
+    by_segment = ml.segments(project=final)
+    assert by_segment["not_scored"] == []
+    parts = {row["run_id"]: row for row in by_segment["entries"]}
+    assert set(parts) == set(entered)
+    test, expected = folders.joined()
+    busy = test["visits"] >= 3
+    assert 0 < busy.sum() < len(test)
+    part = parts[package.run_id]["segments"]["busy"]
+    assert part["rows"] == busy.sum()
+    assert part["value"] == pytest.approx(folders.rmse(expected["value"][busy], test[busy]))
+    assert (parts[package.run_id]["name"], parts[package.run_id]["kind"]) == ("c", "package")
+    rows = {row["run_id"]: row for row in ml.leaderboard(project=final)["entries"]}
+    assert [rows[run_id]["segments"] for run_id in entered] == ["scored"] * 3
+
+
 def test_a_run_of_the_folder_itself_is_named_with_a_dot(folders):
     final = folders.final
     flat = final.run("flat")

@@ -243,15 +243,22 @@ def leaderboard(
         groups = {
             run_id: rest
             for run_id, *rest in db.execute(
-                "SELECT run_id, experiment_id, experiments.status, hypothesis, conclusion "
+                "SELECT run_id, experiment_id, experiments.status, hypothesis, conclusion, "
+                # A plan can hold every scored key, so only these two parts of it are read.
+                "json_extract(runs.plan, '$.entry.models'), "
+                "json_extract(runs.plan, '$.entry.join') "
                 "FROM runs LEFT JOIN experiments USING (experiment_id) "
                 "WHERE run_id IN (SELECT unnest(?))",
                 [[e["run_id"] for e in board.entries]],
             ).fetchall()
         }
     for row in body["entries"]:
+        *group, models, join = groups[row["run_id"]]
         names = ("experiment_id", "experiment_status", "hypothesis", "conclusion")
-        row.update(zip(names, groups[row["run_id"]], strict=True))
+        row.update(zip(names, group, strict=True))
+        # A saved package, or one saved model, says which models entered and how they join.
+        row["models"] = json.loads(models) if models else []
+        row["join"] = json.loads(join) if join else None
         row["tracking_status"] = receipts.get(row["run_id"])
         row["findings"] = [
             f["conclusion"] for f in store.findings(row["run_id"]) if f.get("conclusion")
