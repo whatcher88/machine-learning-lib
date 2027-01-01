@@ -20,10 +20,12 @@ from .experiments import (
 )
 from .images import build_image, push_image
 from .projects import components, project
+from ..runtime.package import Package
 from .results import describe, export, get_run, inspect_run, load
 from .runs import resolve, run, validate
 
 __all__ = [
+    "Package",
     "build_image",
     "chart",
     "compare_runs",

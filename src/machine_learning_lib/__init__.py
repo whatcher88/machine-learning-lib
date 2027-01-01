@@ -50,6 +50,7 @@ __all__ = [
     "Metric",
     "MulticlassClassification",
     "MulticlassPipeline",
+    "Package",
     "Pipeline",
     "PipelineEvaluator",
     "Postprocessor",
