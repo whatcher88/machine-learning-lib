@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two ways to hand experiments to an agent</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { height:598px; }
+  .grid { position:absolute; left:32px; top:92px; width:936px; display:grid; grid-template-columns:142px 286px 462px; column-gap:23px; }
+  .col { display:flex; flex-direction:column; gap:12px; }
+  .panel { border:2.5px solid; border-radius:18px; padding:12px; background:var(--paper); }
+  .panel.no { border-color:var(--warn); }
+  .panel.yes { border-color:var(--ink); }
+  .hd { height:44px; line-height:44px; padding-left:8px; font-family:'Inter Display','Inter',sans-serif; font-size:27px; font-weight:700; letter-spacing:-0.01em; white-space:nowrap; }
+  .no .hd { color:var(--warn); }
+  .row { border-radius:12px; padding:0 16px; display:flex; flex-direction:column; justify-content:center; font-size:22px; line-height:30px; }
+  .r1 { height:92px; } .r2 { height:92px; } .r3 { height:124px; }
+  .labels { padding:14.5px 0; }
+  .labels .hd { height:44px; }
+  .labels .row { padding:0; font-weight:700; color:var(--muted); font-size:22px; }
+  .big { font-size:28px; font-weight:700; }
+  .warn { background:var(--warn-tint); border:2px solid var(--warn); }
+  .empty { border:2px dashed var(--rule); color:var(--muted); }
+  .open { background:var(--open-tint); border:2px solid var(--open); }
+  .fixed { background:var(--fixed-tint); border:2px solid var(--fixed); }
+  .plain { border:2px solid var(--rule); }
+  .legend { top:554px; }
+</style>
+</head>
+<body>
+  <h1>Two ways to hand experiments to an agent</h1>
+
+  <div class="grid">
+    <div class="col labels">
+      <div class="hd"></div>
+      <div class="row r1">Open</div>
+      <div class="row r2">Fixed</div>
+      <div class="row r3">You get back</div>
+    </div>
+    <div class="col panel no">
+      <div class="hd">No harness</div>
+      <div class="row r1 warn"><span class="big">everything</span></div>
+      <div class="row r2 empty"><span class="big">nothing</span></div>
+      <div class="row r3 plain">results you<br>can’t compare</div>
+    </div>
+    <div class="col panel yes">
+      <div class="hd">Harness</div>
+      <div class="row r1 open">the recipe<br>new registered components</div>
+      <div class="row r2 fixed">workflow · held-back data · metric<br>comparison rules · budget</div>
+      <div class="row r3 plain">every run on one leaderboard<br>the configuration that produced it<br>notes on what failed</div>
+    </div>
+  </div>
+
+  <div class="legend"><span class="sw" style="background:var(--fixed)"></span>fixed by the harness<span class="gap"></span><span class="sw" style="background:var(--open)"></span>open to the agent</div>
+</body>
+</html>

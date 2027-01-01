@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why I keep building the same machine learning framework</title>
+<style>
+:root{color-scheme:light dark;--paper:#fbfaf6;--ink:#262b29;--accent:#00695f;--muted:#58635e;--border:#cfd8d1;--panel:#edf1eb}
+@media(prefers-color-scheme:dark){:root{--paper:#151b1b;--ink:#e7e8e2;--accent:#8adacc;--muted:#b7c0b8;--border:#485550;--panel:#212c2a}}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);margin:0;font:clamp(18px,1rem + .32vw,21px)/1.7 Georgia,serif}
+main{width:min(100% - 2.3rem,42rem);margin:auto;padding:clamp(2rem,7vw,6rem) 0 5rem}
+header{border-top:3px solid var(--accent);padding-top:1rem;font:600 .8rem/1.5 system-ui,sans-serif;display:flex;justify-content:space-between;color:var(--muted);letter-spacing:.045em}
+h1,h2{line-height:1.13;letter-spacing:-.035em;text-wrap:balance}
+h1{font-size:clamp(2.35rem,5.3vw,3.8rem);margin:.7em 0 .6em}
+h1+p{font-size:1.13em;line-height:1.52}
+p{margin:1em 0;text-wrap:pretty}
+h2{font-size:1.62em;margin:1.8em 0 .65em}
+blockquote{margin:1.5em 0;border-left:3px solid var(--accent);padding:0 0 0 1.12em;color:var(--accent);font-style:italic}
+a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:.18em}
+code{font: .84em/1.6 ui-monospace,Menlo,monospace;overflow-wrap:break-word}
+pre{font-size:.91em;line-height:1.48;padding:1em;background:var(--panel);overflow:auto;border-radius:.35em}
+pre code{overflow-wrap:normal}
+table{width:100%;border-collapse:collapse;font: .8em/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+th,td{text-align:left;border-bottom:1px solid var(--border);padding:.75em .5em}
+th{color:var(--accent);background:var(--panel)}
+@media(max-width:540px){table{font-size:.76rem}th,td{padding:.65em .3em}}
+@media print{body{background:white;color:#111;font-size:11pt}main{width:100%;padding:0}table,blockquote,pre{break-inside:avoid}h2{break-after:avoid}}
+figure{margin:2em 0}figure img,p>img{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:.35em;background:#faf7f1}figcaption{font:.78em/1.45 system-ui,sans-serif;color:var(--muted);margin-top:.6em}strong{font-weight:700}
+ol>li,ul>li{margin:.45em 0}
+.took{border-left:3px solid var(--accent);padding:.15em 0 .15em 1em;margin:1.6em 0 0;font:.86em/1.55 system-ui,sans-serif;color:var(--muted)}.took strong{color:var(--accent)}
+</style></head>
+<body><main><header><span>Engineering essay</span></header><article>
+<h1 id="why-i-keep-building-the-same-machine-learning-framework">Why I
+keep building the same machine learning framework</h1>
+<p>I’ve built the same machine learning framework at almost every place
+I’ve worked. The companies were different and so were the problems. I
+never reused the code. I still ended up in the same place each time.</p>
+<p>For years I called it a framework for training models. I now think
+the better word is <em>harness</em>.</p>
+<p>A harness is everything around a model that stays the same while the
+ideas change. Mine has a fixed workflow, so every model goes through the
+same steps from the dataset to production. It has a declarative way to
+run that workflow, so an experiment is a few lines of configuration and
+nobody rewrites the training code. And it has one way to judge the
+result: the same data held back, the same metric, the same rules for
+comparing two runs.</p>
+<p>I built those pieces for people. I wanted a team to try ideas quickly
+and put models in production the same way every time. They matter more
+now that coding agents can run experiments. An agent that works inside
+the harness can try whatever it wants, and I can still understand what
+it did.</p>
+<p>I didn’t design the harness in one go. I collected it over more than
+ten years, one problem at a time. This is where each piece came
+from.</p>
+<p><img src="assets/ml-framework-article/fig-0-harness.png"
+alt="The harness drawn as an outer frame that fixes the held-back data, the metric, the rules and the budget. Inside it, a configuration file drives one workflow from data to evaluation. An agent or a person changes only the configuration" /></p>
+<h2 id="pc-factory-2013-a-heuristic-and-an-evaluation">PC Factory, 2013:
+a heuristic and an evaluation</h2>
+<p>PC Factory is a retailer in Chile, and it was my first job. I joined
+in 2013 as a business analyst. I like numbers, and my work was helping
+the commercial team understand the business and plan, mostly with SQL
+and reports.</p>
+<p>I also needed a thesis topic, so I went looking for one inside the
+company. I found it in distribution. We had about 5,000 products, 30
+stores and a central warehouse, and every day somebody had to decide how
+many units of each product to send to each store.</p>
+<p>I’m an industrial engineer. At university they taught us some
+programming, in Java, R and MATLAB, but I wasn’t a big fan of it back
+then. That came with the years. I knew the standard machine learning
+models too, but as concepts, and I had never built one. It was also
+2013, and the libraries I’d reach for today, like CatBoost, didn’t exist
+yet.</p>
+<p>So my first attempt at solving a business problem with data was a
+heuristic. I wrote it in Java, because that was the only language I was
+reasonably familiar with. It made those decisions from a 14-day sales
+forecast and the inventory on hand.</p>
+<p>The heuristic wasn’t the important part. The evaluation was. We could
+show fewer stockouts in the critical stores without carrying more
+inventory. The second half of that sentence matters. Give me enough
+money to put more of everything in every store, and I can reduce
+stockouts too.</p>
+<p>After that I moved to Berlin and spent a year going deeper. I already
+knew a little machine learning. I wanted to learn Python properly, and
+to understand neural networks and everything that was being built around
+TensorFlow at the time.</p>
+<p class="took"><strong>What went into the harness:</strong> decide how you’ll judge
+the result before you build anything.</p>
+<h2 id="cornershop-everybody-trained-their-own-way">Cornershop:
+everybody trained their own way</h2>
+<p>I joined Cornershop in 2018 as a data scientist. Two of us started
+together. Because of all the SQL and reporting I’d done before, I ended
+up leading the data pipelines and BI for about a year and a half, while
+my colleague focused on machine learning. The one model I built in that
+time was an offline churn model for the marketing team.</p>
+<p>That changed with a wave of chargeback fraud in Mexico. We had a
+third-party tool for it, and it wasn’t good enough. I moved to machine
+learning full time, and by 2020 I was leading a small team that was
+building the replacement. It had to work in every country we operated
+in.</p>
+<p>Chargebacks were the main problem. We split the users into new,
+intermediate and old, by how many orders they had and how long ago the
+first one was, and we trained a model for each group. With old users the
+problem was mostly account takeovers. Whatever the route, it ended in a
+chargeback or a dispute. We also worked on promotion abuse and shopper
+abuse, where there had never been a third party to depend on.</p>
+<p>It was the first time I had to put a model into production online.
+The heuristic had run as a batch. These were tabular models with a lot
+of features, and there was always the risk of leakage, which is training
+on information the model won’t have at the moment it makes a prediction.
+The way to manage that was to control the whole pipeline from end to
+end, starting with how the dataset is built.</p>
+<p>That’s when I noticed everyone was doing it differently. The neural
+networks behind dispatch and recommendations ran on TensorFlow and had
+their own path to production. For anyone using another kind of model,
+there was no agreed workflow and no standard way to get it into
+production.</p>
+<p>Three models also meant a lot of iteration. We tried new features and
+changed the dataset. A model would do well in one country and badly in
+another. Did we need one global model, or one per country? More
+segments, or one big model?</p>
+<p>Every one of those questions meant code changes. A new preprocessing
+step or a new way to sample the data, and I was editing the training
+code again. The hard part of machine learning is experimenting quickly,
+and I was spending my time writing code.</p>
+<p>So I built a small framework for my own project. It gave all three
+models the same steps, with as little as possible to change between
+experiments. It wasn’t declarative yet. It was just a proper way to
+train my models. It also made us settle a question we’d been skipping.
+What are we trying to minimize? The model’s loss, a metric on held-out
+data, or a number the business cares about?</p>
+<p class="took"><strong>What went into the harness:</strong> one workflow, with the
+same steps in the same order for every model.</p>
+<h2 id="cornershop-training-is-only-half-of-it">Cornershop: training is
+only half of it</h2>
+<p>A trained model still has to answer requests.</p>
+<p>We didn’t have a formal feature store, so we had to coordinate with
+the backend team to send us a JSON payload in the shape we needed. On
+our side, the first step was what we called an adapter: a function that
+turns the payload into the pandas DataFrame the pipeline expects. Each
+model had its own.</p>
+<p>Deployment had the same problem as training. TensorFlow Serving
+belonged to one team, and every other team owned its own mechanism. With
+help from the data engineering team, who were working on infrastructure
+too, we built a second repository for deployment. You sent it an
+artifact with the model binary, the requirements and the code, and it
+built an endpoint that any team could use. We wanted one central way to
+deploy, as easy as possible for everybody.</p>
+<p>That’s where the idea of two repositories comes from. One side
+changes constantly while somebody works on a problem. The other side
+needs a predictable way to load what comes out and serve it.</p>
+<p class="took"><strong>What went into the harness:</strong> the workflow doesn’t end
+at the trained model. It ends at the request.</p>
+<h2 id="uber-experiments-as-configuration">Uber: experiments as
+configuration</h2>
+<p>During the move from Cornershop to Uber I worked with both teams for
+a while, on models at Uber and on improving the ones we had at
+Cornershop. I then spent about a year and a half at Uber as a machine
+learning engineer on fraud prevention for the grocery business.</p>
+<p>What stuck with me was how fast they moved. Experiments were declared
+in configuration, and everyone kept to the same framework. That
+restricts what you can do, because everybody has to follow the same
+thing, and they accepted it. The models were big, with a lot of
+features. You need one clear place for everything that goes into the
+training pipeline, or nobody can follow it.</p>
+<p>That’s what I mean by <em>declarative</em>. Somebody has already
+written the code for a set of operations and defined how they fit
+together. For a particular experiment, you say which ones you want and
+with what settings.</p>
+<p><img src="assets/ml-framework-article/fig-2-declarative.png"
+alt="A short base recipe on the left and an experiment on the right that changes only the estimator lines" /></p>
+<p>A change like that takes a minute to review. Two runs differ in one
+known way, so comparing them means something. All the questions that had
+cost me code at Cornershop, a new feature, a different sample, one model
+per country, become a few lines each.</p>
+<p>Once I’d seen it work, I rebuilt my own small framework that way.
+It’s been declarative ever since.</p>
+<p class="took"><strong>What went into the harness:</strong> an experiment is
+configuration. The code that trains is written once.</p>
+<h2 id="pc-factory-again-three-models-and-one-forecast">PC Factory
+again: three models and one forecast</h2>
+<p>Years later I went back to PC Factory as a consultant, to replace
+what I’d built for my thesis. This time the idea was to rebuild all of
+it: the data pipelines, the forecast, the allocation logic and a web
+application where the planners generate and review each day’s
+suggestion.</p>
+<p>So, naturally, I also built a machine learning framework.</p>
+<p>The forecast became a funnel of three models. The first estimates
+whether a product will sell at a store in the next 14 days. If it
+probably will, the second estimates how many units, as a small number.
+For the products that sell more, a third predicts the quantity.</p>
+<p>The forecast feeds the allocation. The system simulates each store’s
+inventory day by day, works out how much each product needs to last
+until the next truck, and hands out the warehouse stock one unit at a
+time to whichever store is furthest from its target.</p>
+<p>Three models with the same inputs, and each one needed the same
+things. Build the dataset, split it by time, train, tune, check. This is
+where the framework paid for itself, and where the idea of a
+<em>task</em> became important to me.</p>
+<p>With a small model that trains quickly, you rarely want to just
+train. You want to understand how the model behaves. Cross-validation
+tells you how stable the result is. Learning curves tell you whether
+more data would help. Curves over time tell you how much history is
+worth using. Then there’s tuning, feature selection, and a check for
+drift between the training data and what the model sees today. Each of
+those is a task, and all of them run from the same configuration.</p>
+<p>Evaluation was the other half. A better first model doesn’t mean a
+better forecast. If the first model wrongly rules a product out, the
+other two never see it. So what I judge is the forecast at the end, in
+units, against what was actually sold.</p>
+<p>We also had something to compare against. The old application’s
+suggestions had been kept, along with the forecast it had made at the
+time. For the same product, store and date, I could put the old
+forecast, the new one and the real sales side by side, together with the
+days the store had been out of stock.</p>
+<p class="took"><strong>What went into the harness:</strong> tasks, because training
+is one of several things you run on the same workflow. And a result
+judged where the business feels it.</p>
+<h2 id="galgo-building-the-area">Galgo: building the area</h2>
+<p>I joined Galgo in February 2024 as head of data science. The job was
+to create the area.</p>
+<p>There were models in production already, mostly linear and logistic
+regressions written directly into the code. We wanted more robust
+models, some answering online and some running in batch. I knew we’d be
+working on a lot of things at once.</p>
+<p>So I took a risk and spent the first stretch building the layers
+again: the framework for training, and the second repository so that
+deploying a model would be completely standard. I wanted a common
+framework partly to keep some control over what we shipped, and partly
+so we could experiment faster. I think it was a good decision.</p>
+<p>The serving path looked a lot like Cornershop’s. To keep it simple,
+the engineering team sent us JSON with a lot of information in it. Each
+model had its own adapter layer, which turned that JSON into a DataFrame
+with one row. From there the pipeline ran. Some models had a calibration
+step. A post-processing step turned the probability into a decision, and
+we sent the decision back to the engineering team.</p>
+<p>The new piece was a feature store. A lot of the features we wanted
+were daily features and aggregates that couldn’t be calculated from the
+backend, and the engineering team wasn’t going to put in the effort to
+send them. They were slow features, updated once a day. So we ran ETLs
+at night and saved the results in S3, heavily partitioned, so that we
+could look a value up by key. The adapters in our endpoints read from
+there when a request needed one. That gave our models more features
+without depending on another team.</p>
+<p>We also worked on fraud at Galgo, and that brought a second kind of
+slow feature. At Cornershop the graph features, which describe the
+network around a user, had arrived in the payload. At Galgo they
+couldn’t, because we were the ones who had built the graph database, and
+we updated it once a day. So we wrote a connector from the feature store
+to the graph and plugged it into the API, and the models could use a
+user’s network as features.</p>
+<p>Both cases carry the same obligation. A feature computed online, when
+a request comes in, and the same feature computed offline, for training,
+have to be the same thing. That holds for aggregations and for graph
+features alike, and it’s one more place where you need control of the
+whole path.</p>
+<p>At Galgo, calibration and the decision step lived outside the
+pipeline, and most of the time they were saved as their own artifacts. I
+think that’s right. The data shifts, and you may want to recalibrate
+every few days without retraining anything. A threshold is a business
+decision, and it can change while the model stays the same. In my
+current library I moved both inside the pipeline. I’m going to move them
+back out.</p>
+<p><img src="assets/ml-framework-article/fig-1-workflow.png"
+alt="Two lanes, training and serving, that share the same saved features and model. On the serving lane a JSON request goes through an adapter, and calibration and the decision are separate artifacts" /></p>
+<p class="took"><strong>What went into the harness:</strong> a serving path with the
+same shape for every model: adapter, pipeline, calibration, decision.
+And features that mean the same thing online and offline.</p>
+<h2
+id="mercado-libre-the-first-time-an-agent-changed-the-configuration">Mercado
+Libre: the first time an agent changed the configuration</h2>
+<p>In March 2026 I joined Mercado Libre, working on the bidder for
+Search Ads. I’m on the product side now.</p>
+<p>Inside the bid there’s a factor that comes from a model, and the idea
+was to improve the score it produces. The team was trying different
+approaches, and I wanted to help. Because I was in product, I started
+with evaluation. I built an evaluation framework so that the data
+scientists and I would share one way of judging a candidate.</p>
+<p>Then I built the rest of the framework again, to help them iterate
+and find candidates. These were small models, so I didn’t need much CPU
+or GPU.</p>
+<p>It was built on the same ideas, with one addition. I didn’t want to
+be the person changing the configuration, so I added an interface for
+agents. Through experiments, an agent could train models, change the
+settings and register a new component when it needed one. All of them
+competed on the same leaderboard. After each run the agent left
+feedback: what it had tried and what it had learned. The next iteration
+could reuse it.</p>
+<p>The leaderboard is the important part. When all the agents are
+working on the same board, you have to define it. Which metric decides?
+Which secondary metric do we look at as well? What rules does a run have
+to follow? And what does a model need to be, and which tests does it
+need to pass, before it counts as a candidate at all?</p>
+<p><img src="assets/ml-framework-article/fig-3-agent-loop.png"
+alt="The agent&#39;s loop in six steps around a fixed centre: read what is known, propose one change, edit the recipe, validate, run, then compare and write it down" /></p>
+<p>We used those notes to build the roadmap too. They made it easier to
+prioritize, because we could see which ideas were worth another
+week.</p>
+<p>It worked. It wasn’t perfect. One of the ideas came from a data
+scientist, and the agent was able to turn it into a loss function that
+suited what we were trying to minimize, which was the business metric
+and not necessarily the model’s own loss. That’s where we wanted to see
+the impact.</p>
+<p class="took"><strong>What went into the harness:</strong> an interface for agents,
+and a record of what each one tried.</p>
+<h2 id="the-harness">The harness</h2>
+<p>Put those pieces next to each other and they’re one thing.</p>
+<p>The workflow is what makes two models comparable at all. If each one
+is built a different way, there’s nothing to hold still.</p>
+<p>The configuration is what makes an experiment small enough to read. I
+can look at a few lines and know what was tried.</p>
+<p>The evaluation is what makes a result mean something. The same rows
+held back, the same metric, the same rules.</p>
+<p>Take one away and the others stop working. A fixed evaluation is
+useless if the training code changes underneath it. A configuration file
+tells you nothing if the steps behind it aren’t the same every time.
+That’s why I keep ending up with all three, and why I think of them as a
+single harness and not a list of features.</p>
+<p>Agents are going to keep getting better. I see two options. We can
+let them do whatever they want, or we can build a harness around them so
+that we at least understand what’s going on.</p>
+<p><img src="assets/ml-framework-article/fig-4-harness.png"
+alt="Two panels. With no harness everything is open, nothing is fixed and the results cannot be compared. With a harness the recipe and new components are open, the workflow, data, metric, rules and budget are fixed, and every run lands on one leaderboard" /></p>
+<p>A harness says what is open and what is fixed.</p>
+<p><strong>Open:</strong> the configuration, and new components. If an
+agent wants a model or a transformation that doesn’t exist yet, it can
+write one and register it under a name. I want this side to be as
+flexible as possible.</p>
+<p><strong>Fixed:</strong> the workflow, the evaluation and the way the
+agent interacts with the system. The held-back data, the metric and the
+rules for comparing two runs don’t change because an experiment would
+like them to. Neither does the budget: how many attempts, and how long
+each one may take.</p>
+<p>The leaderboard is where those fixed rules live, so it’s worth being
+precise about it.</p>
+<p><img src="assets/ml-framework-article/fig-5-leaderboard.png"
+alt="A run from any agent or person has to pass four checks: scored on the same held-back rows, changed only what was allowed, finished inside the budget, and passed the tests you set. A run that passes is ranked by the primary metric with ties broken by a secondary metric. A run that fails is left off with the reason recorded" /></p>
+<p>It starts with the metric that decides, and which direction is
+better. Then a secondary metric, to break ties and to catch a candidate
+that wins on the first number and gets worse somewhere else. Then the
+rows: which ones a candidate may use to choose its settings, and which
+ones are held back to score it. Every candidate is scored on exactly the
+same held-back rows.</p>
+<p>After that come the rules for getting on the board. A reference model
+that everything is compared against. The list of things a candidate may
+change. A budget for each agent, where a failed attempt still counts.
+And the tests a model has to pass before it’s a candidate at all. A run
+that breaks one of these still exists, and I can still look at it. It
+just doesn’t get a rank, and the board records why.</p>
+<p>With that in place, several agents can work on the same problem at
+once and their results still mean the same thing.</p>
+<p>What I get back is something I can read. For the best iteration, the
+configuration tells me how it was set up, which model was used and with
+which parameters. For the ones that failed, the notes tell me why. The
+agent follows our rules, and inside them it’s free.</p>
+<p>None of this is about distrust. It’s how careful experiments have
+always worked: you decide how you’ll measure before you look at the
+result. That was the lesson of the heuristic in 2013, and it’s the same
+lesson now. People need that discipline too. An agent needs it written
+down.</p>
+<p>The better agents get, the more this matters. A stronger agent tries
+more ideas in less time. Without fixed rules, that’s more results I
+can’t compare. With them, it’s more results I can use.</p>
+<h2 id="machine-learning-lib">machine-learning-lib</h2>
+<p>During my parental leave I worked on some personal projects. I had
+the same challenge again: I needed to train a few models, and I caught
+myself starting the same framework one more time.</p>
+<p>So I said no. This time I’d take all of these ideas and put them in
+one place. That’s <a
+href="https://github.com/whatcher88/machine-learning-lib">machine-learning-lib</a>.</p>
+<p>It has the pieces from this story. A model is described in a recipe,
+a YAML file that names the dataset, the held-back rows, the features,
+the estimator, the calibration, the decision step and the metrics. A
+second recipe can inherit from the first and change a few lines. The
+same recipe runs as different tasks: train, evaluate, cross-validation,
+tuning, validation curves, learning curves, curves over time, feature
+selection and a drift check.</p>
+<p>A project registers its own components under a name, whether that’s
+an estimator, a preprocessor or a metric, and from then on anyone can
+use that name in a recipe. Every run is recorded with its full
+configuration, its metrics and its model, so I can find it again by its
+ID and replay it.</p>
+<p>Leaderboards, budgets and notes are part of it too. So is a set of
+skills, which are written instructions that let a coding agent plan an
+experiment, run it, compare it with a baseline and report what it found.
+The agent uses the same command line I do.</p>
+<p>It isn’t finished. It covers classification and regression on tabular
+data. It has no adapters for request payloads yet. Calibration and the
+decision step are still saved inside the pipeline. Those are next.</p>
+<p>I don’t expect it to become a library that other people install. It
+may only ever serve my own projects. It doesn’t try to replace the
+libraries we already have, either. scikit-learn, CatBoost, LightGBM,
+XGBoost, PyTorch and Optuna do the modelling. What the repository adds
+is the standard workflow around them, and the harness.</p>
+<p>If the idea is useful to you, you don’t need my code. Start with the
+evaluation. Pick the rows you hold back and the number that decides, and
+write them down where nobody can change them by accident. Then write
+down your steps, in order, and make each one something you can name in a
+file. Only then hand the file to an agent.</p>
+<p>Agents will get better at coming up with ideas. I’d like to stay able
+to read what they did.</p>
+
+</article></main></body></html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>An experiment is a few lines, not a new script</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { height:462px; }
+  .hd { top:98px; }
+  .card { top:136px; background:var(--paper); border:2px solid var(--rule); border-radius:14px; padding:20px 0; font-size:20px; line-height:31px; }
+  .card pre { font-family:'JetBrains Mono',monospace; font-variant-ligatures:none; font-size:20px; line-height:31px; }
+  .card .ln { display:block; padding:0 20px; white-space:pre; }
+  .base { left:32px; width:414px; height:290px; }
+  .exp { left:486px; width:482px; height:197px; border-color:var(--open); border-width:2.5px; }
+  .k { color:var(--fixed); font-weight:700; }
+  .del { color:var(--muted); } .del s { text-decoration-thickness:1.5px; }
+  .sg { font-weight:700; color:var(--open); } .del .sg { color:var(--muted); }
+  .add { background:var(--open-tint); box-shadow:inset 5px 0 0 var(--open); font-weight:600; }
+  .foot { left:488px; top:354px; width:480px; }
+  .foot b { display:block; font-size:22px; font-weight:700; white-space:nowrap; }
+  .foot span { display:block; margin-top:4px; font-size:22px; color:var(--muted); white-space:nowrap; }
+</style>
+</head>
+<body>
+  <h1>An experiment is a few lines, not a new script</h1>
+
+  <div class="abs hd cap" style="left:32px;">The recipe</div>
+  <div class="abs hd cap" style="left:486px; color:var(--open);">The experiment</div>
+
+  <div class="abs card base"><pre><span class="ln"><span class="k">dataset:</span></span><span class="ln">  source: sessions.parquet</span><span class="ln">  features: [visits, channel]</span><span class="ln"><span class="k">pipeline:</span></span><span class="ln">  estimator:</span><span class="ln">    name: logistic_regression</span><span class="ln"><span class="k">evaluation:</span></span><span class="ln">  metrics: [unit_errors]</span></pre></div>
+
+  <div class="abs card exp"><pre><span class="ln">  <span class="k">pipeline:</span></span><span class="ln">    estimator:</span><span class="ln del"><span class="sg">−</span>     <s>name: logistic_regression</s></span><span class="ln add"><span class="sg">+</span>     name: random_forest_classifier</span><span class="ln add"><span class="sg">+</span>     parameters: {n_estimators: 300}</span></pre></div>
+
+  <svg class="ov" width="1000" height="462" viewBox="0 0 1000 462">
+    <defs><marker id="k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1B1A17"/></marker></defs>
+    <line x1="450" y1="264" x2="482" y2="264" stroke="#1B1A17" stroke-width="2.5" marker-end="url(#k)"/>
+  </svg>
+
+  <div class="abs foot">
+    <b>Same data · same steps · same evaluation</b>
+    <span>two runs that differ in one known way</span>
+  </div>
+</body>
+</html>
