@@ -112,15 +112,78 @@ def test_an_edited_file_is_refused_until_it_is_saved_again(folders):
     assert ml.evaluate("c", project=final).metrics == run.metrics
 
 
+def test_a_file_that_names_other_models_is_refused(folders):
+    final, models = folders.final, folders.models()
+    final.package("c", cache_dir=folders.cache)
+    path = final.root / "packages/c.yaml"
+    as_saved = path.read_text()
+    other_run = {"chance": models["chance"], "units": models["chance"]}
+    other_order = {"units": models["units"], "chance": models["chance"]}
+    for changed in (other_run, other_order):
+        path.write_text(yaml.safe_dump({"models": changed, "join": folders.join}, sort_keys=False))
+        with pytest.raises(ConfigError, match="changed since version 1"):
+            saved_entry("c", final)
+    path.write_text(as_saved)
+    assert saved_entry("c", final).description["version"] == 1
+
+
+def test_a_model_named_by_a_file_is_compared_by_its_bytes(folders):
+    example = ml.project(folders.final.root.parent / "example")
+    (example.root / "packages").mkdir()
+    (example.root / "exports").mkdir()
+    file = example.export(folders.units.run_id, path=example.root / "exports/units.tar.gz")
+    other = example.export(folders.chance.run_id, path=example.root / "exports/other.tar.gz")
+    (example.root / "packages/f.yaml").write_text("models:\n  units: exports/units.tar.gz\n")
+    example.package("f", cache_dir=folders.cache)
+    found = saved_entry("f", example)
+    assert [model["run"] for model in found.description["models"]] == [None]
+    # The file says the same, and its address now holds another model.
+    file.write_bytes(other.read_bytes())
+    with pytest.raises(ConfigError, match="changed since version 1") as caught:
+        saved_entry("f", example)
+    assert "the model 'units'" in str(caught.value) and "is not the saved one" in str(caught.value)
+    # An address that cannot be read proves nothing, so it is refused too.
+    file.unlink()
+    with pytest.raises(ConfigError, match="the model 'units' cannot be read"):
+        saved_entry("f", example)
+    # Without its file the saved package stands on its own.
+    (example.root / "packages/f.yaml").unlink()
+    assert saved_entry("f", example).description == found.description
+
+
+def test_a_model_named_by_an_s3_address_is_compared_the_same_way(folders):
+    example = ml.project(folders.final.root.parent / "example")
+    (example.root / "packages").mkdir()
+    units = example.export(folders.units.run_id, path=example.root / "units.tar.gz").read_bytes()
+    chance = example.export(folders.chance.run_id, path=example.root / "other.tar.gz").read_bytes()
+    uri, held = "s3://example/models/units/model.tar.gz", {}
+
+    def fetch(address):
+        assert address == uri
+        return held["now"]
+
+    (example.root / "packages/g.yaml").write_text(f"models:\n  units: {uri}\n")
+    held["now"] = units
+    example.package("g", cache_dir=folders.cache, read_object=fetch)
+    assert saved_entry("g", example, read_object=fetch).description["version"] == 1
+    # Another job wrote its model to the same address.
+    held["now"] = chance
+    with pytest.raises(ConfigError, match="the model 'units' at .* is not the saved one"):
+        saved_entry("g", example, read_object=fetch)
+
+
 def test_a_file_that_is_not_saved_and_an_unknown_name_are_refused(folders):
     final = folders.final
     folders.write_package("d")
     with pytest.raises(ConfigError, match="is not saved yet. Run ml package d first"):
         ml.evaluate("d", project=final)
     address = f"duckdb://results/{folders.units.run_id}/model"
-    for name in ("nothing", "exports/model.tar.gz", "s3://example/model.tar.gz", address):
-        with pytest.raises(ConfigError, match="Expected the name of a saved package"):
+    shown = f"example/{folders.units.run_id}"  # As the leaderboard shows one model.
+    for name in ("nothing", "exports/model.tar.gz", "s3://example/model.tar.gz", address, shown):
+        with pytest.raises(ConfigError, match="Expected the name of a saved package") as caught:
             ml.evaluate(name, project=final)
+        # It says how one model is named.
+        assert "../weekly/RUN_ID" in str(caught.value) and "./RUN_ID" in str(caught.value)
     with pytest.raises(ConfigError, match="is not a saved model that this project can open"):
         ml.evaluate("../example/train-unknown", project=final)
     assert ml.list_runs(project=final) == []

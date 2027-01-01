@@ -75,7 +75,8 @@ def _parser():
         if command == "evaluate":
             # The leaderboard of the folder names the data, so there is no option for it.
             sub.add_argument(
-                "entry", help="A saved package of the project, or FOLDER/RUN for one saved model"
+                "entry",
+                help="A saved package of the project, or ../FOLDER/RUN_ID for one saved model",
             )
             sub.add_argument("--score-on", choices=("test", "validation"), default="test")
             _request_options(sub)

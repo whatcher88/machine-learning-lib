@@ -7,13 +7,16 @@ import pandas as pd
 import pytest
 import yaml
 
+from pydantic import TypeAdapter
+
 from machine_learning_lib.backends.execution import execute_task
 from machine_learning_lib.backends.planning import bind_board, task_dataset
 from machine_learning_lib.config import ConfigError, open_project
+from machine_learning_lib.config._identity import request_body
 from machine_learning_lib.ranking import Reference, exclusion
 from machine_learning_lib.runtime.package import Package
 from machine_learning_lib.types import (
-    ComponentSpec, FeatureSchema, Predictions, PredictionSchema, TaskOptions,
+    ComponentSpec, FeatureSchema, Predictions, PredictionSchema, ResolvedRequest, TaskOptions,
 )
 
 SETTINGS = "project_name: final\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
@@ -141,6 +144,28 @@ def test_the_request_of_one_model_has_its_own_problem_and_inputs(final):
     assert request.dataset.features == ("price", "sold_before")
     spec = ComponentSpec("model", {"project": "weekly", "run": "train-b2", "sha256": B})
     assert request.pipeline.estimator == spec
+
+
+def test_one_classification_model_has_the_target_of_a_config_of_the_folder(final):
+    classes = {"problem": "binary", "fields": ["probability"], "classes": [False, True]}
+    outputs = {**classes, "positive_class": True, "units": None, "scale": "original"}
+    schemas = {B: {"inputs": {"names": ["price"]}, "inference_context": [], "outputs": outputs}}
+    request = open_project(final).entry_plan(ONE, schemas, request_id="one").request
+    # The classes stay in the model, as for a config whose label is a definition.
+    pipeline = request.pipeline
+    assert (request.problem, pipeline.classes, pipeline.positive_class) == ("binary", (), None)
+    assert (pipeline.units, pipeline.scale) == (None, "original")
+    # The parent reads the plan back strictly, and true or false is no text and no number.
+    payload = json.dumps(request_body(request), default=str)
+    assert TypeAdapter(ResolvedRequest).validate_json(payload, strict=True).pipeline == pipeline
+
+
+def test_one_model_on_another_scale_is_refused(final):
+    outputs = {**SCHEMAS[B]["outputs"], "scale": "log"}
+    on_log = {B: {**SCHEMAS[B], "outputs": outputs}}
+    message = "The model weekly/train-b2 predicts on the scale 'log'"
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        open_project(final).entry_plan(ONE, on_log, request_id="one")
 
 
 def test_a_package_is_scored_by_the_leaderboard_and_can_be_ranked(final):

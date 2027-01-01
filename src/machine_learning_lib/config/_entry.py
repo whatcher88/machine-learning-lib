@@ -140,6 +140,13 @@ def entry_resolution(
     outputs = schemas[models[0]["sha256"]]["outputs"]
     # A join gives one number for each row.
     problem = "regression" if kind == "package" else outputs["problem"]
+    scale = outputs.get("scale") or "original"
+    # A package checks each of its models when it opens. One model alone is checked here.
+    if kind == "model" and problem == "regression" and scale != "original":
+        raise ConfigError(
+            f"{_who(entry, models[0])} predicts on the scale {scale!r}, and a leaderboard "
+            "measures numbers in their own units"
+        )
     board = _board(project, problem, score_on, files)
     _check_columns(entry, schemas, board)
 
@@ -168,15 +175,9 @@ def entry_resolution(
         saved = {key: entry[key] for key in ("name", "version", "sha256")}
         pipeline = PipelineSpec(ComponentSpec("package", saved), inference_context=context)
     else:
+        # The classes stay in the model, as for a config whose label is a definition.
         saved = {key: models[0][key] for key in ("project", "run", "sha256")}
-        pipeline = PipelineSpec(
-            ComponentSpec("model", saved),
-            inference_context=context,
-            classes=tuple(outputs.get("classes") or ()),
-            positive_class=outputs.get("positive_class"),
-            units=outputs.get("units"),
-            scale=outputs.get("scale") or "original",
-        )
+        pipeline = PipelineSpec(ComponentSpec("model", saved), inference_context=context)
     components = {
         "task": registry.lookup("task", "evaluate"),
         "pipeline.estimator.name": Entry("entry", kind),
