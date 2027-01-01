@@ -49,7 +49,11 @@ def headline(
 
 
 def summarize_segments(frames: list[pd.DataFrame]) -> pd.DataFrame:
-    """Verify the shared segment population and keep operating points per fold."""
+    """Verify the shared segment population and keep operating points per fold.
+
+    The segments of a leaderboard also have sums: the actual one is the same in every fold,
+    and the predicted one is the mean of the folds.
+    """
     identity = [
         "definition_digest",
         "dimension",
@@ -74,6 +78,7 @@ def summarize_segments(frames: list[pd.DataFrame]) -> pd.DataFrame:
     for frame in frames[1:]:
         if not reference.equals(frame[identity].reset_index(drop=True)):
             raise ValueError("Segment membership or definitions changed between folds")
+    sums = {"actual", "predicted"} <= set(frames[0])
     result = []
     for row, observations in zip(
         reference.to_dict("records"), zip(*(f.itertuples() for f in frames))
@@ -94,4 +99,8 @@ def summarize_segments(frames: list[pd.DataFrame]) -> pd.DataFrame:
                 "reason": ", ".join(reasons) or None,
             }
         )
+        if sums:
+            predicted = [r.predicted for r in observations]
+            result[-1]["actual"] = observations[0].actual
+            result[-1]["predicted"] = None if pd.isna(predicted).any() else mean(predicted)
     return pd.DataFrame(result)

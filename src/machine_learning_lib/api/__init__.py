@@ -22,6 +22,7 @@ from .images import build_image, push_image
 from .projects import components, project
 from .results import describe, export, get_run, inspect_run, load
 from .runs import resolve, run, validate
+from .segments import segments
 
 __all__ = [
     "build_image",
@@ -51,6 +52,7 @@ __all__ = [
     "resolve",
     "run",
     "run_handle",
+    "segments",
     "submit",
     "sync",
     "validate",

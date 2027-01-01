@@ -96,6 +96,7 @@ class BoardSpec:
     where: str | None = None  # The rows that count for the metrics. None counts all.
     tie_break: tuple[str, ...] = ()
     auxiliary: tuple[str, ...] = ()
+    segments: tuple[tuple[str, str], ...] = ()  # A name and a condition on the rows of each one.
 
     @property
     def metrics(self) -> tuple[str, ...]:

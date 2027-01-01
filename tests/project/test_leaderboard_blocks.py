@@ -1,14 +1,15 @@
 """A leaderboard file with blocks says how every config of its folder is measured."""
 
 import json
-import os
 import re
 from dataclasses import replace
 from types import SimpleNamespace
 
+import duckdb
 import pandas as pd
 import pytest
 import yaml
+from boards import BOARD, OLD, ROWS, SOURCE, config, scored, write
 from pydantic import ValidationError
 
 import machine_learning_lib as ml
@@ -21,53 +22,6 @@ from machine_learning_lib.results import ResultStore
 from machine_learning_lib.results._store import _request
 from machine_learning_lib.tasks import LocalTaskContext
 from machine_learning_lib.types import BoardSpec, Predictions, PredictionSchema
-
-SETTINGS = "project_name: shop\ntemplates: configs\nprofiles: {local: {backend: local}}\n"
-# Two rows to train on, three of validation and six of test. low and even are finished forecasts.
-ROWS = pd.DataFrame(
-    {
-        "row_id": ["a1", "a2", "v1", "v2", "v3", "t1", "t2", "t3", "t4", "t5", "t6"],
-        "part": ["train"] * 2 + ["validation"] * 3 + ["test"] * 6,
-        "units": [1.0, 1.0, 2.0, 4.0, 0.0, 4.0, 0.0, 6.0, 10.0, 2.0, 0.0],
-        "low": [1.0, 1.0, 1.0, 3.0, 0.0, 3.0, 0.0, 5.0, 8.0, 9.0, 0.0],
-        "even": [1.0, 1.0, 2.0, 4.0, 0.0, 6.0, 0.0, 4.0, 10.0, 2.0, 0.0],
-        "stock": [1, 1, 1, 1, 1, 5, 5, 5, 5, 0, 5],
-    }
-)
-SOURCE = {"uri": "rows.parquet", "train": "part == 'train'", "validation": "part == 'validation'", "test": "part == 'test'"}
-OLD = {"trainer": {"seed": 1, "strategy": {"optimize": "rmse"}}, "evaluation": {"metrics": [{"name": "rmse"}, {"name": "mae"}]}}
-
-def config(name, **extra):
-    """A config that gives the column of its name as the forecast."""
-    dataset = {"source": dict(SOURCE), "key": ["row_id"], "features": [name]}
-    dataset["label"] = {"definition": "units", "dtype": "float"}
-    body = {"model_name": name, "profile": "local", "problem": "regression", "dataset": dataset}
-    return {**body, "pipeline": {"estimator": {"name": "finished_forecast"}}, "trainer": {"seed": 1}, **extra}
-
-def write(root, name, body):
-    path = root / (name if name.endswith(".yaml") else f"configs/{name}.yaml")
-    path.write_text(yaml.safe_dump(body))
-
-@pytest.fixture
-def shop(tmp_path, monkeypatch):
-    monkeypatch.delenv("ML_PROJECT", raising=False)
-    monkeypatch.delenv("WANDB_API_KEY", raising=False)
-    monkeypatch.setenv("ML_CACHE_DIR", os.environ.get("ML_TEST_CACHE", str(tmp_path / "cache")))
-    root = tmp_path / "shop"
-    (root / "configs").mkdir(parents=True)
-    (root / "mlproject.yaml").write_text(SETTINGS)
-    ROWS.to_parquet(root / "rows.parquet", index=False)
-    return root
-
-def scored(root, model, task="train"):
-    """Plan and run one config in this process: its plan, its result and its scoring evidence."""
-    project = open_project(root)
-    resolution = project.plan(model, request_id=model, task=task)
-    data = task_dataset(project, resolution.request)
-    plan = resolution.execution_plan(data)
-    bind_board(project, resolution, plan, None, None)
-    result, evidence = execute_task(project, resolution.request, data, plan)
-    return plan, result, evidence
 
 def key_of(plan):
     return Reference.model_validate_json(json.dumps(plan["ranking_reference"])).comparability_key
@@ -103,25 +57,6 @@ def test_an_unknown_key_in_a_file_of_the_old_shape_is_refused(shop):
     with pytest.raises(ValidationError, match=r"colour\n\s+Extra inputs are not permitted"):
         scored(shop, "low")
 
-BOARD = {
-    "name": "units", "version": 1, "reference": "even",
-    "dataset": {
-        "source": {"uri": "rows.parquet", "test": "part == 'test'", "validation": "part == 'validation'"},
-        "key": ["row_id"], "label": {"definition": "units", "dtype": "float"},
-    },
-    "metrics": {"where": "stock > 0", "primary": "rmse", "auxiliary": ["bias", "wape"]},
-    "segments": {"empty_shelf": "stock <= 0"},
-    "gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5}],
-    "tie_within": 0.01,
-}
-
-@pytest.fixture
-def blocks(shop):
-    write(shop, "leaderboard.yaml", BOARD)
-    for name in ("low", "even"):
-        write(shop, name, config(name))
-    return shop
-
 def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
     resolution = open_project(blocks).plan("low")
     request = resolution.request
@@ -130,7 +65,7 @@ def test_a_config_takes_its_metrics_from_the_leaderboard(blocks):
     assert request.board == BoardSpec(
         name="units", version=1, uri=str((blocks / "rows.parquet").resolve()), key=("row_id",), label="units",
         label_dtype="float", primary="rmse", test="part == 'test'", validation="part == 'validation'",
-        where="stock > 0", auxiliary=("bias", "wape"),
+        where="stock > 0", auxiliary=("bias", "wape"), segments=(("empty_shelf", "stock <= 0"),),
     )
     assert resolution.sources["evaluation.metrics.1.name"].name == "leaderboard.yaml"
     assert request.options.outputs["predictions"] is True
@@ -385,6 +320,7 @@ def test_an_older_version_is_read_by_its_own_checks(shop):
     assert found["rules"] == {"checks": {"mae": {"max": 1.0}}} and "metrics" not in found
     (row,) = found["entries"]
     assert row["failed_checks"] == ["mae"] and "failed_gates" not in row
+    assert not {"name", "kind", "segments"} & set(row)
 
 def test_a_run_on_the_validation_rows_is_not_reserved(blocks):
     # even is the reference of the leaderboard. Today freeze refuses its plan when it is not scored on test.
@@ -427,6 +363,66 @@ def test_a_plan_without_a_board_is_the_plan_of_before(shop):
     request = project.restore_request(plan)
     assert request.board is None and "board" not in _request(request, None)[0]
 
+def test_a_board_without_segments_keeps_its_plan(blocks):
+    board = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(blocks, "leaderboard.yaml", {**board, "gates": BOARD["gates"][:1]})
+    plan, _, _ = scored(blocks, "low")
+    assert plan["fingerprints"] == {
+        "recipe": "ef301e13e0a699e5c44c4232c69db55cea59877f0ab93cb5aa749c50217f332c",
+        "evaluation": "2621da84ffe27f6e46c1b857bb31bc8046b928469a0949f2a6e731792527ea4f",
+        "membership": "4837c6237152e347621f39ccc4e388acc411112ad6ed5785c610e7e83bb2d367",
+        "run": "05cbec70a6dd26cded12e85ed85e028ea4726f25e0bf902f24f2dfb8a5e52b9e",
+        "scoring": "68531e31f901006435cc01fb9706c3d0d6150a80746abebc8226483cbca3e7be",
+    }
+    # The store digests the request with its plan. Both hold the folder of this test, so it goes.
+    plan["dataset"]["uri"] = plan["board"]["uri"] = "rows.parquet"
+    request = open_project(blocks).restore_request(plan)
+    assert _request(request, plan)[1] == "90c70d4a8392ae88f711e92ea1c94d4aff6e07f681e4f0fd4c294e10fce79951"
+
+def test_the_request_leaves_the_segments_to_the_plan_in_its_digest(blocks):
+    plan, _, _ = scored(blocks, "low")
+    request = open_project(blocks).restore_request(plan)
+    assert request.board.segments == (("empty_shelf", "stock <= 0"),)
+    # A library that does not know the segments reads the same plan into this request.
+    older = replace(request, board=replace(request.board, segments=()))
+    saved, digest = _request(request, plan)
+    assert _request(older, plan) == (saved, digest)
+    assert saved["board"]["segments"] == [["empty_shelf", "stock <= 0"]]
+    # The plan is digested too, so a changed segment is still another request.
+    changed = {**plan, "board": {**plan["board"], "segments": [["empty_shelf", "stock <= 1"]]}}
+    assert _request(open_project(blocks).restore_request(changed), changed)[1] != digest
+    # A request without a plan is its own plan, with the segments.
+    alone, digest = _request(request, None)
+    assert alone["board"]["segments"] and _request(older, None)[1] != digest
+
+def test_a_run_scores_a_segment_that_reads_a_narrow_key(blocks):
+    ROWS.assign(row_id=pd.Series(range(1, 12), dtype="int32")).to_parquet(blocks / "rows.parquet", index=False)
+    # The test rows are 6 to 11. low forecasts 8 and 9 for the units 10 and 2 of the rows 9 and 10.
+    segments = {"empty_shelf": "stock <= 0", "late": "row_id in (9, 10)"}
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": segments})
+    _, result, _ = scored(blocks, "low")
+    table = result.tables["segments"].query("metric == 'rmse'").set_index("label")
+    assert table["rows"].to_dict() == {"all": 5, "empty_shelf": 1, "late": 2}
+    assert table.loc["late", "value"] == pytest.approx(26.5**0.5)
+
+def test_the_segments_of_a_plan_come_back_in_the_request(blocks):
+    project = open_project(blocks)
+    resolution = project.plan("low")
+    data = task_dataset(project, resolution.request)
+    # A name such as token is no credential: the plan keeps it.
+    segments = (("empty_shelf", "stock <= 0"), ("token", "stock > 1"))
+    plans = []
+    for found in ((), segments):
+        board = replace(resolution.request.board, segments=found)
+        changed = replace(resolution, request=replace(resolution.request, board=board))
+        plans.append(changed.execution_plan(data))
+        assert project.restore_request(plans[-1]).board == board
+    without, scored_by_segment = plans
+    assert "segments" not in without["board"]
+    assert scored_by_segment["board"]["segments"] == [list(pair) for pair in segments]
+    # The segments decide no ranking.
+    assert prints(without) == prints(scored_by_segment)
+
 def test_the_answer_and_the_types_of_the_leaderboard_reach_the_scoring(blocks):
     # sold is stored as 0 and 1. The leaderboard reads it as bool and the config as int.
     rows = ROWS.assign(sold=[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0])
@@ -441,7 +437,7 @@ def test_the_answer_and_the_types_of_the_leaderboard_reach_the_scoring(blocks):
     project = open_project(blocks)
     batch = task_dataset(project, project.plan("low").request).test
     assert batch.y.dtype == bool and batch.sample_weight is None
-    assert list(batch.context) == ["sold"] and batch.context.attrs["types"]["sold"] == "BIGINT"
+    assert list(batch.context) == ["sold", "stock"] and batch.context.attrs["types"]["sold"] == "BIGINT"
     _, result, evidence = scored(blocks, "low")
     assert result.diagnostics["counts"] == {"rows": 6, "counted_rows": 4} and len(evidence) == 1
     chance = result.tables["predictions"]["probability"][["t1", "t3", "t4", "t5"]]
@@ -630,6 +626,8 @@ def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
     before = ml.run("low", project=shop)
     assert before.metrics == {"test/rmse": pytest.approx((55 / 6) ** 0.5), "test/mae": pytest.approx(11 / 6)}
     assert before.headline.comparability_key == "65ec390d1acb2fc3f30989c2d7feef6e9f6d73a8c0c78e2bf07b04a2c5333632"
+    (row,) = ml.leaderboard(project=shop)["entries"]
+    assert not {"name", "kind", "segments", "failed_gates"} & set(row)
 
     write(shop, "leaderboard.yaml", {**BOARD, "version": 2})
     for name in ("low", "even"):
@@ -649,10 +647,191 @@ def test_the_old_shape_keeps_its_key_and_the_blocks_rank_two_configs(shop):
     assert found["version"] == 2 and set(rows) == {"low", "even"}
     assert (rows["low"]["rank"], rows["even"]["rank"]) == (1, 2) and found["baseline_run_id"] == even.run_id
     assert low.headline.comparability_key == even.headline.comparability_key == found["comparability_key"]
-    # low is first and fails the gate. It keeps its place and says why.
-    assert rows["low"]["failed_gates"] == [{"metric": "bias", "value": pytest.approx(-0.2), "min": -0.1, "max": 0.1}]
+    # low is first and fails both gates. It keeps its place and says why.
+    assert rows["low"]["failed_gates"] == [LOW_BIAS, LOW_SHELF]
     assert rows["even"]["failed_gates"] == [] and rows["even"]["tied_for_first"] is False
     roles = [("rmse", "primary"), ("bias", "auxiliary"), ("wape", "auxiliary")]
     assert found["metrics"] == [{"name": name, "role": role} for name, role in roles]
-    waiting = {"metric": "bias", "segment": "empty_shelf", "min": -0.5, "max": 0.5, "status": "not scored yet"}
-    assert found["rules"] == {"gates": [{"metric": "bias", "min": -0.1, "max": 0.1}, waiting], "tie_within": 0.01}
+    assert found["rules"] == {"gates": BOARD["gates"], "tie_within": 0.01}
+
+
+def segment_rows(table):
+    """The rows of a segments table by group and metric."""
+    return {(r.dimension, r.label, r.metric): r for r in table.itertuples()}
+
+
+def test_a_run_scores_the_segments_of_its_leaderboard(blocks):
+    plan, result, _ = scored(blocks, "low")
+    assert [list(pair) for pair in plan["board"]["segments"]] == [["empty_shelf", "stock <= 0"]]
+    rows = segment_rows(result.tables["segments"])
+    whole, shelf = rows["all", "all", "rmse"], rows["segment", "empty_shelf", "bias"]
+    assert (whole.rows, whole.actual, whole.predicted, whole.split) == (5, 20.0, 16.0, "test")
+    assert whole.value == pytest.approx((6 / 5) ** 0.5)
+    assert (shelf.rows, shelf.actual, shelf.predicted) == (1, 2.0, 9.0)
+    assert shelf.value == pytest.approx(3.5)
+    assert result.metrics["test/rmse"] == pytest.approx((6 / 5) ** 0.5)
+
+
+def test_a_run_on_the_validation_rows_scores_their_segments(blocks):
+    write(blocks, "low", config("low", tasks={"train": {"score_on": "validation"}}))
+    _, result, _ = scored(blocks, "low")
+    table = result.tables["segments"]
+    assert set(table["split"]) == {"validation"}
+    rows = segment_rows(table)
+    assert rows["all", "all", "rmse"].rows == 3
+    # No validation row has an empty shelf.
+    shelf = rows["segment", "empty_shelf", "bias"]
+    assert (shelf.rows, shelf.status) == (0, "undefined")
+
+
+def test_folds_get_the_segments_of_their_leaderboard(blocks):
+    body = config("low", tasks={"cross_validation": {"folds": 2, "splitter": "random"}})
+    source = {"uri": "rows.parquet", "train": "part != 'test'", "test": "part == 'test'"}
+    body["dataset"]["source"] = source
+    write(blocks, "low", body)
+    _, result, _ = scored(blocks, "low", task="cross_validation")
+    shelf = segment_rows(result.tables["segments"])["segment", "empty_shelf", "bias"]
+    assert (shelf.value, shelf.std, shelf.valid_folds) == (pytest.approx(3.5), 0.0, 2)
+    assert (shelf.actual, shelf.predicted) == (2.0, 9.0)
+    folds = result.tables["fold_segments"]
+    assert set(folds["fold"]) == {0, 1} and set(folds["label"]) == {"all", "empty_shelf"}
+
+
+def test_a_segment_reads_a_column_that_nothing_else_reads(blocks):
+    # No where, so only the segments ask for a column of the rows.
+    board = {**BOARD, "metrics": {"primary": "rmse"}, "segments": {"high": "even > 4"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+    _, result, _ = scored(blocks, "low")
+    high = segment_rows(result.tables["segments"])["segment", "high", "rmse"]
+    # even is over 4 on t1 and t4, where low says 3 and 8 for 4 and 10.
+    assert (high.rows, high.actual, high.predicted) == (2, 14.0, 11.0)
+
+
+def test_the_segments_are_not_in_the_fingerprints_of_a_run(blocks):
+    seen = []
+    # even is a column that where does not read.
+    for segments in (BOARD["segments"], None, {"high": "even > 4"}):
+        board = {**BOARD, "segments": segments, "gates": BOARD["gates"][:1]}
+        if segments is None:
+            del board["segments"]
+        write(blocks, "leaderboard.yaml", board)
+        plan, result, evidence = scored(blocks, "low")
+        assert ("segments" in result.tables) is (segments is not None)
+        seen.append((prints(plan), evidence, key_of(plan)))
+    assert seen[0] == seen[1] == seen[2]
+
+
+def test_a_caller_can_leave_the_segments_of_the_leaderboard_out(blocks):
+    project = open_project(blocks)
+    request = project.plan("low").request
+    ctx = LocalTaskContext(project, request, task_dataset(project, request))
+    model, _ = ctx.fit(ctx.training_data())
+    batch = ctx.scoring_data("test")
+    predictions = model.predict(batch.X)
+    assert "segments" in ctx.evaluate(batch, predictions).tables
+    plain = ctx.evaluate(batch, predictions, include_segments=False)
+    assert "segments" not in plain.tables and plain.scalars["rmse"] == pytest.approx(1.2**0.5)
+
+
+@pytest.mark.parametrize(("where", "squared"), [("stock > 0", 1.6), (None, 8 / 6)])
+def test_a_run_goes_on_without_segments_whose_column_is_gone(blocks, where, squared):
+    metrics = {"primary": "rmse", "where": where}
+    board = {**BOARD, "metrics": metrics, "segments": {"high": "low > 4"}, "gates": []}
+    write(blocks, "leaderboard.yaml", board)
+    project = open_project(blocks)
+    # even is the reference, so nothing checks the file again after this plan.
+    resolution = project.plan("even", request_id="even")
+    ROWS.drop(columns=["low"]).to_parquet(blocks / "rows.parquet", index=False)
+    with pytest.warns(UserWarning) as caught:
+        data = task_dataset(project, resolution.request)
+        plan = resolution.execution_plan(data)
+        bind_board(project, resolution, plan, None, None)
+        result, _ = execute_task(project, resolution.request, data, plan)
+    (warning,) = caught
+    message = str(warning.message)
+    assert message.startswith("The segments of units will not be scored: segments.high: ")
+    assert "'low'" in message
+    assert result.metrics["test/rmse"] == pytest.approx(squared**0.5)
+    assert "segments" not in result.tables
+
+
+def test_a_segment_can_read_the_answer(blocks):
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": {"sold": "units > 0"}, "gates": []})
+    _, result, _ = scored(blocks, "low")
+    sold = segment_rows(result.tables["segments"])["segment", "sold", "rmse"]
+    # t1, t3, t4 and t5 sold, also t5, which where leaves out of the metrics.
+    assert (sold.rows, sold.actual, sold.predicted) == (4, 22.0, 25.0)
+
+
+# What low fails of BOARD: its bias on the rows that count, and on the empty shelf.
+LOW_BIAS = {"metric": "bias", "value": pytest.approx(-0.2), "min": -0.1, "max": 0.1}
+LOW_SHELF = {"metric": "bias", "segment": "empty_shelf", "value": pytest.approx(3.5), "min": -0.5, "max": 0.5}
+
+
+def test_a_gate_on_a_segment_reads_the_saved_scores(blocks):
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    board = ml.leaderboard(project=blocks)
+    low, even = board["entries"]  # low ranks first: it has the lower rmse on the rows that count
+    assert (low["name"], low["kind"], low["rank"], low["segments"]) == ("low", "saved forecast", 1, "scored")
+    assert low["failed_gates"] == [LOW_BIAS, LOW_SHELF]
+    assert even["failed_gates"] == [] and even["segments"] == "scored"
+    assert all("status" not in gate for gate in board["rules"]["gates"])
+    # The file gets one more segment: no run has a report of it yet.
+    write(blocks, "leaderboard.yaml", {**BOARD, "segments": {**BOARD["segments"], "full": "stock >= 5"}})
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert low["segments"] == even["segments"] == "not scored yet"
+    assert low["failed_gates"] == [LOW_BIAS]
+    # A file without segments says nothing of them.
+    plain = {key: value for key, value in BOARD.items() if key != "segments"}
+    write(blocks, "leaderboard.yaml", {**plain, "gates": BOARD["gates"][:1]})
+    low, _ = ml.leaderboard(project=blocks)["entries"]
+    assert low["name"] == "low" and "segments" not in low
+
+
+def test_an_entry_that_fails_a_gate_on_a_segment_is_not_in_the_tie(blocks):
+    # No gate on the rows that count, and both are within half of the best.
+    write(blocks, "leaderboard.yaml", {**BOARD, "gates": BOARD["gates"][1:], "tie_within": 0.5})
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert low["failed_gates"] == [LOW_SHELF]
+    assert (low["tied_for_first"], even["tied_for_first"]) == (False, False)
+    # Without the gate they are a tie.
+    write(blocks, "leaderboard.yaml", {**BOARD, "gates": [], "tie_within": 0.5})
+    assert [row["tied_for_first"] for row in ml.leaderboard(project=blocks)["entries"]] == [True, True]
+
+
+def test_the_kind_of_an_entry_comes_from_its_plan(blocks):
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    project = open_project(blocks)
+    store = ResultStore(project.results_path, project.marker.project_name)
+    changes = {
+        "low": {"pipeline": {"estimator": {"name": "linear_regression"}}},
+        "even": {"entry": {"kind": "package", "name": "shelf"}},
+    }
+    with store._connection(write=True) as db:
+        for template, change in changes.items():
+            db.execute(
+                "UPDATE runs SET plan=json_merge_patch(plan, ?) WHERE template=?",
+                [json.dumps(change), template],
+            )
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert (low["name"], low["kind"]) == ("low", "model")
+    assert (even["name"], even["kind"]) == ("even", "package")
+
+
+def test_reports_that_cannot_be_read_do_not_break_the_ranking(blocks, monkeypatch, caplog):
+    ml.run("low", project=blocks)
+    ml.run("even", project=blocks)
+
+    def broken(*args):
+        raise duckdb.BinderException("no such column")
+
+    monkeypatch.setattr(ResultStore, "segment_scores", broken)
+    low, even = ml.leaderboard(project=blocks)["entries"]
+    assert (low["rank"], even["rank"]) == (1, 2)
+    assert low["segments"] == even["segments"] == "not scored yet"
+    assert low["failed_gates"] == [LOW_BIAS]
+    assert "no such column" in caplog.text

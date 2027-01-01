@@ -6,6 +6,7 @@ from shutil import copytree, ignore_patterns
 import pandas as pd
 import pytest
 import yaml
+from boards import blocks, shop  # noqa: F401
 
 from machine_learning_lib.types import (
     Batch, ComponentSpec, DatasetSpec, PipelineSpec, Predictions, ResolvedRequest,

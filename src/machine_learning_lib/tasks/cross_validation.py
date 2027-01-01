@@ -1,5 +1,6 @@
 """Fit one candidate across folds and evaluate its models on test only after selection."""
 
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -124,6 +125,17 @@ def evaluate_folds_on_test(ctx: LocalTaskContext, selected: CrossValidationResul
         **{f"validation/{k}": v for k, v in selected.validation.items()},
         **{f"test/{k}": v for k, v in test.items()},
     }
+    board = ctx.request.board
+    if board is not None and board.segments:
+        # A fold only warns when its segments fail. The mean of the others would pass for whole.
+        absent = planned - len(outputs.get("segments", ()))
+        if absent:
+            outputs.pop("segments", None)
+            warnings.warn(
+                f"The segments of {board.name} were not kept: "
+                f"{absent} of {planned} folds had none",
+                stacklevel=2,
+            )
     tables = {"folds": pd.DataFrame(per_fold)}
     for name, frames in outputs.items():
         if name == "predictions":
