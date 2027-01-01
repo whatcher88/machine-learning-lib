@@ -363,10 +363,8 @@ const MOST = 6;
 /* Long names often differ only at the end, so the middle is cut. */
 const short = (name) => (name.length > 16 ? `${name.slice(0, 6)}…${name.slice(-9)}` : name);
 const compact = (v) => (Math.abs(v) >= 1e6 ? large(v, 3) : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toLocaleString("en-US", { maximumSignificantDigits: 3, minimumSignificantDigits: 3 }));
-const subtitle = (board, metric) => {
-  const way = wayOf(board, metric);
-  return `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`;
-};
+const subtitle = (board, metric, way = wayOf(board, metric)) =>
+  `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`;
 /* Bars start at zero, so their lengths compare honestly. */
 function bars(board, ranked, metric) {
   const runs = ranked.slice(0, MOST).filter((run) => finite(of(run, metric))), best = bestOf(board, ranked, metric);
@@ -489,13 +487,14 @@ function choose(board, id) {
 let measure = null;
 function segmentTable(board) {
   const { names, metrics, tables } = board.segments;
-  const holder = h("section", {});
-  const cell = ({ value, best, tied }) => (!finite(value) ? h("td", { class: "right sub" }, "–")
+  const holder = h("div", {});
+  // A cell without a value has the same two lines, so that a row lines up.
+  const cell = ({ value, best, tied }) => (!finite(value) ? h("td", { class: "right metric sub" }, h("b", {}, "–"), h("span", {}))
     : h("td", { class: "right num metric" + (best ? " best" : "") }, h("b", {}, fmt(value)), h("span", {}, best ? "Best" : tied ? "Tied" : "")));
   const head = (name, { rows }) => h("th", { class: "right metric" }, name, h("div", { class: "sub" }, finite(rows) ? plural(rows, "row") : "–"));
   const link = ({ id }) => h("a", { href: url(board, "run", id) }, RUNS.get(id).label);
   const draw = () => {
-    const metric = metrics.includes(measure) ? measure : metrics[0], { entries, not_scored: missing } = tables[metric];
+    const metric = metrics.includes(measure) ? measure : metrics[0], { direction, entries, not_scored: missing } = tables[metric];
     holder.replaceChildren(
       h("div", { class: "heading" }, h("h2", {}, "By segment"), choices("Metric", metrics.map((name) => [name, metricName(name)]), metric, (value) => { measure = value; draw(); })),
       entries.length ? h("div", { class: "scroll" }, h("table", { class: "ranking by-segment", style: { "--n": names.length + 1 } },
@@ -503,11 +502,11 @@ function segmentTable(board) {
         h("tbody", {}, entries.map((entry) => h("tr", {}, h("td", { class: "place num" }, String(RUNS.get(entry.id).place)), h("td", { class: "name" }, link(entry)),
           cell(entry.all), names.map(({ name }) => cell(entry.segments[name]))))))) : h("p", { class: "sub" }, "None yet."),
       missing.length ? h("p", { class: "note" }, "Not in the table: ", missing.map((row, i) => [i ? ", " : "", link(row), ` (${row.reason})`]), ".") : "",
-      entries.length ? h("p", { class: "note" }, `${subtitle(board, metric)}.`) : "",
-      h("details", {}, h("summary", {}, "Show the condition of each segment"), h("ul", { class: "steps" }, names.map(({ name, condition }) => h("li", {}, `${words(name)}: ${condition}`)))));
+      entries.length ? h("p", { class: "note" }, `${subtitle(board, metric, direction)}.`) : "");
   };
   draw();
-  return holder;
+  return h("section", {}, holder,
+    h("details", {}, h("summary", {}, "Show the condition of each segment"), h("ul", { class: "steps" }, names.map(({ name, condition }) => h("li", {}, `${words(name)}: ${condition}`)))));
 }
 /* Every metric of one run, on the rows that count and on each segment */
 const amount = (v) => (finite(v) ? tickText(Math.abs(v) >= 1000 ? Math.round(v) : +v.toPrecision(4)) : "–");
