@@ -455,6 +455,19 @@ So a run that a job of an older image sent is not disputed by a newer laptop, an
 
 The probes were run again on the code after the review of the whole branch (`a717974`), with the same results.
 
+A second probe, with the scripts of the first plan, follows a cloud run through two versions: one library plans the job as the laptop does, another runs it as the image does, and the first imports the result. It ran on the final code, with made-up rows and a tracker in memory for this branch.
+
+| Laptop | Image | Leaderboard file | Result |
+|---|---|---|---|
+| This branch | `2bb070d` | With segments, `train` | The job scores the segments. The import sends the run and its report, both `confirmed`. `ml leaderboard` says `scored` and `ml segments` answers |
+| This branch | `2bb070d` | With segments, `cross_validation` | The same |
+| `2bb070d` | This branch | With segments, `train` | The job scores the segments. The import by `2bb070d` works, and its `ml segments` answers |
+| This branch | `faa374b` | Without segments | The job runs. The import sends the run only |
+| This branch | `faa374b` | With segments | The job runs and scores no segment, as that image cannot. The entry is `not scored yet`, and `ml segments` scores it from the saved predictions, as with `2bb070d` as the laptop |
+| `faa374b` | This branch | Without segments | The job runs, and the import by `faa374b` works |
+
+The scoring fingerprint of a case is the same whatever the pair of versions.
+
 ## Looked at in a browser
 
 A page of made-up runs: one leaderboard with three segments, four ranked runs (one fails a gate on a segment, one has no report), one run that is not ranked, a segment without rows, a leaderboard whose only rules are gates on a segment with one limit each, a leaderboard with no ranked run, and a leaderboard of the old shape. Checked in the light and the dark theme: the ranking, "How to read it", "By segment" with each metric, a run opened, a comparison. No error in the console.
