@@ -6,8 +6,11 @@ the verified record. This module only puts the eligible scores in order.
 
 from collections import Counter, defaultdict
 
+from ..evaluation import segment_definition
 from ..ranking import decision_scores, judge, leaderboard_spec
-from ..tracking.publication import WRITTEN
+from ..ranking.board import read_blocks
+from ..ranking.rules import by_segment, failed_segment_gates, measured, opened
+from ..tracking.publication import NOT_RUNS
 from .settings import describe, directions
 
 
@@ -99,7 +102,69 @@ def _experiments(runs, outcomes):
     return sorted(rows, key=lambda row: row["started_at"], reverse=True)
 
 
-def _board(identity, runs, rules, outcomes):
+def _is_part(part):
+    """Say whether one part of the scores of a report can be read."""
+    if not isinstance(part, dict) or not isinstance(part.get("metrics"), dict):
+        return False
+    if not {"rows", "actual", "predicted"} <= part.keys():
+        return False
+    numbers = (part["rows"], part["actual"], part["predicted"], *part["metrics"].values())
+    return all(value is None or type(value) in (int, float) for value in numbers)
+
+
+def _has_segments(scores, segments):
+    """Say whether the scores of a report have the rows that count and every segment."""
+    if not isinstance(scores, dict) or not isinstance(scores.get("segments"), dict):
+        return False
+    parts = (scores.get("all"), *(scores["segments"].get(name) for name in segments))
+    return all(_is_part(part) for part in parts)
+
+
+def _by_segment(file, ranked, reports, ways):
+    """Give each ranked row its scores by segment, as W&B has them.
+
+    file is the parsed leaderboard file. Return the block of the board, and for each ranked
+    row whether a gate on a segment bars it from the tie.
+    """
+    definition = segment_definition(file.segments.items())
+    for row in ranked:
+        scores = reports.get((row["id"], definition))
+        row["segments"], row["failed_segment_gates"] = None, []
+        if _has_segments(scores, file.segments):
+            row["segments"] = opened(scores, file.names, file.segments)
+            values = {
+                (segment, metric): value
+                for segment, part in row["segments"]["segments"].items()
+                for metric, value in part["metrics"].items()
+            }
+            row["failed_segment_gates"] = failed_segment_gates(file.gates, values)
+    tables = {}
+    for metric in file.names:
+        scored, not_scored = [], []
+        for row in ranked:
+            if row["segments"] is None:
+                not_scored.append({"id": row["id"], "reason": "not scored yet"})
+            elif not measured(row["segments"], metric):
+                reason = f"the run did not measure {metric}"
+                not_scored.append({"id": row["id"], "reason": reason})
+            else:
+                scored.append(row)
+        direction = ways.get(metric)
+        cells = by_segment(
+            [row["segments"] for row in scored], metric, file.segments, direction, file.tie_within
+        )
+        entries = [{"id": row["id"], **found} for row, found in zip(scored, cells, strict=True)]
+        tables[metric] = {"direction": direction, "entries": entries, "not_scored": not_scored}
+    block = {
+        "names": [{"name": name, "condition": text} for name, text in file.segments.items()],
+        "metrics": list(file.names),
+        "gates": [g.model_dump(exclude_none=True) for g in file.gates if g.segment is not None],
+        "tables": tables,
+    }
+    return block, [bool(row["failed_segment_gates"]) for row in ranked]
+
+
+def _board(identity, runs, rules, outcomes, reports):
     project, name, version, _ = identity
     runs = sorted(runs, key=lambda run: (run["record"]["started_at"], run["record"]["run_id"]))
     ways = {}
@@ -134,9 +199,14 @@ def _board(identity, runs, rules, outcomes):
     # The file has the rules of one version. They say nothing about the runs of another.
     current = bool(rules) and rules.get("version") == version
     spec = leaderboard_spec(rules) if current else None
+    ranked = [row for row in rows if row["rank"] is not None]
+    file = read_blocks(rules) if current else None
+    segments, barred = None, None
+    if file and file.segments:
+        segments, barred = _by_segment(file, ranked, reports, ways)
     if spec and headline:
-        ranked = [row for row in rows if row["rank"] is not None]
-        found = judge(spec, headline["metric"], [row["record"]["metrics"] for row in ranked])
+        metrics = [row["record"]["metrics"] for row in ranked]
+        found = judge(spec, headline["metric"], metrics, barred=barred)
         for row, answer in zip(ranked, found, strict=True):
             row.update(answer)
     baselines = [
@@ -144,7 +214,7 @@ def _board(identity, runs, rules, outcomes):
         for run in eligible
         if run["record"]["template"] == rules.get("reference") and run["record"]["task"] == "train"
     ]
-    return {
+    board = {
         "name": name,
         "version": version,
         "project": project,
@@ -158,6 +228,9 @@ def _board(identity, runs, rules, outcomes):
         "runs": rows,
         "experiments": _experiments(runs, outcomes),
     }
+    if segments:
+        board["segments"] = segments
+    return board
 
 
 def _attach_findings(runs, reports):
@@ -173,14 +246,20 @@ def _attach_findings(runs, reports):
 
 def arrange(rows: list[dict], *, rules: dict | None = None) -> list[dict]:
     """Return one ranking per leaderboard version. Rules has the file of each leaderboard."""
-    reports = [row for row in rows if row["record"]["task"] == "report"]
+    findings = [row for row in rows if row["record"]["task"] == "report"]
+    # Only a verified record is sure to name its run and its definition.
+    reports = {
+        (record.get("source_run_id"), record.get("definition")): record.get("scores")
+        for record in (row["record"] for row in rows if row["state"] == "verified")
+        if record["task"] == "segments"
+    }
     outcomes = {
         (row["record"]["project_name"], row["record"]["experiment_id"]): row["record"]["experiment"]
         for row in rows
         if row["record"]["task"] == "experiment" and row["state"] == "verified"
     }
-    runs = [row for row in rows if row["record"]["task"] not in WRITTEN]
-    _attach_findings(runs, reports)
+    runs = [row for row in rows if row["record"]["task"] not in NOT_RUNS]
+    _attach_findings(runs, findings)
     groups = defaultdict(list)
     for run in runs:
         record = run["record"]
@@ -197,4 +276,4 @@ def arrange(rows: list[dict], *, rules: dict | None = None) -> list[dict]:
         # The file of a model folder wins over a shared file with the same name.
         return rules.get((key[0], key[1])) or rules.get(key[1], {})
 
-    return [_board(key, groups[key], found(key), outcomes) for key in order]
+    return [_board(key, groups[key], found(key), outcomes, reports) for key in order]

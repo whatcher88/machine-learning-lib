@@ -11,6 +11,7 @@ from machine_learning_lib.api import dashboard
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.dashboard import arrange, read_runs, render
 from machine_learning_lib.dashboard.settings import directions
+from machine_learning_lib.results._tables import canonical, digest
 
 
 def boards(client, **options):
@@ -496,3 +497,175 @@ def test_a_discarded_experiment_loses_its_place(example_project, tmp_path, monke
     assert ranks(board) == {base.run_id: 1, wrong.run_id: None}
     assert {run["id"]: run["reason"] for run in board["runs"]}[wrong.run_id] == "abandoned"
     assert board["rules"]["notes"] == "Read me first."
+
+
+SHELF = {"empty_shelf": "stock <= 0"}
+BLOCKS = {
+    "name": "units", "version": 1, "reference": "base",
+    "dataset": {"source": {"uri": "rows.parquet"}},
+    "metrics": {"primary": "units_mae", "auxiliary": ["r2"]},
+    "segments": SHELF,
+    "gates": [{"metric": "r2", "segment": "empty_shelf", "min": 0.4}],
+    "tie_within": 0.01,
+}
+NEW_KEYS = {"segments", "failed_segment_gates"}
+
+
+def by_id(board):
+    return {run["id"]: run for run in board["runs"]}
+
+
+def add_reported(add):
+    """Four ranked runs, one that is not ranked, and a report of all ranked ones but the last."""
+    for run_id, value in (("first", 2.0), ("second", 2.01), ("third", 2.028), ("late", 3.0)):
+        add(run_id, value, metrics={"test/r2": 0.6}, optimize="units_mae")
+    add("check", 0.1, eligible=False, reason="opted_out")
+    first = {"all": (5, 20.0, 16.0, {"units_mae": 2.0, "r2": 0.6}),
+             "empty_shelf": (1, 2.0, 9.0, {"units_mae": 7.0, "r2": 0.1})}
+    reports = {"first": add.segments("first", SHELF, first)}
+    for run_id, value in (("second", 2.01), ("third", 2.028)):
+        scores = {"all": (5, 20.0, 20.0, {"units_mae": value, "r2": 0.6}),
+                  "empty_shelf": (0, None, None, {"units_mae": None, "r2": 0.5})}
+        reports[run_id] = add.segments(run_id, SHELF, scores)
+    return reports
+
+
+def test_the_page_reads_the_reports_by_segment(client, add):
+    add_reported(add)
+    (board,) = boards(client, rules={"units": BLOCKS})
+    assert ranks(board) == {"first": 1, "second": 2, "third": 3, "late": 4, "check": None}
+    runs = by_id(board)
+    # The first fails the gate on the segment, so the tie is measured from the second.
+    assert runs["first"]["failed_segment_gates"] == [
+        {"metric": "r2", "segment": "empty_shelf", "value": 0.1, "min": 0.4, "max": None}]
+    assert [runs[key]["tied_for_first"] for key in ("first", "second", "third", "late")] == [False, True, True, False]
+    assert runs["first"]["segments"] == {
+        "all": {"rows": 5, "actual": 20.0, "predicted": 16.0, "metrics": {"units_mae": 2.0, "r2": 0.6}},
+        "segments": {"empty_shelf": {"rows": 1, "actual": 2.0, "predicted": 9.0, "metrics": {"units_mae": 7.0, "r2": 0.1}}},
+    }
+    assert list(runs["first"]["segments"]["all"]["metrics"]) == ["units_mae", "r2"]
+    # W&B has no report of the last one. It fails no gate, and the unranked run is not read at all.
+    assert runs["late"]["segments"] is None and runs["late"]["failed_segment_gates"] == []
+    assert not NEW_KEYS & set(runs["check"])
+    shown = board["segments"]
+    assert shown["names"] == [{"name": "empty_shelf", "condition": "stock <= 0"}]
+    assert shown["metrics"] == ["units_mae", "r2"]
+    assert shown["gates"] == [{"metric": "r2", "segment": "empty_shelf", "min": 0.4}]
+    table = shown["tables"]["units_mae"]
+    assert table["direction"] == "min" and [row["id"] for row in table["entries"]] == ["first", "second", "third"]
+    assert table["entries"][0]["all"] == {"value": 2.0, "rows": 5, "best": True, "tied": False}
+    assert table["entries"][1]["all"]["tied"] and not table["entries"][2]["all"]["tied"]
+    assert table["entries"][0]["segments"]["empty_shelf"] == {"value": 7.0, "rows": 1, "best": True, "tied": False}
+    assert table["entries"][1]["segments"]["empty_shelf"]["value"] is None
+    assert table["not_scored"] == [{"id": "late", "reason": "not scored yet"}]
+    assert len(board["runs"]) == 5  # The reports are not runs.
+
+
+def test_a_report_of_another_definition_is_not_read(client, add):
+    add_reported(add)
+    rules = {**BLOCKS, "segments": {**SHELF, "full_shelf": "stock > 0"}}
+    (board,) = boards(client, rules={"units": rules})
+    ranked = [run for run in board["runs"] if run["rank"] is not None]
+    assert [(run["segments"], run["failed_segment_gates"]) for run in ranked] == [(None, [])] * 4
+    assert [run["tied_for_first"] for run in ranked] == [True, True, False, False]
+    for table in board["segments"]["tables"].values():
+        assert table["entries"] == []
+        assert [row["reason"] for row in table["not_scored"]] == ["not scored yet"] * 4
+
+
+def test_a_report_that_is_not_verified_is_not_read(client, add):
+    reports = add_reported(add)
+    reports["first"].summary["record_sha256"] = "changed"
+    reports["second"].summary = {"_runtime": 1}
+    (board,) = boards(client, rules={"units": BLOCKS})
+    runs = by_id(board)
+    assert len(runs) == 5
+    assert runs["first"]["segments"] is None and runs["second"]["segments"] is None
+    assert runs["third"]["segments"] is not None
+    assert [row["id"] for row in board["segments"]["tables"]["units_mae"]["entries"]] == ["third"]
+
+
+PART = {"rows": 1, "actual": 1.0, "predicted": 1.0, "metrics": {"units_mae": 1.0}}
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        {},
+        None,
+        [PART],
+        {"all": PART},
+        {"all": PART, "segments": []},
+        {"all": PART, "segments": {"empty_shelf": None}},
+        {"all": {"metrics": {}}, "segments": {"empty_shelf": PART}},
+        {"all": PART, "segments": {"empty_shelf": {**PART, "metrics": []}}},
+        {"all": PART, "segments": {"empty_shelf": {**PART, "metrics": {"r2": "high"}}}},
+    ],
+)
+def test_a_report_of_another_shape_is_not_read(client, add, scores):
+    report = add_reported(add)["first"]
+    record = {**json.loads(report.config["segments"]), "scores": scores}
+    report.config["segments"] = canonical(record)
+    report.summary["record_sha256"] = digest(record)
+    (board,) = boards(client, rules={"units": BLOCKS})
+    run = by_id(board)["first"]
+    assert run["segments"] is None and run["failed_segment_gates"] == []
+    assert board["segments"]["tables"]["r2"]["not_scored"][0] == {"id": "first", "reason": "not scored yet"}
+
+
+def test_a_metric_that_a_run_did_not_measure_is_named(client, add):
+    add("one", 2.0)
+    part = (5, 20.0, 16.0, {"units_mae": 2.0})
+    add.segments("one", SHELF, {"all": part, "empty_shelf": part})
+    (board,) = boards(client, rules={"units": BLOCKS})
+    tables = board["segments"]["tables"]
+    assert [row["id"] for row in tables["units_mae"]["entries"]] == ["one"]
+    assert tables["r2"]["entries"] == []
+    assert tables["r2"]["not_scored"] == [{"id": "one", "reason": "the run did not measure r2"}]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        None,
+        {"units": RULES},
+        {"units": {key: value for key, value in BLOCKS.items() if key not in ("segments", "gates")}},
+        {"units": {**BLOCKS, "version": 2}},
+    ],
+)
+def test_a_board_without_segments_gets_no_new_key(client, add, rules):
+    add_reported(add)
+    (board,) = boards(client, rules=rules)
+    assert "segments" not in board and len(board["runs"]) == 5
+    assert not any(NEW_KEYS & set(run) for run in board["runs"])
+
+
+def test_the_page_gives_the_same_answers_as_the_commands(blocks, monkeypatch, client, page_data):
+    import sys
+
+    import machine_learning_lib as ml
+
+    monkeypatch.setitem(sys.modules, "wandb", client)
+    with (blocks / "mlproject.yaml").open("a") as stream:
+        stream.write("\ntracking: {provider: wandb, entity: team, project: shop}\n")
+    for name in ("low", "even"):
+        ml.run(name, project=blocks)
+    body = dashboard(project=blocks, client=client)
+    (board,) = page_data(body["path"])["boards"]
+    local = ml.leaderboard(project=blocks)
+    assert ranks(board) == {row["run_id"]: row["rank"] for row in local["entries"]}
+    runs = by_id(board)
+    for row in local["entries"]:
+        run = runs[row["run_id"]]
+        assert run["tied_for_first"] == row["tied_for_first"]
+        assert run["failed_segment_gates"] == [gate for gate in row["failed_gates"] if "segment" in gate]
+    assert any(run["failed_segment_gates"] for run in runs.values())
+
+    def cells(entries, key):
+        return [(entry[key], entry["all"], entry["segments"]) for entry in entries]
+
+    shown = board["segments"]["tables"]["rmse"]["entries"]
+    assert cells(shown, "id") == cells(ml.segments(project=blocks)["entries"], "run_id")
+    assert len(shown) == 2
+    for entry in ml.segments(project=blocks, entry=list(runs))["entries"]:
+        assert runs[entry["run_id"]]["segments"] == {key: entry[key] for key in ("all", "segments")}
