@@ -11,7 +11,7 @@ W&B is the database and the page is a snapshot of it. It never updates by itself
 ml db status --json
 ```
 
-never_sent lists the runs, findings and conclusions that were never sent. pending_publications lists the ones that W&B has not confirmed. Show the user the count and the W&B project, and send them only if the user already authorized it. Runs include column names and findings include text. Repeating a command never makes a second copy.
+never_sent lists the runs, findings and conclusions that were never sent. pending_publications lists the ones that W&B has not confirmed. Either can have scores by segment: never_sent lists them under segments with the run_id to publish, and their pending receipt has it as source_run_id, not run_id. Publishing a run sends them too. Show the user the count and the W&B project, and send them only if the user already authorized it. Runs include column names and findings include text. Repeating a command never makes a second copy.
 
 ```sh
 ml publish RUN_ID --json
