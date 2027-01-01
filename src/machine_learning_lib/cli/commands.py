@@ -10,6 +10,28 @@ from .. import api
 from . import charts, cloud, dashboard, experiments, task
 
 
+def _request_options(sub):
+    """The options of every command that plans a run, so that their lists cannot drift."""
+    sub.add_argument("--profile")
+    sub.add_argument("--request-id")
+    sub.add_argument("--agent")
+    sub.add_argument("--actor")
+    sub.add_argument("--experiment-id", help="Reuse this ID for related tasks")
+    sub.add_argument("--experiment-label")
+    sub.add_argument("--baseline-run-id")
+    sub.add_argument("--max-runs", type=int)
+    sub.add_argument("--max-seconds", type=int)
+    sub.add_argument("--max-test-runs", type=int)
+    sub.add_argument("--hypothesis")
+    sub.add_argument("--parent-run-id")
+    sub.add_argument(
+        "--leaderboard",
+        dest="log_to_leaderboard",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="ml", description="Validate, train and inspect local or cloud models"
@@ -29,6 +51,7 @@ def _parser():
         "dashboard",
         "task",
         "package",
+        "evaluate",
         *experiments.COMMANDS,
     ):
         # The options after "ml task prepare", --help included, belong to dataset.py.
@@ -49,35 +72,26 @@ def _parser():
             sub.add_argument("--kind")
         if command == "package":
             sub.add_argument("name", help="The package file packages/NAME.yaml of the project")
+        if command == "evaluate":
+            # The leaderboard of the folder names the data, so there is no option for it.
+            sub.add_argument(
+                "entry",
+                help="A saved package of the project, or ../FOLDER/RUN_ID for one saved model",
+            )
+            sub.add_argument("--score-on", choices=("test", "validation"), default="test")
+            _request_options(sub)
         if command in ("validate", "run", "submit"):
             sub.add_argument("model")
             sub.add_argument("--task", default="train")
-            sub.add_argument("--profile")
-            sub.add_argument("--request-id")
-            sub.add_argument("--agent")
-            sub.add_argument("--actor")
-            sub.add_argument("--experiment-id", help="Reuse this ID for related tasks")
-            sub.add_argument("--experiment-label")
-            sub.add_argument("--baseline-run-id")
-            sub.add_argument("--max-runs", type=int)
-            sub.add_argument("--max-seconds", type=int)
-            sub.add_argument("--max-test-runs", type=int)
-            sub.add_argument("--hypothesis")
-            sub.add_argument("--parent-run-id")
+            _request_options(sub)
             sub.add_argument("--source", help="Frozen model URI or run ID for evaluate")
             sub.add_argument(
                 "--source-run-id", help="Replay the training run's pinned scoring plan"
             )
             sub.add_argument("--segments-file", type=Path, help="New report definitions for replay")
-            sub.add_argument(
-                "--leaderboard",
-                dest="log_to_leaderboard",
-                action=argparse.BooleanOptionalAction,
-                default=None,
-            )
         if command == "validate":
             sub.add_argument("--show-resolved", action="store_true")
-        if command in ("run", "submit"):
+        if command in ("run", "submit", "evaluate"):
             sub.add_argument("--retry-failed", action="store_true")
         if command in ("inspect", "export", "table"):
             sub.add_argument("run_id")
@@ -129,6 +143,8 @@ def _execute(command, kwargs):
         return api.describe(api.run(**kwargs))
     if command == "package":
         return asdict(api.package(**kwargs))
+    if command == "evaluate":
+        return api.describe(api.evaluate(**kwargs))
     if command == "inspect":
         return api.inspect_run(**kwargs)
     if command == "table":

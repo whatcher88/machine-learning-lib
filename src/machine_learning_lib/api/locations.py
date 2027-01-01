@@ -65,6 +65,18 @@ def _recorded_digest(uri, project: Project, read_object) -> str | None:
     return record.model.sha256 if record.model else None
 
 
+def archive_digest(uri, project: Project, *, read_object=None) -> str:
+    """The SHA-256 of the model that a file or an address holds now. Nothing is opened.
+
+    A model that a SageMaker job of this project saved has its digest in the record next
+    to it, so that model is not downloaded.
+    """
+    recorded = _recorded_digest(uri, project, read_object)
+    if recorded:
+        return recorded
+    return sha256(read_location(uri, root=project.root, read_object=read_object)).hexdigest()
+
+
 def resolve_archive(uri, project: Project, *, read_object=None):
     store = result_store(project)
     if isinstance(uri, str) and uri.startswith("duckdb:"):

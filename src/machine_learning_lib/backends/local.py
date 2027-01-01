@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 
 from ..artifacts import build_wheel, verify_archive
 from ..config import ConfigError, Project
+from ..config._yaml import read_yaml
 from ..data.parquet import cached_file
 from ..registry import Registry
 from ..results import ResultStore
@@ -21,6 +22,7 @@ from ..runtime import default_cache_dir, environment_lock, prepare_environment
 from ..runtime.predictor import _consumer
 from ..tracking import start
 from ..types import ResolvedRequest
+from .entries import SavedEntry, stage
 from .exchange import read_result
 from .publication import publish_saved, tracker_for
 
@@ -76,6 +78,24 @@ def _download(project, model, replay, cache):
     return uris[0], uris[1], files
 
 
+def _download_entry(project, cache):
+    """Fetch what an entry reads from S3: the dataset of the folder's leaderboard.
+
+    The source of the reference config comes too, because the worker plans that config.
+    An entry has no config of its own to read them from.
+    """
+    board = project.blocks()
+    uri = board.dataset.source.uri if board else None
+    uri = uri if uri and uri.startswith("s3://") else None
+    uris = [uri]
+    reference = read_yaml(project.board_file)[0].get("reference") if board else None
+    if reference and (project.templates / f"{reference}.yaml").is_file():
+        uris.append(project.s3_source(reference))
+    wanted = [found for found in dict.fromkeys(uris) if found]
+    files = {found: str(cached_file(found, cache_dir=cache)) for found in wanted}
+    return uri, uri, files
+
+
 def _check_dataset(store, trained, plan):
     """Refuse to score a model on other prepared rows than those of its own run."""
     if plan["snapshot"] not in {store.get_plan(run_id)["snapshot"] for run_id in trained}:
@@ -104,7 +124,10 @@ def dispatch(
     metadata=None,
     experiment_options=None,
     tracker=None,
+    entry: SavedEntry | None = None,
+    score_on="test",
 ):
+    """Run a config, or with entry a saved package or one saved model that has no config."""
     if action not in ("components", "validate", "run"):
         raise ValueError(f"Invalid action {action}")
     if retry_failed and request_id is None:
@@ -115,11 +138,14 @@ def dispatch(
     if any(not isinstance(v, str) or not v.strip() for v in metadata.values()):
         raise ConfigError("Run metadata must contain nonempty strings")
     store = ResultStore(project.results_path, project.marker.project_name)
-    if action != "components" and (task == "evaluate") != (source is not None):
+    given = source is not None or entry is not None
+    if action != "components" and (task == "evaluate") != given:
         raise ValueError("Only evaluate accepts and requires a source model")
     cache = Path(cache_dir or default_cache_dir()).expanduser().resolve()
     dataset_uri, board_uri, files = None, None, {}
-    if action != "components":
+    if entry is not None:
+        dataset_uri, board_uri, files = _download_entry(project, cache)
+    elif action != "components":
         dataset_uri, board_uri, files = _download(project, model, replay, cache)
     if replay is not None:
         for key, uri in (("dataset", dataset_uri), ("board", board_uri)):
@@ -129,11 +155,13 @@ def dispatch(
         wheel = _consumer(source)
         lock = source.read_bytes("environment.lock")
     else:
-        extras = project.model_extras(model, files) if action != "components" else ()
+        # Every model of an entry opens in its own environment, so it adds no extras here.
+        planned = action != "components" and entry is None
+        extras = project.model_extras(model, files) if planned else ()
         if action != "components":
-            for entry in Registry().components("task"):
-                if entry.name == task and entry.options.get("dependency"):
-                    extras = (*extras, entry.options["dependency"])
+            for found in Registry().components("task"):
+                if found.name == task and found.options.get("dependency"):
+                    extras = (*extras, found.options["dependency"])
         wheel = build_wheel(
             project.root,
             project.registry.package,
@@ -148,6 +176,8 @@ def dispatch(
             (work / wheel.filename).write_bytes(wheel.data)
         if source is not None:
             (work / "source.tar.gz").write_bytes(source.data)
+        if entry is not None:
+            stage(work, entry)
         if frame is not None:
             frame.to_parquet(work / "input.parquet", index=True)
         root = project.root
@@ -176,6 +206,8 @@ def dispatch(
             "metadata": metadata,
             "source_sha256": source.sha256 if source is not None else None,
             "replay": replay,
+            "entry": entry.description if entry is not None else None,
+            "score_on": score_on,
         }
         (work / "input.json").write_text(json.dumps(inputs))
         (work / "environment.lock").write_bytes(lock)
@@ -193,7 +225,7 @@ def dispatch(
                         raise RuntimeError("Local worker exited before planning")
             payload = (work / "plan.json").read_text()
             plan = json.loads(payload)
-            if trained and project.is_prepared(model):
+            if trained and entry is None and project.is_prepared(model):
                 _check_dataset(store, trained, plan)
             request = TypeAdapter(ResolvedRequest).validate_json(payload, strict=True)
             bind(store, request, plan, options)

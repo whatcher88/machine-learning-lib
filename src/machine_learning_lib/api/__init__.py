@@ -3,6 +3,7 @@
 from .charts import chart, list_charts
 from .cloud import run_handle, submit
 from .dashboard import dashboard
+from .entries import evaluate
 from .experiments import (
     compare_runs,
     db_schema,
@@ -37,6 +38,7 @@ __all__ = [
     "db_schema",
     "db_status",
     "describe",
+    "evaluate",
     "export",
     "findings",
     "finish_experiment",

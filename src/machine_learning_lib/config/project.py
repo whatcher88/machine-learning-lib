@@ -181,6 +181,11 @@ class Project:
 
         return load(uri, project=self, **kwargs)
 
+    def evaluate(self, entry: str, **kwargs):
+        from ..api import evaluate
+
+        return evaluate(entry, project=self, **kwargs)
+
     def package(self, name: str, **kwargs):
         from ..api import package
 
@@ -446,6 +451,12 @@ class Project:
             metric_definitions(metrics, self.registry),
             task_logging=template.tasks.get(task, {}).get("log_to_leaderboard"),
         )
+
+    def entry_plan(self, entry: Mapping, schemas: Mapping, **kwargs) -> Resolution:
+        """Build the request of a saved package or of one saved model on this leaderboard."""
+        from ._entry import entry_resolution
+
+        return entry_resolution(self, entry, schemas, **kwargs)
 
     def resolve(
         self,

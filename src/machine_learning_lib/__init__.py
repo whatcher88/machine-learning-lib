@@ -73,6 +73,7 @@ __all__ = [
     "components",
     "db_schema",
     "db_status",
+    "evaluate",
     "export",
     "findings",
     "finish_experiment",
