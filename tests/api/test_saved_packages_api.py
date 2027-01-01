@@ -8,8 +8,8 @@ import pandas as pd
 import pytest
 
 import machine_learning_lib as ml
-from machine_learning_lib.api import packages
 from machine_learning_lib.api.locations import result_store
+from machine_learning_lib.backends import entries
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.runtime.package import Package
 from machine_learning_lib.types import PredictionSchema
@@ -145,7 +145,7 @@ def test_every_model_is_opened_before_the_package_is_saved(local, cache, monkeyp
         opened.append(OnAnotherScale())
         return opened[-1]
 
-    monkeypatch.setattr(packages, "load_verified", open_it)
+    monkeypatch.setattr(entries, "load_verified", open_it)
     with pytest.raises(ValueError, match="scale"):
         local.package("d", cache_dir=cache)
     assert not result_store(local).has_package("d")
