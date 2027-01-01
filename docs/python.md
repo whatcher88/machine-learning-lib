@@ -185,3 +185,69 @@ pd.testing.assert_frame_equal(updated.fields, tuned.predict(validation.X).fields
 `ml.save_pipeline(result.pipeline, path)` is equivalent. Keep the returned SHA-256 in an independent trusted record. A checksum computed from an incoming file does not establish its origin. Loading checks the trusted digest, archive manifest, active runtime, class identities, schema and serializer versions before returning the fitted pipeline. Only load models from a trusted producer. Some codecs deserialize Python objects.
 
 Standalone files support built-in prediction stages in a matching installed environment. A file saved with an earlier wheel requires that exact installation, even if both wheels have the same version and archive format. Custom training samplers and metrics stay outside the file. Saving a predictor with a local custom stage raises an error before writing. For portable custom prediction code, export the component in a project package, train through the managed workflow and use `project.load` with the retained wheel. The existing `ml.load` and managed run trust rules are unchanged.
+
+## Join saved models in a package
+
+A package joins the numbers of several models with a formula and returns one table. Give it fitted pipelines, or references to saved models that `ml.load` accepts.
+
+```python
+with ml.Package(
+    models={"chance": "duckdb://results/RUN_A/model", "units": "duckdb://results/RUN_B/model"},
+    join="chance * max(units, 1)",
+) as package:
+    out = package.predict(rows)
+
+print(out.fields)      # One column for each model, then value.
+print(out.value)       # The forecast: the formula worked out on each row.
+print(package.inputs)  # The input columns that the rows must have.
+```
+
+A join with named numbers is a mapping. `ml.Package(models=..., join={"formula": "where(chance < sells_from, 0, units)", "parameters": {"sells_from": 0.4}})` reads `sells_from` from the parameters. A package of one model needs no join.
+
+| A formula can use | Example |
+|---|---|
+| The name of a model, for its main number | `units` |
+| Numbers and `+ - * /` | `chance * units` |
+| A floor or a cap | `max(units, 1)`, `min(units, 50)` |
+| A choice, with one comparison | `where(chance < 0.4, 0, units)` |
+| A named number, set under `parameters` | `sells_from` |
+
+- **Each column is the main number of a model.** That is the probability of a binary model, the value of a regression and the likeliest class of a multiclass model, whose classes must be numbers. Every column is a float, so class 4 shows as 4.0.
+- **A row without a number stops the run.** The package raises `ValueError` when a model or the formula gives a value that is not finite. A missing forecast never counts as zero. A division by zero counts as missing, so `min`, `max` or a comparison cannot hide it. Keep it out of a row with `where(stock == 0, 0, units / stock)`.
+- **A model given by reference opens in its own process** and is closed with the package. Pass `isolated=False` to open it in the current process, which then needs the model's exact packages. A model given as an object stays open.
+
+A formula is read as text and nothing in it runs as code.
+
+### Save a package with its models
+
+A project keeps each package in a small file, `packages/NAME.yaml`. The file has only the models and the join. It names no data, no trainer and no task.
+
+```yaml
+# packages/two-models.yaml
+models:
+  chance: duckdb://results/RUN_A/model
+  units: duckdb://results/RUN_B/model
+join: "chance * max(units, 1)"
+```
+
+A model of another project in the same repository is named by its folder and run, as in `../other_folder/RUN_ID`. A join with named numbers is written as `formula` and `parameters`. A package of one model needs no join.
+
+```sh
+ml package two-models --project .
+```
+
+```python
+project = ml.project(".")
+saved = project.package("two-models")       # The same as the command.
+print(saved.version, saved.sha256)
+
+with project.load("two-models", isolated=True) as package:
+    out = package.predict(rows)
+```
+
+- **`ml package` opens every model once, then saves.** It saves one document with the join and the SHA-256 of each model, and a copy of each model, in the results of the project. A package that cannot open is not saved.
+- **A saved package always gives the same numbers.** `load` opens the newest saved version from its own copies of the models, and checks every SHA-256 first.
+- **An edited file counts only after `ml package` runs again.** That adds a version and keeps the old one. An unchanged file adds nothing.
+- **A regression must predict in its own units.** A model whose scale is not `original` is refused.
+
+`ml package` trains nothing and computes no metric. `ml evaluate` comes in the next step.

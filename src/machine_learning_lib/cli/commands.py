@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from .. import api
@@ -27,6 +28,7 @@ def _parser():
         "chart",
         "dashboard",
         "task",
+        "package",
         *experiments.COMMANDS,
     ):
         # The options after "ml task prepare", --help included, belong to dataset.py.
@@ -45,6 +47,8 @@ def _parser():
             experiments.arguments(command, sub)
         if command == "components":
             sub.add_argument("--kind")
+        if command == "package":
+            sub.add_argument("name", help="The package file packages/NAME.yaml of the project")
         if command in ("validate", "run", "submit"):
             sub.add_argument("model")
             sub.add_argument("--task", default="train")
@@ -123,6 +127,8 @@ def _execute(command, kwargs):
         }
     if command == "run":
         return api.describe(api.run(**kwargs))
+    if command == "package":
+        return asdict(api.package(**kwargs))
     if command == "inspect":
         return api.inspect_run(**kwargs)
     if command == "table":
