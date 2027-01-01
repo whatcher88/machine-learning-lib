@@ -16,6 +16,7 @@ import pandas as pd
 from pydantic import TypeAdapter
 
 from ..backends.planning import board_spec
+from ..backends.publication import tracker_for
 from ..config import Project
 from ..config._board import _rows_file
 from ..evaluation import (
@@ -34,6 +35,7 @@ from ..registry import Registry, RegistryError
 from ..results import ResultStore
 from ..results._segments import by_run
 from ..tasks.aggregation import summarize_segments
+from ..tracking import Tracker, publish
 from ..types import BoardSpec, ComponentSpec
 from .experiments import leaderboard
 from .locations import result_store
@@ -69,13 +71,32 @@ def _stored(read, *args):
         raise _NotScored(exc.args[0]) from exc
 
 
+def _send(store: ResultStore, tracker: Tracker, run_id: str, definition: str) -> None:
+    """Send a report that was just saved. Whatever happens, it stays saved."""
+    try:
+        publish(store, tracker, run_id, definition=definition)
+    except Exception as exc:  # publish logs a provider error itself and does not raise it.
+        # The text of an error may hold sensitive connection information.
+        _log.warning(
+            "The report of run %s is saved and was not sent (%s). Retry with: ml publish %s",
+            run_id,
+            type(exc).__name__,
+            run_id,
+        )
+
+
 def ensure_reports(
-    handle: Project, store: ResultStore, name: str | None, run_ids: Sequence[str]
+    handle: Project,
+    store: ResultStore,
+    name: str | None,
+    run_ids: Sequence[str],
+    *,
+    tracker: Tracker | None = None,
 ) -> dict[str, str]:
     """Save a report by segment of every run that has none for the segments of the file.
 
-    name is a shared leaderboard, or None for the one of the folder. Return, for each run
-    that could not be scored, the reason.
+    name is a shared leaderboard, or None for the one of the folder. With a tracker, each
+    report is sent once it is saved. Return, for each run that could not be scored, the reason.
     """
     waiting = list(dict.fromkeys(run_ids))
     try:
@@ -91,7 +112,8 @@ def ensure_reports(
             return {}
         if not store.path.is_file():
             return {run_id: f"Unknown run {run_id!r}" for run_id in waiting}
-        done = set(store.segment_scores(waiting, segment_definition(segments))["run_id"])
+        definition = segment_definition(segments)
+        done = set(store.segment_scores(waiting, definition)["run_id"])
         waiting = [run_id for run_id in waiting if run_id not in done]
     except Exception as exc:  # Nothing is raised from here: it is the reason of every run.
         return dict.fromkeys(waiting, _reason(exc))
@@ -120,6 +142,9 @@ def ensure_reports(
             store.save_segment_scores(run_id, table)
         except Exception as exc:
             reasons[run_id] = _reason(exc)
+            continue
+        if tracker is not None:
+            _send(store, tracker, run_id, definition)
     return reasons
 
 
@@ -212,13 +237,14 @@ def _score_run(run, board: BoardSpec, registry: Registry, read: dict) -> pd.Data
     return score(predictions, None if pd.isna(threshold) else float(threshold))
 
 
-def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
+def segments(name=None, *, project=None, metric=None, entry=None, tracker=None) -> dict:
     """Show the ranked entries of a leaderboard by segment, or open the named ones.
 
     Without entry, give one metric of every ranked entry that measured it: the primary one,
     or metric. With entry, a list of run IDs or config names, give what each of those
     entries measured.
     Saved predictions that have no scores in the segments of the file are scored first.
+    With tracking on, each new report is sent.
     """
     if metric is not None and entry is not None:
         raise ValueError("Leave out metric or entry: an opened entry has every metric")
@@ -259,7 +285,8 @@ def segments(name=None, *, project=None, metric=None, entry=None) -> dict:
         wanted = list({row["run_id"]: row for row in found}.values())
 
     run_ids = [row["run_id"] for row in ranked]
-    reasons = ensure_reports(handle, store, name, run_ids)
+    provider = tracker_for(handle, tracker)
+    reasons = ensure_reports(handle, store, name, run_ids, tracker=provider)
     definition = segment_definition(board.segments.items())
     reports = by_run(store.segment_scores(run_ids, definition))
 

@@ -1,9 +1,10 @@
-"""A shop of made-up rows, a leaderboard with blocks and a report, shared by several test files.
+"""A shop of made-up rows, a leaderboard with blocks, a report and a tracker, for several tests.
 
 conftest.py offers the fixtures shop and blocks to every test.
 """
 
 import os
+from copy import deepcopy
 
 import pandas as pd
 import pytest
@@ -54,6 +55,21 @@ def segments_table(definition=DEFINITION, value=7.0):
             {**shelf, "metric": "rmse", "value": None, "status": "undefined", "reason": "no rows"},
         ]
     ).assign(definition_digest=definition, split="test", point_id="train")
+
+class MemoryTracker:
+    def __init__(self):
+        self.records = {}
+        self.writes = []
+
+    def lookup(self, project_name, run_id):
+        return deepcopy(self.records.get((project_name, run_id)))
+
+    def write(self, record):
+        key = record["project_name"], record["run_id"]
+        self.writes.append(key)
+        if key in self.records:
+            raise ValueError("duplicate write")
+        self.records[key] = deepcopy(record)
 
 @pytest.fixture
 def shop(tmp_path, monkeypatch):

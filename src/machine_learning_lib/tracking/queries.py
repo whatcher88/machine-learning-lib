@@ -5,7 +5,13 @@ import math
 
 from ..results import ResultStore
 from .publication import pending_publications, tracking_state
-from .records import evidence_selectors, outcome_id, report_id, run_summary
+from .records import (
+    evidence_selectors,
+    outcome_id,
+    report_id,
+    run_summary,
+    segments_id,
+)
 
 
 def db_status(store: ResultStore) -> dict:
@@ -39,6 +45,7 @@ def db_status(store: ResultStore) -> dict:
 def never_sent(store: ResultStore) -> dict:
     """Finished runs, findings and conclusions without any receipt, by the IDs to publish.
 
+    Reports by segment without one are under segments, which is only there when it has some.
     A run made before tracking was turned on is one example. Interrupted publications
     have a receipt, so they are in pending_publications instead.
     """
@@ -54,7 +61,7 @@ def never_sent(store: ResultStore) -> dict:
         closed = db.execute(
             "SELECT experiment_id FROM experiments WHERE status<>'open' ORDER BY experiment_id"
         ).fetchall()
-    return {
+    unsent = {
         "runs": [key for (key,) in runs if tracking_state(store, key) is None],
         "findings": [
             {"run_id": key, "finding_id": finding}
@@ -65,6 +72,14 @@ def never_sent(store: ResultStore) -> dict:
             key for (key,) in closed if tracking_state(store, outcome_id(store, key)) is None
         ],
     }
+    segments = [
+        {"run_id": key, "definition": definition}
+        for key, definition in store.segment_reports()
+        if tracking_state(store, segments_id(store, key, definition)) is None
+    ]
+    if segments:
+        unsent["segments"] = segments
+    return unsent
 
 
 def list_runs(

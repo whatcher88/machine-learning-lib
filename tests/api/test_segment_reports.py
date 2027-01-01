@@ -7,15 +7,17 @@ from dataclasses import asdict, replace
 
 import pandas as pd
 import pytest
-from boards import BOARD, ROWS, config, write
+from boards import BOARD, ROWS, MemoryTracker, config, write
 
 import machine_learning_lib as ml
 from machine_learning_lib import cli
 from machine_learning_lib.api.segments import ensure_reports
+from machine_learning_lib.backends import publication
 from machine_learning_lib.config import open_project
 from machine_learning_lib.data import parquet
 from machine_learning_lib.evaluation import entry, segment_definition
 from machine_learning_lib.results import ResultStore
+from machine_learning_lib.tracking.records import segments_id
 from machine_learning_lib.types import BoardSpec, TaskResult
 
 FULL = {**BOARD["segments"], "full": "stock >= 5"}
@@ -750,3 +752,90 @@ def test_the_command_prints_the_same_answer_as_json(full, capsys):
         assert json.loads(printed) == ml.segments(project=root, **kwargs)
     assert cli.main(["segments", "--project", str(root), "--metric", "mae"]) == 2
     assert "It lists: rmse, bias, wape" in capsys.readouterr().err
+
+
+def tracked(root):
+    """Turn tracking on for the project. The tests pass their own tracker."""
+    with (root / "mlproject.yaml").open("a") as stream:
+        stream.write("tracking: {provider: wandb, entity: team, project: shop}\n")
+
+
+def test_a_run_sends_its_report_and_a_changed_file_sends_another(blocks):
+    tracked(blocks)
+    tracker = MemoryTracker()
+    low = ml.run("low", project=blocks, tracker=tracker).run_id
+    handle, store = opened(blocks)
+    first = segment_definition(BOARD["segments"].items())
+    sent = tracker.records["shop", segments_id(store, low, first)]
+    assert sent["scores"]["segments"]["empty_shelf"]["metrics"]["bias"] == pytest.approx(3.5)
+    assert sent["scores"]["all"]["rows"] == 5 and sent["source_run_id"] == low
+    add_full(blocks)
+    ml.segments(project=blocks, tracker=tracker)
+    second = segment_definition(FULL.items())
+    assert ("shop", segments_id(store, low, second)) in tracker.records
+    # A second call scores nothing and sends nothing.
+    writes = list(tracker.writes)
+    ml.segments(project=blocks, tracker=tracker)
+    assert tracker.writes == writes
+    never = ml.db_status(project=blocks)["never_sent"]
+    assert never == {"runs": [], "findings": [], "experiments": []}
+
+
+def test_with_tracking_off_nothing_is_sent(blocks, monkeypatch):
+    def never(**kwargs):
+        raise AssertionError("a tracker was made")
+
+    monkeypatch.setattr(publication, "WandbTracker", never)
+    ran(blocks, "low")
+    add_full(blocks)
+    assert ml.segments(project=blocks)["not_scored"] == []
+    store = opened(blocks)[1]
+    assert not store.path.with_name(store.path.name + ".tracking").exists()
+
+
+def test_a_report_is_saved_when_wandb_is_down(blocks, caplog):
+    class Down(MemoryTracker):
+        def lookup(self, project_name, run_id):
+            raise ConnectionError("private details")
+
+    tracked(blocks)
+    (low,) = ran(blocks, "low", tracker=MemoryTracker())
+    add_full(blocks)
+    caplog.clear()
+    assert ml.segments(project=blocks, tracker=Down())["not_scored"] == []
+    assert ("full", "rmse") in scores(opened(blocks)[1], low)
+    assert [line for line in caplog.messages if f"ml publish {low}" in line] == caplog.messages
+    assert len(caplog.messages) == 1
+    (pending,) = ml.db_status(project=blocks)["pending_publications"]
+    assert pending["source_run_id"] == low
+    assert pending["definition"] == segment_definition(FULL.items())
+
+
+def test_an_error_of_the_sending_is_not_the_reason_of_a_run(blocks, monkeypatch, caplog):
+    (low,) = ran(blocks, "low")
+    handle, store = opened(blocks)
+    add_full(blocks)
+
+    def broken(*args, **kwargs):
+        raise OSError("private details")
+
+    monkeypatch.setattr(module, "publish", broken)
+    assert ensure_reports(handle, store, None, [low], tracker=MemoryTracker()) == {}
+    assert ("full", "rmse") in scores(store, low)
+    assert f"ml publish {low}" in caplog.text and "private details" not in caplog.text
+
+
+def test_reports_saved_with_tracking_off_are_named_and_sent(blocks):
+    (low,) = ran(blocks, "low")
+    tracked(blocks)
+    handle, store = opened(blocks)
+    definition = segment_definition(BOARD["segments"].items())
+    never = ml.db_status(project=blocks)["never_sent"]
+    assert never["segments"] == [{"run_id": low, "definition": definition}]
+    tracker = MemoryTracker()
+    receipt = ml.publish(low, project=blocks, tracker=tracker)
+    assert (receipt["run_id"], receipt["status"]) == (low, "confirmed")
+    assert ("shop", segments_id(store, low, definition)) in tracker.records
+    assert "segments" not in ml.db_status(project=blocks)["never_sent"]
+    (row,) = ml.sync(project=blocks, run_id=low, tracker=tracker)
+    assert [r["status"] for r in row["segments"]] == ["confirmed"]

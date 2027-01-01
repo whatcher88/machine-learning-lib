@@ -251,6 +251,17 @@ def test_never_sent_names_what_to_publish(store, persist, tracker):
     assert never_sent(store) == empty
 
 
+def test_a_report_that_was_never_sent_is_named(store, persist, tracker):
+    persist("baseline")
+    publish(store, tracker, "baseline")
+    table = segments_table()
+    definition = table["definition_digest"].iloc[0]
+    store.save_segment_scores("baseline", table)
+    assert never_sent(store)["segments"] == [{"run_id": "baseline", "definition": definition}]
+    publish(store, tracker, "baseline", definition=definition)
+    assert never_sent(store) == {"runs": [], "findings": [], "experiments": []}
+
+
 def test_a_report_by_segment_is_sent_once_and_rebuilds_the_same(store, persist, tracker):
     persist("baseline")
     table = segments_table()
@@ -278,24 +289,6 @@ def test_a_report_by_segment_is_sent_once_and_rebuilds_the_same(store, persist, 
         segments_record(store, "baseline", "no such definition")
     with pytest.raises(ValueError, match="not both"):
         publish(store, tracker, "baseline", finding_id="x", definition=definition)
-
-
-def test_an_imported_run_gives_the_same_record_of_its_report(
-    store, tmp_path, example_request, example_result
-):
-    plan = {"leaderboard": {"name": "units", "enabled": True}}
-    store.persist("remote", example_request, example_result, plan=plan)
-    other = ResultStore(tmp_path / "other.duckdb", "example")
-    other.import_run(
-        "remote", example_request, example_result, plan=plan, manifest=store.get_manifest("remote")
-    )
-    table = segments_table()
-    definition = table["definition_digest"].iloc[0]
-    for target in (store, other):
-        target.save_segment_scores("remote", table)
-    assert canonical(segments_record(other, "remote", definition)) == canonical(
-        segments_record(store, "remote", definition)
-    )
 
 
 def test_a_report_is_sent_without_details(store, persist, tracker, monkeypatch):

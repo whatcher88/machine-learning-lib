@@ -351,8 +351,9 @@ def sync(
     if bool(run_id) == bool(template) or (run_id and task):
         raise ValueError("Select one run ID or a template with optional task")
     ids = [run_id] if run_id else tracking.local_ids(store, template, task)
-    return [
-        {
+    rows = []
+    for key in ids:
+        row = {
             "run_id": key,
             "tracking": tracking.reconcile(store, provider, key),
             "reports": [
@@ -360,5 +361,11 @@ def sync(
                 for r in store.findings(key)
             ],
         }
-        for key in ids
-    ]
+        segments = [
+            tracking.reconcile(store, provider, key, definition=definition)
+            for _, definition in store.segment_reports(key)
+        ]
+        if segments:
+            row["segments"] = segments
+        rows.append(row)
+    return rows

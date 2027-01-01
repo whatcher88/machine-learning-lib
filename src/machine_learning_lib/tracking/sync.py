@@ -116,5 +116,11 @@ def sync_runs(
                 publish(store, tracker, key, finding_id=f["finding_id"])
                 for f in store.findings(key)
             ]
+            segments = [
+                publish(store, tracker, key, definition=definition)
+                for _, definition in store.segment_reports(key)
+            ]
+            if segments:
+                row["segments"] = segments
         results.append(row)
     return results
