@@ -426,3 +426,25 @@ The look in a browser is Task 6, Step 2.
 
 - How long W&B takes to show a report as finished. A run takes about a minute, so the first receipt of a report is probably `pending` too.
 - The size limit of a W&B config value. A report of 20 segments and 5 metrics is about 10 kB of JSON.
+
+## Checked across versions
+
+Run on 31 December 2026 with the code of Tasks 1 to 5 (`0db29fe`), against the source of two older commits exported with `git archive`: `faa374b` (`claude/leaderboard-blocks-and-scoring`, which knows no segments) and `2bb070d` (`claude/leaderboard-segments`, the first plan). W&B was the fake client of `tests/dashboard/conftest.py`, saved to a file between the versions. The rows were made up.
+
+| Probe | Result |
+|---|---|
+| A record shaped as a finding, under `record`, read by `faa374b` | The page stops with `KeyError: 'started_at'`. This is why a report is under `segments` |
+| This branch writes 10 runs and 4 reports. `faa374b` builds the page | Built. The same 4 leaderboards and the same ranks. No report is listed. `other_runs` is 4 |
+| The same, built by `2bb070d` | The same result |
+| The page of `faa374b` opened in a browser | Every view draws, with no error |
+| `2bb070d` sends a run. This branch checks it | `confirmed`. This branch then sends its report: `confirmed` |
+| `faa374b` sends a run. This branch checks it | `confirmed` |
+| This branch sends a run and its report. `2bb070d` and `faa374b` check the run | `confirmed` by both |
+
+So a run that a job of an older image sent is not disputed by a newer laptop, and the other way round. No image builds the record of a report.
+
+## Looked at in a browser
+
+A page of made-up runs: one leaderboard with three segments, four ranked runs (one fails a gate on a segment, one has no report), one run that is not ranked, a segment without rows, a leaderboard whose only rules are gates on a segment with one limit each, a leaderboard with no ranked run, and a leaderboard of the old shape. Checked in the light and the dark theme: the ranking, "How to read it", "By segment" with each metric, a run opened, a comparison. No error in the console.
+
+With the same data, the page of the old script and the page of the new script have the same HTML in every view of the leaderboard of the old shape (leaderboard, both runs, comparison, experiments, experiment, logbook), and in the views of the other leaderboard that should not change (the run that is not ranked, experiments, experiment, logbook). The charts were left out of that comparison, because they are drawn to the width of the window.
