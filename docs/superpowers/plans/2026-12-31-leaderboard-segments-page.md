@@ -26,7 +26,7 @@ PART = {"rows": 5, "actual": 20.0, "predicted": 16.0, "metrics": {"rmse": 1.0954
   - the same record with a start time, under `record`: the page is built, and each report is listed as a run that is not ranked and is counted among the runs of its experiment;
   - the record under `segments`: the older library does not read it. It counts the report in `other_runs`, and its page is the one of today.
 - **Only the laptop sends a report.** A SageMaker job sends its run and nothing else, as today. The report is sent when the run is imported, because that is when its scores are saved. So no image builds this record, and two versions of the library never have to agree on it.
-- **A report needs no command of its own.** `ml publish RUN_ID` sends the run and every report of it. A failed sending names that command.
+- **A report needs no command of its own.** `ml publish RUN_ID` sends the run and every report of it. A failed sending names that command. Its answer has the receipt of the run, and the receipts of its reports under `segments` when it has some.
 - **`ml sync` sends a report where it sends a run.** With a source it imports each run, then sends the run, its findings and its reports, also the ones that were never sent. Without a source it only checks what W&B has, for a report as for a run.
 - **Answers of today keep their keys.** `never_sent` gets the key `segments` and a row of `ml sync` gets the key `segments` only when there is something in them.
 - **Required tracking still looks at the run only.** A report that W&B has not confirmed never stops a command. It stays in `pending_publications`.
@@ -234,7 +234,7 @@ def test_a_report_by_segment_is_its_own_w_and_b_run(store, persist, provider):
 
 **Interfaces:**
 - Consumes: `publish(..., definition=)`, `reconcile(..., definition=)`, `segments_id`, `ResultStore.segment_reports` of Task 2.
-- Produces: `publish_saved(project, store, tracker, run_id)`, for a run (no finding and no experiment), sends the run, then every report of it, then checks required tracking on the receipt of the run as today. Its answer is still the receipt of the run. So a local run, a repeated request and `ml publish RUN_ID` all send the reports, and `backends/local.py` does not change.
+- Produces: `publish_saved(project, store, tracker, run_id)`, for a run (no finding and no experiment), sends the run, then every report of it, then checks required tracking on the receipt of the run as today. Its answer is the receipt of the run, with `"segments": [receipt, ...]` added when the run has a report (changed after the review of the whole branch, so that `ml publish RUN_ID` shows what it did). So a local run, a repeated request and `ml publish RUN_ID` all send the reports, and `backends/local.py` does not change.
 - Produces: `sync_runs` sends, after the run and its findings, every report of each run that is not `pending`. The row gets `"segments": [receipt, ...]` only when the run has a report.
 - Produces: `never_sent(store)` gets `"segments": [{"run_id", "definition"}, ...]`, sorted, only when a saved report has no receipt.
 - Produces: `ensure_reports(handle, store, name, run_ids, *, tracker=None)` sends each report right after it saves it, when `tracker` is not None. An error of the sending is logged as a warning and is never the reason of a run. `segments(name=None, *, project=None, metric=None, entry=None, tracker=None)` passes `tracker_for(handle, tracker)`.
@@ -416,16 +416,26 @@ The look in a browser is Task 6, Step 2.
   Write the results under "Checked across versions" at the end of this file.
 - [ ] **Step 4: Commit** with the message `Explain the scores by segment in W&B and on the page`.
 
+## Decided after the review of the whole branch
+
+- **Two computers that score the same run again.** A report that arrives with its run is the same in every store. A report that `ml segments` scores later is computed where the command runs, and two computers can differ in the last digits. Both would send it under one ID. W&B keeps the first, the second computer gets a `disputed` receipt that stays, and the page is right. This is accepted. Rounding the record would make the page check a gate on other numbers than `ml leaderboard` reads. Changing the record later would dispute every report already sent, so this is best changed, if ever, before the first real report is sent.
+- **`ml segments` sends only what it has just scored.** It does not look in W&B for the other reports, so it makes no call when it scores nothing. Scores saved while tracking was off are sent with `ml publish RUN_ID`. The page and the guide name both commands.
+- **A task of a project cannot be named `segments`,** as it cannot be named `report` or `experiment` today. The tracker and the page take a record of that task for a report. Nothing checks the name when a task is registered.
+
 ## Left for later
 
 - The kind of an entry (`model`, `saved forecast`, `package`) on the page. The page shows the estimator of each run, as today.
 - `ml sync` from another project or from a cloud profile does not carry the reports that `ml segments` scored later in the source. They are scored again where they are missing, and sent from there.
-- Reports of a definition that the file no longer has stay in W&B. Nothing reads them.
+- Reports of a definition that the file no longer has stay in W&B. Nothing reads them. `ml publish RUN_ID`, `ml sync` and `never_sent` still cover them.
+- A check, when a project registers a task, that refuses the names `report`, `experiment` and `segments`.
+- `ml leaderboard --source wandb` confirms the pending receipts of runs only. Those of reports are confirmed by `ml sync` or `ml publish RUN_ID`.
+- When two entries have the same rank and the same value in a column, the page and `ml segments` can give `Best` to one and `Tied` to the other the other way round: the page lists equal ranks by the time they finished, the command by run ID.
 
 ## Could not verify from the code
 
 - How long W&B takes to show a report as finished. A run takes about a minute, so the first receipt of a report is probably `pending` too.
 - The size limit of a W&B config value. A report of 20 segments and 5 metrics is about 10 kB of JSON.
+- How long `ml segments` takes to send after an edit of the file. It creates one W&B run per ranked entry, one after the other. With W&B out of reach it waits one timeout and logs one warning per entry.
 
 ## Checked across versions
 
