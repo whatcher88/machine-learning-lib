@@ -214,4 +214,38 @@ A join with named numbers is a mapping. `ml.Package(models=..., join={"formula":
 - **A row without a number stops the run.** The package raises `ValueError` when a model or the formula gives a value that is not finite. A missing forecast never counts as zero. A division by zero counts as missing, so `min`, `max` or a comparison cannot hide it. Keep it out of a row with `where(stock == 0, 0, units / stock)`.
 - **A model given by reference opens in its own process** and is closed with the package. Pass `isolated=False` to open it in the current process, which then needs the model's exact packages. A model given as an object stays open.
 
-A formula is read as text and nothing in it runs as code. Package files, `ml package` and `ml evaluate` come in the next steps.
+A formula is read as text and nothing in it runs as code.
+
+### Save a package with its models
+
+A project keeps each package in a small file, `packages/NAME.yaml`. The file has only the models and the join. It names no data, no trainer and no task.
+
+```yaml
+# packages/two-models.yaml
+models:
+  chance: duckdb://results/RUN_A/model
+  units: duckdb://results/RUN_B/model
+join: "chance * max(units, 1)"
+```
+
+A model of another project in the same repository is named by its folder and run, as in `../other_folder/RUN_ID`. A join with named numbers is written as `formula` and `parameters`. A package of one model needs no join.
+
+```sh
+ml package two-models --project .
+```
+
+```python
+project = ml.project(".")
+saved = project.package("two-models")       # The same as the command.
+print(saved.version, saved.sha256)
+
+with project.load("two-models", isolated=True) as package:
+    out = package.predict(rows)
+```
+
+- **`ml package` opens every model once, then saves.** It saves one document with the join and the SHA-256 of each model, and a copy of each model, in the results of the project. A package that cannot open is not saved.
+- **A saved package always gives the same numbers.** `load` opens the newest saved version from its own copies of the models, and checks every SHA-256 first.
+- **An edited file counts only after `ml package` runs again.** That adds a version and keeps the old one. An unchanged file adds nothing.
+- **A regression must predict in its own units.** A model whose scale is not `original` is refused.
+
+`ml package` trains nothing and computes no metric. `ml evaluate` comes in the next step.

@@ -4,6 +4,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 
 from ..artifacts.archive import _VerifiedArchive
+from ..config.packages import is_package_name
 from ..runtime import load_verified
 from ..tracking import lookup_run
 from ..types import RunResult
@@ -61,10 +62,16 @@ def load(uri, *, project=None, isolated=False, cache_dir=None, read_object=None)
 
     Use ../folder/<run ID> for a run that belongs to the project in that folder, or
     s3://.../runs/<run ID>/model.tar.gz for a SageMaker run in the project's own bucket.
+    The name of a package that ml package saved in the project opens that package.
     """
     archive = uri
     if not isinstance(uri, _VerifiedArchive):
+        handle = _project(project)
+        if is_package_name(uri) and result_store(handle).has_package(uri):
+            from .packages import open_package
+
+            return open_package(uri, handle, isolated=isolated, cache_dir=cache_dir)
         # The project that owns the run decides whether its digest is trusted.
-        location, owner = model_location(uri, _project(project))
+        location, owner = model_location(uri, handle)
         archive = resolve_archive(location, owner, read_object=read_object)
     return load_verified(archive, isolated=isolated, cache_dir=cache_dir)

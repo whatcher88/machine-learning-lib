@@ -1,8 +1,9 @@
 """Join the main number of several opened models into one forecast."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from keyword import iskeyword
 from math import isfinite
+from numbers import Real
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType, TracebackType
@@ -10,7 +11,7 @@ from types import MappingProxyType, TracebackType
 import numpy as np
 import pandas as pd
 
-from ..data.formulas import FUNCTIONS, parse_formula
+from ..data.formulas import FUNCTIONS, Formula, parse_formula
 from ..types import Predictions, PredictionSchema
 
 # The field that holds the main number of a model. A multiclass model gives its likeliest class.
@@ -18,7 +19,7 @@ _MAIN = {"binary": "probability", "regression": "value"}
 _RESERVED = frozenset({"value", *FUNCTIONS})
 
 
-def _read_join(join, names: tuple[str, ...]) -> tuple[str, dict]:
+def _split_join(join, names: Sequence[str]) -> tuple[str, Mapping]:
     if join is None:
         if len(names) != 1:
             raise ValueError("A package of several models needs a join")
@@ -31,7 +32,48 @@ def _read_join(join, names: tuple[str, ...]) -> tuple[str, dict]:
         raise ValueError(f"Expected only formula and parameters in a join, got {unknown}")
     if not isinstance(join.get("formula"), str):
         raise ValueError("A join needs a formula")
-    return join["formula"], dict(join.get("parameters") or {})
+    parameters = join.get("parameters")
+    if parameters is None:
+        return join["formula"], {}
+    if not isinstance(parameters, Mapping):
+        raise ValueError("The parameters of a join must be names with their numbers")
+    return join["formula"], parameters
+
+
+def _is_number(value) -> bool:
+    if not isinstance(value, Real) or isinstance(value, bool):
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
+
+
+def read_join(
+    names: Sequence[str], join: str | Mapping | None
+) -> tuple[Formula, dict[str, float]]:
+    """Check everything about a join that needs no model, and return its formula and numbers."""
+    if not names:
+        raise ValueError("A package needs at least one model")
+    for name in names:
+        _check_name(name)
+    source, parameters = _split_join(join, names)
+    for name, number in parameters.items():
+        if name in names:
+            raise ValueError(f"The parameter {name!r} has the name of a model")
+        if not _is_number(number):
+            raise ValueError(f"The parameter {name!r} must be a finite number")
+    formula = parse_formula(source)
+    if unknown := [n for n in formula.names if n not in names and n not in parameters]:
+        raise ValueError(
+            f"The formula {formula.source!r} reads {unknown}, which is no model of "
+            f"{list(names)} and no parameter"
+        )
+    if unused := [name for name in parameters if name not in formula.names]:
+        raise ValueError(f"The formula {formula.source!r} does not use {unused}")
+    if not any(name in names for name in formula.names):
+        raise ValueError(f"The formula {formula.source!r} uses no model")
+    return formula, {name: float(number) for name, number in parameters.items()}
 
 
 def _check_name(name: str) -> None:
@@ -58,6 +100,11 @@ def _check_output(name: str, model) -> None:
             )
     elif _MAIN.get(output.problem) not in output.fields:
         raise ValueError(f"The model {name!r} gives no {_MAIN.get(output.problem, 'number')}")
+    elif output.problem == "regression" and output.scale != "original":
+        raise ValueError(
+            f"The model {name!r} predicts on the scale {output.scale!r}, and a package "
+            "joins numbers in their own units"
+        )
 
 
 class Package:
@@ -65,8 +112,9 @@ class Package:
 
     A model is a fitted pipeline, what load returns, or a reference that load accepts.
     The package opens a reference itself, in its own process unless isolated is false,
-    and closes it. The table that predict returns has one column for each model, with
-    its main number, and value for the forecast.
+    and closes it. With close_models it also closes the models that it was given. The
+    table that predict returns has one column for each model, with its main number,
+    and value for the forecast.
     """
 
     def __init__(
@@ -78,30 +126,12 @@ class Package:
         project=None,
         isolated: bool = True,
         cache_dir: Path | None = None,
+        close_models: bool = False,
     ):
         if type(rows_per_part) is not int or rows_per_part < 1:
             raise ValueError("rows_per_part must be a whole number of 1 or more")
-        if not models:
-            raise ValueError("A package needs at least one model")
-        for name in models:
-            _check_name(name)
-        source, parameters = _read_join(join, tuple(models))
-        for name, number in parameters.items():
-            if name in models:
-                raise ValueError(f"The parameter {name!r} has the name of a model")
-            if type(number) not in (int, float) or not isfinite(number):
-                raise ValueError(f"The parameter {name!r} must be a finite number")
-        formula = parse_formula(source)
-        if unknown := [n for n in formula.names if n not in models and n not in parameters]:
-            raise ValueError(
-                f"The formula {formula.source!r} reads {unknown}, which is no model of "
-                f"{list(models)} and no parameter"
-            )
-        if unused := [name for name in parameters if name not in formula.names]:
-            raise ValueError(f"The formula {formula.source!r} does not use {unused}")
-        if not any(name in models for name in formula.names):
-            raise ValueError(f"The formula {formula.source!r} uses no model")
-        # Everything that needs no model is checked by now, so a typo opens no process.
+        # Everything that needs no model is checked first, so a typo opens no process.
+        formula, parameters = read_join(tuple(models), join)
         self._opened = []
         self._models = {}
         try:
@@ -111,13 +141,15 @@ class Package:
 
                     model = load(model, project=project, isolated=isolated, cache_dir=cache_dir)
                     self._opened.append(model)
+                elif close_models and hasattr(model, "close"):
+                    self._opened.append(model)
                 _check_output(name, model)
                 self._models[name] = model
         except BaseException:
             self.close()
             raise
         self.formula = formula
-        self.parameters = MappingProxyType({k: float(v) for k, v in parameters.items()})
+        self.parameters = MappingProxyType(parameters)
         self._rows_per_part = rows_per_part
         self.output_schema = PredictionSchema("regression", (*models, "value"))
 
@@ -179,7 +211,7 @@ class Package:
         return Predictions(numbers.assign(value=value))
 
     def close(self) -> None:
-        """Close the models that the package opened. It leaves open the ones it was given."""
+        """Close the models that the package opened, and the given ones if it was told to."""
         for model in self._opened:
             model.close()
 
