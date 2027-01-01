@@ -168,6 +168,8 @@ def _parse(node: ast.expr, schema: Mapping[str, str]) -> Condition:
         return Boolean(type(node.op), tuple(_parse(v, schema) for v in node.values))
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         return Boolean(ast.Not, (_parse(node.operand, schema),))
+    if isinstance(node, ast.Name) and schema.get(node.id) == "BOOLEAN":
+        return Comparison(_column(node, schema), ast.Eq, (True,))
     if not isinstance(node, ast.Compare) or len(node.ops) != 1:
         raise ValueError(f"Expected a comparison, got {ast.unparse(node)!r}")
 

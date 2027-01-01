@@ -7,6 +7,7 @@ from typing import Literal
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
+from ..evaluation.entry import required_columns
 from ..results._tables import digest
 from ..types import Batch, Direction
 from .rules import Range
@@ -275,14 +276,8 @@ def decision_scores(metrics, decisions) -> list[float]:
 
 def scoring_fingerprint(plan: dict, batch: Batch) -> str:
     """Observe each selected test batch at scoring time, using the plan's hash format."""
-    required = sorted(
-        {
-            field.removeprefix("context.")
-            for metric in plan["metric_definitions"].values()
-            for field in metric["inputs"]
-            if field.startswith("context.")
-        }
-    )
+    board = plan.get("board") or {}
+    required = required_columns(plan["metric_definitions"], board.get("where"), batch.context)
     if batch.y is None or (required and batch.context is None):
         raise ValueError("Missing scored targets or evaluation context")
     fields = [batch.y.rename("target")]

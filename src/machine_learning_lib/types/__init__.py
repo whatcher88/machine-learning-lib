@@ -4,7 +4,14 @@ from .artifacts import ModelReader, ModelWriter, VerifiedArchive
 from .batches import Batch, Predictions, TrainingData, validate_numeric_target
 from .components import ComponentSpec, PipelineSpec, PreprocessorSpec
 from .estimators import Capabilities, FeatureImportance, FitContext, TrainingHistory
-from .requests import DatasetSpec, Direction, ResolvedRequest, TaskOptions, TrainerSpec
+from .requests import (
+    BoardSpec,
+    DatasetSpec,
+    Direction,
+    ResolvedRequest,
+    TaskOptions,
+    TrainerSpec,
+)
 from .results import (
     Artifact,
     Diagnostics,
@@ -20,6 +27,7 @@ from .schemas import FeatureSchema, PredictionSchema
 __all__ = [
     "Artifact",
     "Batch",
+    "BoardSpec",
     "Capabilities",
     "ComponentSpec",
     "DatasetSpec",

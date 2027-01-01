@@ -13,6 +13,7 @@ def rows(example_request):
     frame["branch"] = ["11", "12", "12", "O'Brien", None]
     frame["stock"] = [3, 3, 3, 0, 0]
     frame.loc[2, "units"] = None
+    frame["promo"] = pd.array([True, False, None, True, False], dtype="boolean")
     return frame
 
 
@@ -27,6 +28,9 @@ def rows(example_request):
     ("not (units < 0 or branch == '11')", [False, True, None, True, None]),
     ("day < '2026-01-03' and visits > -1", [True, True, False, False, False]),
     ("day in ['2026-01-01', '2026-01-05']", [True, False, False, False, True]),
+    ("promo", [True, False, None, True, False]),
+    ("not promo", [False, True, None, False, True]),
+    ("promo and stock > 0", [True, False, None, False, False]),
 ])
 def test_duckdb_frame_parity(rows, source, expected):
     with duckdb.connect() as db:

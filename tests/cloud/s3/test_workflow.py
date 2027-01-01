@@ -533,3 +533,86 @@ def test_submit_warns_when_the_job_cannot_report(cloud, services, caplog):
     marker.write_text(yaml.safe_dump(config))
     ml.submit(MODEL, project=root, profile="remote", tracker=Recorder())
     assert "secret_arn" in caplog.text and "ml sync" in caplog.text
+
+
+BOARD_URI = "s3://example/board/rows.parquet"
+# The answers of the leaderboard for the four test rows. No file of a config has this column.
+SOLD = {"r11": 1, "r12": 1, "r13": 0, "r14": 1}
+
+
+def use_board(root, uri):
+    """Put the example on a leaderboard with blocks that reads uri."""
+    import yaml
+
+    for name in ("base", "example.search"):
+        path = root / f"templates/{name}.yaml"
+        data = yaml.safe_load(path.read_text())
+        data.pop("evaluation", None)
+        data.get("trainer", {}).pop("strategy", None)
+        path.write_text(yaml.safe_dump(data))
+    test = "day >= '2026-01-11' and day < '2026-01-15'"
+    board = {
+        "name": "units",
+        "version": 1,
+        "reference": MODEL,
+        "dataset": {
+            "source": {"uri": uri, "test": test},
+            "key": ["id"],
+            "label": {"definition": "sold", "dtype": "int"},
+        },
+        "metrics": {"primary": "rmse"},
+        "budget": {"backend": "any", "seconds_per_run": 300},
+    }
+    (root / "leaderboard.yaml").write_text(yaml.safe_dump(board))
+
+
+def board_frame(root):
+    import pandas as pd
+
+    rows = pd.read_parquet(root / "data/rows.parquet")
+    return rows.assign(sold=rows["id"].map(SOLD).fillna(0).astype(int))
+
+
+def test_job_scores_on_the_rows_of_its_leaderboard(cloud, services, tmp_path, monkeypatch):
+    from machine_learning_lib.backends import local
+
+    root, _, _ = cloud
+    use_board(root, BOARD_URI)
+    python, image = install_image(cloud, tmp_path)
+    # The copy that planning reads is on this computer only. The job downloads its own.
+    planned = tmp_path / "planned.parquet"
+    board_frame(root).to_parquet(planned, index=False)
+    board_frame(root).to_parquet(image / "board.parquet", index=False)
+    monkeypatch.setattr(local, "cached_file", lambda uri, *, cache_dir: planned)
+    job = ml.submit(MODEL, project=root, profile="remote", request_id="board")
+    planned.unlink()
+    body = services.training.jobs[job.job_name]
+    download = f"""
+def download(uri, *, client, cache_dir):
+    assert uri == {BOARD_URI!r}
+    return Path("board.parquet").resolve()
+container.cached_file = download
+"""
+    train = 'assert container.main(["train"])'
+    script = LAUNCH.replace(train, download + train, 1)
+    check = launch(services, python, image, body, script)
+    assert check.returncode == 0, check.stderr
+    (row,) = ml.sync(project=root, profile="remote", run_id=job.run_id)
+    assert row["status"] == "imported", row
+    run = ml.get_run(job.run_id, project=root)
+    predictions = run.table("predictions")
+    errors = predictions["value"] - predictions.index.map(SOLD)
+    assert sorted(predictions.index) == sorted(SOLD)
+    assert run.metrics == {"test/rmse": pytest.approx((errors**2).mean() ** 0.5)}
+    # The leaderboard ranks a run only when it scored the rows and answers that were validated.
+    (entry,) = ml.leaderboard("units", project=root)["entries"]
+    assert (entry["run_id"], entry["rank"]) == (job.run_id, 1)
+
+
+def test_rows_of_a_leaderboard_that_no_job_can_read_are_refused(cloud, services):
+    root, _, _ = cloud
+    board_frame(root).to_parquet(root / "data/board.parquet", index=False)
+    use_board(root, "data/board.parquet")
+    with pytest.raises(ValueError, match="from S3, or from the rows of the config"):
+        ml.submit(MODEL, project=root, profile="remote")
+    assert not services.storage.versions and not services.training.creates

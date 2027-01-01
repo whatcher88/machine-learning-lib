@@ -10,6 +10,7 @@ from machine_learning_lib import cli
 from machine_learning_lib.api import dashboard
 from machine_learning_lib.config import ConfigError
 from machine_learning_lib.dashboard import arrange, read_runs, render
+from machine_learning_lib.dashboard.settings import directions
 
 
 def boards(client, **options):
@@ -408,6 +409,16 @@ def test_a_projects_own_metric_says_which_way_is_better(client, add):
     assert not [row for row in board["runs"][0]["settings"] if "direction" in row["name"]]
 
 
+def test_a_run_without_saved_directions_does_not_know_the_later_built_in_metrics():
+    metrics = [{"name": name, "parameters": {}} for name in ("rmse", "wape", "bias")]
+    # At that time these two names could only be metrics of the project.
+    assert directions({"metrics": metrics}) == {"rmse": "min"}
+    # A run that saved its directions keeps them, and bias has none to save.
+    saved = {"rmse": "min", "wape": "max"}
+    found = directions({"metrics": metrics, "directions": saved})
+    assert found == {"rmse": "min", "wape": "max", "bias": None}
+
+
 RULES = {
     "name": "units",
     "reference": "base",
@@ -430,6 +441,19 @@ def test_the_page_shows_failed_checks_and_ties(client, add):
         "check": (None, None),
     }
     assert board["rules"] == {name: RULES[name] for name in ("checks", "tie_within", "notes")}
+
+
+def test_the_page_reads_a_file_with_blocks_as_its_checks(client, add):
+    for run_id, value, r2 in (("fails", 1.0, 0.1), ("passes", 2.0, 0.6)):
+        add(run_id, value, metrics={"test/r2": r2})
+    blocks = {"name": "units", "version": 1, "reference": "base"}
+    blocks.update(dataset={"source": {"uri": "rows.parquet"}})
+    blocks.update(metrics={"primary": "units_mae", "auxiliary": ["r2"]})
+    blocks.update(segments={"north": "region == 'north'"})
+    blocks["gates"] = [{"metric": "r2", "min": 0.5}, {"metric": "r2", "segment": "north", "min": 0.4}]
+    (board,) = boards(client, rules={"units": blocks})
+    assert board["rules"] == {"checks": {"r2": {"min": 0.5}}}
+    assert {run["id"]: run["failed_checks"] for run in board["runs"]} == {"fails": ["r2"], "passes": []}
 
 
 def test_rules_only_apply_to_their_version(client, add):

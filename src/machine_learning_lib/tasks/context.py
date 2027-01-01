@@ -5,7 +5,8 @@ from functools import cached_property
 import pandas as pd
 
 from ..contracts.tasks import trainer_batches
-from ..evaluation.pipeline import score_predictions
+from ..evaluation.entry import score_entry
+from ..evaluation.pipeline import check_labels, score_predictions
 from ..pipeline import Pipeline
 from ..training import FitResult, Trainer
 from ..types import Diagnostics, TrainingData
@@ -133,19 +134,60 @@ class LocalTaskContext:
             self._observe_test(batch)
         return batch
 
-    def evaluate(self, batch, predictions, *, include_segments=True):
-        schema = (self.predictor or self._pipeline).output_schema
-        report = score_predictions(
-            schema,
-            batch,
+    def _board_batch(self, batch):
+        """Return the rows of the leaderboard if the batch has their keys, in any order.
+
+        A task can evaluate a changed copy of its scoring batch. The answer and the rows that
+        count still come from the leaderboard. Other rows, such as those of a fold, give None.
+        """
+        if self.request.board is None:
+            return None
+        scored = self._dataset.scoring_data(self.options.score_on)
+        same = len(batch.keys) == len(scored.keys)
+        same = same and (scored.keys.get_indexer(batch.keys) >= 0).all()
+        return scored if same else None
+
+    def _score_on_board(self, schema, batch, predictions):
+        """Score the rows of the leaderboard, which on_board put in the scoring batch."""
+        board = self.request.board
+        # A project's own trainer can choose the class, so the check of the config is not enough.
+        if schema.positive_class not in (None, 1):
+            raise ValueError(
+                f"The leaderboard {board.name} measures the positive class 1. "
+                f"This model answers for {schema.positive_class!r}"
+            )
+        check_labels(schema, batch)
+        rows = batch.y.to_frame(board.label)
+        if batch.context is not None:
+            rows = batch.context.assign(**{board.label: batch.y})
+            # pandas can drop them, and where is bound to the types of the file.
+            rows.attrs["types"] = batch.context.attrs["types"]
+        return score_entry(
+            board,
+            rows,
             predictions,
-            self.request.evaluation,
             registry=self.project.registry,
-            segments=self.request.segments
-            if include_segments and self.options.outputs.get("segments")
-            else None,
+            positive_class=schema.positive_class,
             **self._frozen_scoring,
         )
+
+    def evaluate(self, batch, predictions, *, include_segments=True):
+        schema = (self.predictor or self._pipeline).output_schema
+        if (scored := self._board_batch(batch)) is not None:
+            report = self._score_on_board(schema, scored, predictions)
+        else:
+            # Without a leaderboard of blocks, or on other rows such as those of a fold.
+            report = score_predictions(
+                schema,
+                batch,
+                predictions,
+                self.request.evaluation,
+                registry=self.project.registry,
+                segments=self.request.segments
+                if include_segments and self.options.outputs.get("segments")
+                else None,
+                **self._frozen_scoring,
+            )
         objective = self.request.trainer.optimize
         if objective not in report.scalars:
             raise ValueError(f"Undefined objective {objective}: {report.undefined.get(objective)}")
