@@ -207,17 +207,24 @@ function cautions(board, runs) {
 /* The rules that help to read a ranking. They come from the leaderboard file. */
 const rulesOf = (board) => board.rules || {};
 const between = ({ min = null, max = null }) => (max === null ? `at least ${fmt(min)}` : min === null ? `at most ${fmt(max)}` : `from ${fmt(min)} to ${fmt(max)}`);
+const segmentGates = (board) => (board.segments ? board.segments.gates : []);
+const hasChecks = (board) => Boolean(rulesOf(board).checks || segmentGates(board).length);
 function checked(run) {
-  if (!run.failed_checks) return "–";
-  if (!run.failed_checks.length) return "Passes";
-  return ["Fails", run.failed_checks.map((name) => h("div", { class: "sub small" }, `${metricName(name)} ${fmt(of(run, name))}`))];
+  const { failed_checks: checks, failed_segment_gates: gates } = run;
+  if (!checks && !gates) return "–";
+  const failed = [...(checks || []).map((name) => `${metricName(name)} ${fmt(of(run, name))}`),
+    ...(gates || []).map(({ metric, segment, value }) => `${metricName(metric)} in ${words(segment)} ${finite(value) ? fmt(value) : "undefined"}`)];
+  // Without scores by segment, a file with gates on segments only has checked nothing yet.
+  return [failed.length ? "Fails" : checks || run.segments ? "Passes" : "–", failed.map((text) => h("div", { class: "sub small" }, text)),
+    !run.segments && segmentGates(run.board).length ? h("div", { class: "sub small" }, "Not scored by segment yet") : null];
 }
 function reading(board) {
-  const { checks, tie_within: tie, notes } = rulesOf(board);
-  if (!board.rules) return null;
+  const { checks, tie_within: tie, notes } = rulesOf(board), gates = segmentGates(board);
+  if (!board.rules && !gates.length) return null;
   return h("section", {}, h("h2", {}, "How to read it"),
     checks ? h("p", { class: "note" }, `A run passes the checks with ${Object.entries(checks).map(([name, range]) => `${inline(name)} ${between(range)}`).join(", and ")}. The checks do not change its place.`) : null,
-    tie ? h("p", { class: "note" }, `Runs within ${percent(tie)} of the best one${checks ? " that passes" : ""} are tied for first.`) : null,
+    gates.length ? h("p", { class: "note" }, `In a segment, a run passes with ${gates.map((gate) => `${inline(gate.metric)} in ${words(gate.segment)} ${between(gate)}`).join(", and ")}.`) : null,
+    tie ? h("p", { class: "note" }, `Runs within ${percent(tie)} of the best one${hasChecks(board) ? " that passes" : ""} are tied for first.`) : null,
     notes ? notes.split(/\n+/).map((line) => h("p", { class: "note" }, line)) : null);
 }
 
@@ -324,6 +331,7 @@ function boardView(board) {
     rankingTable(board, ranked),
     cautions(board, ranked),
     reading(board),
+    board.segments ? segmentTable(board) : null,
     ranked.length ? metricCharts(board, ranked) : null,
   ];
 }
@@ -355,10 +363,8 @@ const MOST = 6;
 /* Long names often differ only at the end, so the middle is cut. */
 const short = (name) => (name.length > 16 ? `${name.slice(0, 6)}…${name.slice(-9)}` : name);
 const compact = (v) => (Math.abs(v) >= 1e6 ? large(v, 3) : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toLocaleString("en-US", { maximumSignificantDigits: 3, minimumSignificantDigits: 3 }));
-const subtitle = (board, metric) => {
-  const way = wayOf(board, metric);
-  return `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`;
-};
+const subtitle = (board, metric, way = wayOf(board, metric)) =>
+  `${metric === board.metric ? "Decides the ranking. " : ""}${way ? `${way === "min" ? "Lower" : "Higher"} is better` : "Neither side is marked as better"}`;
 /* Bars start at zero, so their lengths compare honestly. */
 function bars(board, ranked, metric) {
   const runs = ranked.slice(0, MOST).filter((run) => finite(of(run, metric))), best = bestOf(board, ranked, metric);
@@ -428,7 +434,7 @@ function rankingTable(board, ranked) {
         onchange: (e) => { e.target.checked ? choose(board, run.id) : picked.delete(run.id); tray(board); } })),
       board.name ? h("td", { class: "place num" }, run.place === null ? h("span", { "aria-label": "Not ranked" }, "–") : String(run.place)) : null,
       h("td", { class: "name" }, h("a", { href }, run.label), run.tied_for_first ? [" ", h("span", { class: "chip" }, "Tied for first")] : null, h("div", {}, about(run), board.name && run.rank === null ? `. ${reason(run)}` : ""), stateOf(run)),
-      rulesOf(board).checks ? h("td", {}, checked(run)) : null,
+      hasChecks(board) ? h("td", {}, checked(run)) : null,
       h("td", {}, first(words(run.record.task))),
       metrics.map((metric) => cell(run, metric)),
       h("td", { class: "right num" }, trial ? trialLink(board, trial, String(trial.number)) : "–"),
@@ -455,7 +461,7 @@ function rankingTable(board, ranked) {
         ranked.length > 1 ? [h("span", { class: "sub small" }, "Sort by"), choices("Sort by", [["rank", "Rank"], ["done", "Completed"], ...rest.map((metric) => [metric, metricName(metric)])], by, (value) => { sorting = value; draw(); })] : null,
         kinds.length > 1 ? h("span", { class: "push" }, choices("Task", [[null, "All tasks"], ...kinds.map((kind) => [kind, first(words(kind))])], only, (value) => { task = value; draw(); })) : null),
       h("div", { class: "scroll" }, h("table", { class: "ranking", style: { "--n": metrics.length } },
-        h("thead", {}, h("tr", {}, h("th", { class: "pick" }, h("span", { class: "hide" }, "Select")), board.name ? h("th", { class: "place", "aria-sort": by === "rank" ? "ascending" : null }, "#") : null, h("th", {}, "Run"), rulesOf(board).checks ? h("th", {}, "Checks") : null, h("th", {}, "Task"),
+        h("thead", {}, h("tr", {}, h("th", { class: "pick" }, h("span", { class: "hide" }, "Select")), board.name ? h("th", { class: "place", "aria-sort": by === "rank" ? "ascending" : null }, "#") : null, h("th", {}, "Run"), hasChecks(board) ? h("th", {}, "Checks") : null, h("th", {}, "Task"),
           metrics.map((metric) => h("th", { class: "right metric", "aria-sort": sorted(metric) }, metricName(metric))),
           h("th", { class: "right" }, "Experiment"), h("th", { class: "right" }, "Ran on"), h("th", { class: "right" }, "Time"), h("th", { class: "right", "aria-sort": sorted("done") }, "Completed"))),
         h("tbody", {}, shown.map(row)))),
@@ -475,6 +481,46 @@ function choose(board, id) {
     if (box) box.checked = false;
   });
   picked.add(id);
+}
+
+/* One metric of every ranked run that has scores by segment. The marks come with the data. */
+let measure = null;
+function segmentTable(board) {
+  const { names, metrics, tables } = board.segments;
+  const holder = h("div", {});
+  let long = false;
+  // A cell without a value has the same two lines, so that a row lines up.
+  const cell = ({ value, best, tied }) => (!finite(value) ? h("td", { class: "right metric sub" }, h("b", {}, "–"), h("span", {}))
+    : h("td", { class: "right num metric" + (best ? " best" : "") }, h("b", {}, fmt(value)), h("span", {}, best ? "Best" : tied ? "Tied" : "")));
+  const head = (name, { rows }) => h("th", { class: "right metric" }, name, h("div", { class: "sub" }, finite(rows) ? plural(rows, "row") : "–"));
+  const link = ({ id }) => h("a", { href: url(board, "run", id) }, RUNS.get(id).label);
+  const draw = () => {
+    const metric = metrics.includes(measure) ? measure : metrics[0], { direction, entries, not_scored: missing } = tables[metric];
+    const shown = long || entries.length <= FEW * 1.25 ? entries : entries.slice(0, FEW);
+    holder.replaceChildren(
+      h("div", { class: "heading" }, h("h2", {}, "By segment"), choices("Metric", metrics.map((name) => [name, metricName(name)]), metric, (value) => { measure = value; draw(); })),
+      entries.length ? h("div", { class: "scroll" }, h("table", { class: "ranking by-segment", style: { "--n": names.length + 1 } },
+        h("thead", {}, h("tr", {}, h("th", { class: "place" }, "#"), h("th", {}, "Run"), head("All counted rows", entries[0].all), names.map(({ name }) => head(words(name), entries[0].segments[name])))),
+        h("tbody", {}, shown.map((entry) => h("tr", {}, h("td", { class: "place num" }, String(RUNS.get(entry.id).place)), h("td", { class: "name" }, link(entry)),
+          cell(entry.all), names.map(({ name }) => cell(entry.segments[name]))))))) : h("p", { class: "sub" }, "None yet."),
+      shown.length < entries.length ? h("div", { class: "rest" }, more(entries.length, "run", () => { long = true; draw(); })) : "",
+      missing.length ? h("p", { class: "note" }, "Not in the table: ", missing.map((row, i) => [i ? ", " : "", link(row), ` (${row.reason})`]), ".") : "",
+      entries.length ? h("p", { class: "note" }, `${subtitle(board, metric, direction)}.`) : "");
+  };
+  draw();
+  return h("section", {}, holder,
+    h("details", {}, h("summary", {}, "Show the condition of each segment"), h("ul", { class: "steps" }, names.map(({ name, condition }) => h("li", {}, `${words(name)}: ${condition}`)))));
+}
+/* Every metric of one run, on the rows that count and on each segment */
+const amount = (v) => (finite(v) ? tickText(Math.abs(v) >= 1000 ? Math.round(v) : +v.toPrecision(4)) : "–");
+function runSegments(board, run) {
+  if (!run.segments) return h("p", { class: "sub" }, `W&B has no scores by segment of this run for the segments of the file. Run ml segments to score it, or ml publish ${run.id} to send scores that are already saved. Then build the page again.`);
+  const { names, metrics } = board.segments;
+  const row = (name, part) => h("tr", {}, h("td", {}, name), [part.rows, part.actual, part.predicted].map((v) => h("td", {}, amount(v))),
+    metrics.map((metric) => h("td", {}, finite(part.metrics[metric]) ? fmt(part.metrics[metric]) : "–")));
+  return h("div", { class: "scroll" }, h("table", { class: "plain-table num" },
+    h("thead", {}, h("tr", {}, ["Segment", "Rows", "Sum of the answer", "Sum of the forecast", ...metrics.map(metricName)].map((name) => h("th", {}, name)))),
+    h("tbody", {}, row("All counted rows", run.segments.all), names.map(({ name }) => row(words(name), run.segments.segments[name])))));
 }
 
 /* A choice of all, open or concluded experiments, for one model */
@@ -987,7 +1033,7 @@ function compareView(board, runs) {
   const splitRows = (split) => metrics.filter((k) => k.startsWith(split + "/")).sort((a, b) => first(a) - first(b) || a.localeCompare(b));
   const validation = splitRows("validation");
   const questions = new Set(runs.map((run) => run.record.hypothesis));
-  const excluded = runs.filter((run) => run.rank === null);
+  const excluded = runs.filter((run) => run.rank === null), ranked = runs.filter((run) => run.rank !== null);
   return [
     h("nav", { class: "path", "aria-label": "Where this comparison belongs" }, h("a", { href: url(board) }, "Leaderboard"), h("a", { href: url(board) }, modelOf(board).name), h("span", {}, "Compare")),
     h("h1", {}, `Compare ${plural(runs.length, "run")}`),
@@ -1005,6 +1051,7 @@ function compareView(board, runs) {
     h("h2", {}, "Scores"),
     columns(head(true), h("tbody", {}, h("tr", { class: "group" }, h("th", { colspan: runs.length + 1 }, "On the test rows")), splitRows("test").map(metricRow),
       validation.length ? [h("tr", { class: "group" }, h("th", { colspan: runs.length + 1 }, "On the validation rows")), validation.map(metricRow)] : null)),
+    board.segments && ranked.length ? [h("h2", {}, "Scores by segment"), ranked.map((run) => h("div", { class: "one-run" }, h("h3", {}, run.label), runSegments(board, run)))] : null,
     h("h2", {}, "Settings that differ"),
     settingsSection(runs, columns, head),
     h("h2", {}, "Findings"),
@@ -1084,6 +1131,7 @@ function runView(board, run) {
     h("h2", {}, "Scores"),
     names.length ? h("div", { class: "scroll" }, h("table", { class: "plain-table num" }, h("thead", {}, h("tr", {}, h("th", {}, "Metric"), splits.map((x) => h("th", {}, `${x} rows`)))),
       h("tbody", {}, names.map((name) => h("tr", {}, h("td", {}, metricName(name)), splits.map((x) => h("td", {}, finite(r.metrics[`${x}/${name}`]) ? fmt(r.metrics[`${x}/${name}`]) : ""))))))) : h("p", { class: "sub" }, "This run has no saved scores."),
+    board.segments && run.rank !== null ? [h("h2", {}, "Scores by segment"), runSegments(board, run)] : null,
     chosenFolds(run).length > 1 || (run.folds.length && !output) ? [h("h2", {}, "Fold scores"), foldsFor(board, [run], [color(0)])] : null,
     h("h2", {}, "Training curves"), curvesFor([run], [color(0)]),
     h("h2", {}, "Feature importance"), importanceFor([run], [color(0)]),

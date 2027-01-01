@@ -7,17 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..tracking.publication import WRITTEN, PublicationConflict, PublicationDelay
-from ..tracking.wandb import verified_record
+from ..tracking.publication import NOT_RUNS, PublicationConflict, PublicationDelay
+from ..tracking.wandb import _record, verified_record
 
 _WORKERS = 6
 
 
 def _saved(remote) -> dict:
-    try:
-        return json.loads(remote.config["record"])
-    except (KeyError, TypeError, ValueError):
-        return {}
+    # Another tool can keep any JSON under the same key.
+    record = _record(remote)
+    return record if isinstance(record, dict) else {}
 
 
 def _identity(remote):
@@ -145,7 +144,7 @@ def _read(remote, provider_project):
         "record": record or _unfinished(remote, project_name),
         "settings": json.loads(json.dumps(remote.config.get("settings") or {}, default=dict)),
     }
-    if remote.job_type not in WRITTEN:
+    if remote.job_type not in NOT_RUNS:
         row.update(_details(remote))
     return row
 

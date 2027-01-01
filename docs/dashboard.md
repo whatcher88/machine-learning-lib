@@ -21,6 +21,7 @@ Only the scores are automatic. A person or an agent writes the rest after lookin
 |---|---|---|---|
 | Run: metrics, settings, times | Log loss 0.413 | `ml run` | Automatically, when the run starts and ends |
 | Task output: tables behind the charts | Log loss at depth 4, 6 and 8 | `ml run` | Automatically, with the run |
+| Scores by segment: one run on each [segment](experiments.md#read-the-scores-by-segment) | `bias` is 3.5 on `empty_shelf` | `ml run`, `ml segments` | Automatically: with the run, when a run is imported, and when `ml segments` scores it |
 | Finding: what one run shows | "Depth 4 was worse on both machines" | `ml report RUN_ID` | When someone writes it |
 | Conclusion: the decision about the whole experiment | "Keep depth 8" | `ml finish-experiment ID` | When someone closes the experiment |
 
@@ -43,7 +44,7 @@ ml publish RUN_ID --finding-id FINDING_ID
 ml publish --experiment-id EXPERIMENT_ID
 ```
 
-Runs, findings and conclusions from before tracking was turned on are sent with the same commands. To find them, run `ml db status --json`. `never_sent` lists their IDs, and `pending_publications` lists the ones that W&B has not confirmed.
+Runs, findings and conclusions from before tracking was turned on are sent with the same commands. To find them, run `ml db status --json`. `never_sent` lists their IDs, and `pending_publications` lists the ones that W&B has not confirmed. `ml publish RUN_ID` also sends the scores by segment of the run.
 
 ## How it is stored in W&B
 
@@ -54,12 +55,15 @@ Everything is a W&B run. Its job type says what it holds:
 | The task, such as `train` or `validation_curves` | One of our runs |
 | `report` | One finding, linked to its run by `source_run_id` |
 | `experiment` | One conclusion, linked to its runs by the experiment ID |
+| `segments` | The scores by segment of one run under one definition of the segments, linked to its run by `source_run_id`. No tables |
 
 Inside a run, the page uses three parts:
 
 - **`record`, in the config:** the metrics, ranking fields, hypothesis and text, with a fingerprint. This is the part that the ranking trusts.
 - **`settings`, in the config:** the model, features and training options.
 - **Tables and history:** `curves/...`, `feature_importance`, `folds` and `results/...`. They are only for reading.
+
+A `segments` run keeps its record under `segments` in the config, not under `record`. A library from before these runs reads only `record`, so it does not list them as runs. It leaves them out and counts them in `other_runs`.
 
 Each task has its own result table:
 
@@ -93,8 +97,8 @@ It reads only runs that this library sent. It counts the other runs in the W&B p
 ## How the page is built
 
 1. **Read.** The [reader](../src/machine_learning_lib/dashboard/reader.py) uses the W&B API to list every run in the project, then downloads its tables and training curves.
-2. **Check.** Each record must still match its fingerprint. A record that was changed in W&B is listed with the reason, but gets no rank.
-3. **Group.** [boards.py](../src/machine_learning_lib/dashboard/boards.py) makes one leaderboard per name and rules version, and ranks it like `ml leaderboard`. It joins findings to their run and conclusions to their experiment.
+2. **Check.** Each record must still match its fingerprint. A record that was changed in W&B is listed with the reason, but gets no rank. Changed scores by segment are not used.
+3. **Group.** [boards.py](../src/machine_learning_lib/dashboard/boards.py) makes one leaderboard per name and rules version, and ranks it like `ml leaderboard`. It joins findings and scores by segment to their run, and conclusions to their experiment.
 4. **Write.** [page.py](../src/machine_learning_lib/dashboard/page.py) puts the data, style and code in one file.
 
 Reading W&B needs the `wandb` extra and its usual credentials. They are used only in the first step and are never in the page. The command changes nothing in W&B or in the local results.
@@ -111,7 +115,13 @@ The top menu has three pages. Each one has a tab per model, such as `sale` (bina
 
 Runs with equal scores share a rank in `ml leaderboard`. The page lists them as 1, 2, 3, with the one that finished first on top.
 
-The page does not show the [scores by segment](experiments.md#read-the-scores-by-segment) and does not check the gates on a segment. For a leaderboard with such a gate, its tie mark can differ from the one of `ml leaderboard`.
+A [leaderboard file with a `metrics` block](experiments.md#a-file-with-a-metrics-block) and `segments` adds more to the runs of its version:
+
+- **By segment**, on the leaderboard page: one metric at a time and one line per ranked run that has these scores, with a column for the rows that count and one per segment. Each column has its `Best` and `Tied` marks, as in `ml segments`. A metric without a direction, such as `bias`, marks nothing. The other ranked runs are named under the table.
+- **Scores by segment**, on the page of a ranked run and in a comparison: every metric in every segment, with the rows, the sum of the answer and the sum of the forecast, as `ml segments --entry` gives them.
+- **Gates on a segment:** the ranking checks them as `ml leaderboard` does. A run that fails one is named under `Checks` and is left out of the tie.
+
+A ranked run is `not scored yet` when W&B has no verified scores of it for the segments that the file has today. It then fails no gate on a segment. `ml segments` scores the ranked runs that have no scores, and sends them when tracking is on. `ml publish RUN_ID` sends scores that were saved while tracking was off, or that W&B did not confirm. Then build the page again. The page reads only W&B and the leaderboard files, never the local results. With `--wandb` it reads no leaderboard file, so it has none of this.
 
 The **Not ranked** tab has the runs that belong to no leaderboard, such as pilots and checks of a saved model. A binary model and a regression model have different metrics, so they never share a table.
 

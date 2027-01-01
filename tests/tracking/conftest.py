@@ -1,11 +1,11 @@
 """All tracking tests use temporary stores and in-process providers."""
 
 import json
-from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from boards import MemoryTracker
 
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.types import Headline, TaskResult
@@ -48,22 +48,6 @@ def persist(store, example_request, examples):
         )
 
     return insert
-
-
-class MemoryTracker:
-    def __init__(self):
-        self.records = {}
-        self.writes = []
-
-    def lookup(self, project_name, run_id):
-        return deepcopy(self.records.get((project_name, run_id)))
-
-    def write(self, record):
-        key = record["project_name"], record["run_id"]
-        self.writes.append(key)
-        if key in self.records:
-            raise ValueError("duplicate write")
-        self.records[key] = deepcopy(record)
 
 
 @pytest.fixture

@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from machine_learning_lib.evaluation import segment_definition
 from machine_learning_lib.results import ResultStore
 from machine_learning_lib.tracking import WandbTracker, publish
+from machine_learning_lib.tracking.records import segments_id
 from machine_learning_lib.types import Headline, TaskResult
 
 
@@ -172,6 +174,23 @@ def add(store, client, example_request):
         assert publish(store, tracker, run_id)["status"] == "confirmed"
         return client.runs_by_id[run_id]
 
+    def segments(run_id, segments, scores):
+        """Save and publish a report. scores has one part for "all" and one for each segment."""
+        definition = segment_definition(segments.items())
+        rows = []
+        for name in ("all", *segments):
+            count, actual, predicted, metrics = scores[name]
+            part = {"dimension": "all" if name == "all" else "segment", "label": name}
+            part |= {"rows": count, "actual": actual, "predicted": predicted}
+            for metric, value in metrics.items():
+                status = "undefined" if value is None else "ok"
+                rows.append({**part, "metric": metric, "value": value, "status": status, "reason": None})
+        table = pd.DataFrame(rows).assign(definition_digest=definition)
+        store.save_segment_scores(run_id, table)
+        assert publish(store, tracker, run_id, definition=definition)["status"] == "confirmed"
+        return client.runs_by_id[segments_id(store, run_id, definition)]
+
+    save.segments = segments
     save.finding = lambda run_id, **finding: publish(
         store,
         tracker,

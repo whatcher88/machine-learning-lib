@@ -2,8 +2,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
+from boards import PAIRS, segments_table
 
 from machine_learning_lib.results import ResultStore
+from machine_learning_lib.results._tables import canonical
 from machine_learning_lib.tracking import (
     StagedRun,
     db_status,
@@ -14,6 +16,7 @@ from machine_learning_lib.tracking import (
     record_finding,
     sync_runs,
 )
+from machine_learning_lib.tracking.records import segments_id, segments_record
 
 
 class LocalSource:
@@ -190,3 +193,43 @@ def test_sync_sends_a_run_the_provider_never_saw(store, source, tracker):
     (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
     assert row["tracking"]["status"] == "confirmed"
     assert tracker.writes == [("example", "remote")]
+
+
+def test_sync_sends_the_report_of_an_imported_run(store, source, tracker):
+    (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert "segments" not in row
+    table = segments_table()
+    definition = table["definition_digest"].iloc[0]
+    for target in (source.store, store):
+        target.save_segment_scores("remote", table)
+    # The run came through the source, and its report has the same record in both stores.
+    assert canonical(segments_record(store, "remote", definition)) == canonical(
+        segments_record(source.store, "remote", definition)
+    )
+    (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert [r["status"] for r in row["segments"]] == ["confirmed"]
+    assert tracker.writes[-1] == ("example", segments_id(store, "remote", definition))
+    writes = list(tracker.writes)
+    sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert tracker.writes == writes
+
+
+def test_the_first_sync_sends_the_report_of_an_imported_run(
+    store, tracker, tmp_path, example_request, example_result, sample_archive
+):
+    original = ResultStore(tmp_path / "scored.duckdb", "example")
+    request = replace(example_request, backend="sagemaker")
+    plan = {
+        "leaderboard": {"name": "units", "enabled": True},
+        "log_to_leaderboard": False,
+        "board": {"segments": PAIRS},
+    }
+    table = segments_table()
+    result = replace(example_result, tables={**example_result.tables, "segments": table})
+    original.persist("remote", request, result, plan=plan, archive=sample_archive)
+    source = LocalSource(original, StagedRun(request, result, plan, sample_archive))
+    (row,) = sync_runs(store, source, run_id="remote", tracker=tracker)
+    assert row["status"] == "imported"
+    assert [r["status"] for r in row["segments"]] == ["confirmed"]
+    report = segments_id(store, "remote", table["definition_digest"].iloc[0])
+    assert tracker.records["example", report]["source_run_id"] == "remote"

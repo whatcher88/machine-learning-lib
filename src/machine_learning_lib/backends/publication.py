@@ -19,6 +19,14 @@ def publish_saved(project, store, tracker, run_id=None, *, finding_id=None, expe
     else:
         receipt = publish(store, tracker, run_id, finding_id=finding_id)
         name = f"Run {run_id}"
+        if finding_id is None:
+            # The reports by segment of a run are sent with it.
+            reports = [
+                publish(store, tracker, run_id, definition=definition)
+                for _, definition in store.segment_reports(run_id)
+            ]
+            if reports:
+                receipt = {**receipt, "segments": reports}
     config = project.marker.tracking
     if config and config.required and receipt["status"] != "confirmed":
         raise RuntimeError(

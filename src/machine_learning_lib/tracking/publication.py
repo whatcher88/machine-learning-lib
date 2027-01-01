@@ -11,11 +11,13 @@ from typing import Protocol
 from ..results import ResultStore
 from ..results._tables import digest
 from .details import run_settings, run_tables
-from .records import experiment_record, publication_record, start_record
+from .records import experiment_record, publication_record, segments_record, start_record
 
 _log = logging.getLogger(__name__)
 # People and agents write these after the runs. They hold text, never scores.
 WRITTEN = ("report", "experiment")
+# The scores by segment of a run are a record of their own too.
+NOT_RUNS = (*WRITTEN, "segments")
 
 
 class Tracker(Protocol):
@@ -77,6 +79,10 @@ def _save(path, record, checksum, status, error=None):
         receipt.update(
             finding_id=record["finding_id"], source_run_id=record["source_run_id"]
         )
+    if record["task"] == "segments":
+        receipt.update(
+            source_run_id=record["source_run_id"], definition=record["definition"]
+        )
     if record["task"] == "experiment":
         receipt["experiment_id"] = record["experiment_id"]
     with NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
@@ -91,6 +97,9 @@ def _selector(record):
         return f"--experiment-id {record['experiment_id']}"
     if "finding_id" in record:
         return f"{record['source_run_id']} --finding-id {record['finding_id']}"
+    if record["task"] == "segments":
+        # The run and every report of it are sent together.
+        return record["source_run_id"]
     return record["run_id"]
 
 
@@ -124,7 +133,7 @@ def _check(store, tracker, record, *, write):
         try:
             remote = tracker.lookup(store.project_name, run_id)
             if write and remote is None:
-                scored = record["task"] not in WRITTEN
+                scored = record["task"] not in NOT_RUNS
                 details = _details(store, tracker, run_id, tables=True) if scored else {}
                 tracker.write(record, **details)
                 remote = tracker.lookup(store.project_name, run_id)
@@ -161,11 +170,25 @@ def start(store: ResultStore, tracker: Tracker, run_id: str) -> str | None:
     return None
 
 
+def _requested(store, run_id, finding_id, definition):
+    """The record of a run, of one of its findings or of one of its reports."""
+    if definition is None:
+        return publication_record(store, run_id, finding_id=finding_id)
+    if finding_id is not None:
+        raise ValueError("Give a finding_id or a definition, not both")
+    return segments_record(store, run_id, definition)
+
+
 def publish(
-    store: ResultStore, tracker: Tracker, run_id: str, *, finding_id: str | None = None
+    store: ResultStore,
+    tracker: Tracker,
+    run_id: str,
+    *,
+    finding_id: str | None = None,
+    definition: str | None = None,
 ) -> dict:
     """Retry a persisted publication by ID. Only matching readback confirms it."""
-    record = publication_record(store, run_id, finding_id=finding_id)
+    record = _requested(store, run_id, finding_id, definition)
     return _check(store, tracker, record, write=True)
 
 
@@ -175,8 +198,13 @@ def publish_experiment(store: ResultStore, tracker: Tracker, experiment_id: str)
 
 
 def reconcile(
-    store: ResultStore, tracker: Tracker, run_id: str, *, finding_id: str | None = None
+    store: ResultStore,
+    tracker: Tracker,
+    run_id: str,
+    *,
+    finding_id: str | None = None,
+    definition: str | None = None,
 ) -> dict:
     """Refresh the local receipt without opening or modifying a provider run."""
-    record = publication_record(store, run_id, finding_id=finding_id)
+    record = _requested(store, run_id, finding_id, definition)
     return _check(store, tracker, record, write=False)

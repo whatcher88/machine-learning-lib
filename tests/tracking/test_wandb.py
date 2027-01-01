@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+from boards import segments_table
 
 from machine_learning_lib.tracking import WandbTracker, publish, reconcile, start
+from machine_learning_lib.tracking.records import segments_id, segments_record
 from machine_learning_lib.types import TaskResult
 
 
@@ -230,6 +232,28 @@ def test_projects_share_one_provider_project(store, persist, provider):
     linked = runs[receipts[1]["run_id"]]
     assert linked.summary["leaderboard"] == "units" and linked.tags == ["units"]
     assert json.loads(linked.config["record"])["project_name"] == "example"
+
+
+def test_a_report_by_segment_is_its_own_w_and_b_run(store, persist, provider):
+    persist("baseline")
+    table = segments_table()
+    definition = table["definition_digest"].iloc[0]
+    store.save_segment_scores("baseline", table)
+    assert publish(store, provider, "baseline", definition=definition)["status"] == "confirmed"
+    client = provider.client
+    remote = client.runs_by_id[segments_id(store, "baseline", definition)]
+    assert (remote.job_type, remote.group, remote.state) == ("segments", "example.baseline", "finished")
+    # A library from before the reports reads only "record", so it leaves this run out.
+    assert "record" not in remote.config and "started" not in remote.config
+    assert json.loads(remote.config["segments"]) == segments_record(store, "baseline", definition)
+    assert client.artifacts == [] and not any(key.startswith("results/") for key in remote.summary)
+    assert remote.logs == []
+    assert remote.summary["source_run_id"] == "baseline" and remote.summary["leaderboard"] == "units"
+    # A score that was changed in W&B is a dispute.
+    changed = json.loads(remote.config["segments"])
+    changed["scores"]["all"]["metrics"]["rmse"] = 0.0
+    remote.config["segments"] = json.dumps(changed)
+    assert reconcile(store, provider, "baseline", definition=definition)["status"] == "disputed"
 
 
 def test_injected_headline_on_diagnostic_is_disputed(store, persist, provider):
